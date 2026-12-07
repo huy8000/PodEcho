@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import {
   addCustomNamespace,
+  cancelRolloutTracking,
+  checkDeploymentRestartPermission,
   checkEnvironment,
   copyLogSelection,
   getPreferences,
@@ -12,6 +14,7 @@ import {
   setKubectlPath,
   startLogStream,
   stopLogStream,
+  triggerDeploymentRolloutRestart,
 } from "../api/tauri";
 import {
   ALL_CONTAINERS_SCOPE,
@@ -27,6 +30,8 @@ import {
   type NamespaceResourcesSnapshot,
   type PodItem,
   type ResourceLoadState,
+  type RestartPermissionStatus,
+  type RolloutProgressEvent,
   type SelectedTarget,
   type StreamStatus,
   type WorkloadKind,
@@ -100,6 +105,14 @@ interface AppStoreState {
   eventsState: ResourceLoadState<K8sEventItem[]> | null;
   loadingEvents: boolean;
 
+  // Deployment 滚动重启
+  restartPermission: RestartPermissionStatus | null;
+  checkingRestartPermission: boolean;
+  rolloutConfirmOpen: boolean;
+  rolloutProgress: RolloutProgressEvent | null;
+  rolloutTriggerError: string | null;
+  forceShowLogSource: boolean;
+
   initialize: () => Promise<void>;
   updateKubectlPath: (path: string | null) => Promise<void>;
   selectContext: (contextName: string) => Promise<void>;
@@ -143,6 +156,10 @@ interface AppStoreState {
 
   toggleInspector: () => void;
   loadTargetEvents: () => Promise<void>;
+
+  setRolloutConfirmOpen: (open: boolean) => void;
+  executeDeploymentRestart: () => Promise<void>;
+  dismissRolloutBanner: () => void;
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -185,6 +202,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   inspectorOpen: false,
   eventsState: null,
   loadingEvents: false,
+
+  restartPermission: null,
+  checkingRestartPermission: false,
+  rolloutConfirmOpen: false,
+  rolloutProgress: null,
+  rolloutTriggerError: null,
+  forceShowLogSource: false,
 
   initialize: async () => {
     set({ loadingContexts: true, connectionError: null });
@@ -232,6 +256,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   selectContext: async (contextName) => {
+    await cancelRolloutTracking().catch(() => {});
     await stopLogStream();
     set({
       selectedContext: contextName,
@@ -244,6 +269,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       selectionAnchorId: null,
       selectionFocusId: null,
       eventsState: null,
+      restartPermission: null,
+      rolloutConfirmOpen: false,
+      rolloutProgress: null,
+      rolloutTriggerError: null,
+      forceShowLogSource: false,
       streamStatus: "stopped",
       connectionError: null,
       loadingResources: true,
@@ -282,6 +312,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const context = get().selectedContext;
     if (!context || !namespace) return;
 
+    await cancelRolloutTracking().catch(() => {});
     await stopLogStream();
     set({
       selectedNamespace: namespace,
@@ -291,6 +322,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       selectionAnchorId: null,
       selectionFocusId: null,
       eventsState: null,
+      restartPermission: null,
+      rolloutConfirmOpen: false,
+      rolloutProgress: null,
+      rolloutTriggerError: null,
+      forceShowLogSource: false,
       streamStatus: "stopped",
       connectionError: null,
       loadingResources: true,
@@ -389,6 +425,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const resolved = resolveLogTargets(nextTarget);
     if (resolved.length === 0) return;
 
+    await cancelRolloutTracking().catch(() => {});
     set({
       selectedTarget: nextTarget,
       following: !previousMode,
@@ -401,7 +438,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       streamError: null,
       streamStatusReason: null,
       eventsState: null,
+      restartPermission: null,
+      checkingRestartPermission: kind === "Deployment",
+      rolloutConfirmOpen: false,
+      rolloutProgress: null,
+      rolloutTriggerError: null,
+      forceShowLogSource: false,
     });
+
+    if (kind === "Deployment") {
+      void checkDeploymentRestartPermission(selectedContext, selectedNamespace, name)
+        .then((perm) => {
+          const cur = get().selectedTarget;
+          if (cur?.kind === "Deployment" && cur.name === name) {
+            set({ restartPermission: perm, checkingRestartPermission: false });
+          }
+        })
+        .catch(() => {
+          set({
+            restartPermission: {
+              allowed: false,
+              reason: "无法确认重启权限（已禁用重启，不影响日志查看）",
+              degraded: true,
+            },
+            checkingRestartPermission: false,
+          });
+        });
+    }
 
     if (inspectorOpen) {
       void get().loadTargetEvents();
@@ -643,6 +706,63 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         loadingEvents: false,
       });
     }
+  },
+
+  setRolloutConfirmOpen: (open) =>
+    set({ rolloutConfirmOpen: open, rolloutTriggerError: null }),
+
+  executeDeploymentRestart: async () => {
+    const { selectedContext, selectedNamespace, selectedTarget } = get();
+    if (
+      !selectedContext ||
+      !selectedNamespace ||
+      !selectedTarget ||
+      selectedTarget.kind !== "Deployment"
+    ) {
+      return;
+    }
+
+    set({
+      rolloutConfirmOpen: false,
+      rolloutTriggerError: null,
+      forceShowLogSource: true,
+    });
+
+    if (selectedTarget.previousMode) {
+      await get().setPreviousMode(false);
+    }
+
+    const containerFilter =
+      selectedTarget.selectedContainerName === ALL_CONTAINERS_SCOPE
+        ? null
+        : selectedTarget.selectedContainerName;
+
+    let knownNewPods = 0;
+    try {
+      await triggerDeploymentRolloutRestart({
+        context: selectedContext,
+        namespace: selectedNamespace,
+        deploymentName: selectedTarget.name,
+        containerFilter,
+        onProgress: (ev) => {
+          set({ rolloutProgress: ev });
+          if (ev.newPodNames.length > knownNewPods || ev.finished) {
+            knownNewPods = ev.newPodNames.length;
+            void get().refreshResources();
+          }
+        },
+      });
+    } catch (err) {
+      const kerr = asKubectlError(err);
+      set({
+        rolloutTriggerError: `${kerr.kind}: ${"detail" in kerr ? kerr.detail : ""}`,
+      });
+    }
+  },
+
+  dismissRolloutBanner: () => {
+    void cancelRolloutTracking().catch(() => {});
+    set({ rolloutProgress: null, rolloutTriggerError: null });
   },
 }));
 

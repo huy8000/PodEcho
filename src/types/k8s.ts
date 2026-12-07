@@ -115,6 +115,37 @@ export interface CopySelectionResult {
   truncatedFromStart: boolean;
 }
 
+export interface RestartPermissionStatus {
+  allowed: boolean;
+  reason: string | null;
+  degraded: boolean;
+}
+
+export type RolloutPhase =
+  | "initiated"
+  | "waiting_for_new_pods"
+  | "succeeded"
+  | "superseded"
+  | "timed_out"
+  | "failed"
+  | "disconnected";
+
+export interface RolloutProgressEvent {
+  rolloutId: number;
+  context: string;
+  namespace: string;
+  deploymentName: string;
+  phase: RolloutPhase;
+  desiredReplicas: number;
+  updatedReplicas: number;
+  readyReplicas: number;
+  availableReplicas: number;
+  oldReplicas: number;
+  newPodNames: string[];
+  message: string;
+  finished: boolean;
+}
+
 export type LogEntryKind =
   | "stdout"
   | "system_info"

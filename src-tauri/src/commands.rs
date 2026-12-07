@@ -6,6 +6,10 @@ use podecho_core::env::EnvironmentStatus;
 use podecho_core::k8s::models::{
     CopySelectionResult, K8sEventItem, KubeContext, LogSourceTarget, LogStreamEvent,
     LogStreamRequest, NamespaceListResult, NamespaceResourcesSnapshot, ResourceLoadState,
+    RestartPermissionStatus, RolloutProgressEvent,
+};
+use podecho_core::k8s::rollout::{
+    RolloutTracker, check_deployment_restart_permission as core_check_restart_permission,
 };
 use podecho_core::kubectl::error::KubectlError;
 use podecho_core::logging::coordinator::LogStreamManager;
@@ -23,6 +27,7 @@ pub struct AppState {
     pub prefs: Mutex<AppPreferences>,
     pub prefs_path: Option<PathBuf>,
     pub stream_manager: Arc<LogStreamManager>,
+    pub rollout_tracker: Arc<RolloutTracker>,
 }
 
 impl AppState {
@@ -36,6 +41,7 @@ impl AppState {
             prefs: Mutex::new(prefs),
             prefs_path,
             stream_manager: Arc::new(LogStreamManager::new()),
+            rollout_tracker: Arc::new(RolloutTracker::new()),
         }
     }
 
@@ -260,6 +266,58 @@ pub async fn copy_log_selection(
 
     write_to_macos_clipboard(&text).await?;
     Ok(result)
+}
+
+#[tauri::command]
+pub async fn check_deployment_restart_permission(
+    state: State<'_, AppState>,
+    context: String,
+    namespace: String,
+    deployment_name: String,
+) -> Result<RestartPermissionStatus, String> {
+    let custom_path = state.custom_kubectl_path().await;
+    Ok(core_check_restart_permission(
+        custom_path.as_deref(),
+        &context,
+        &namespace,
+        &deployment_name,
+    )
+    .await)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn trigger_deployment_rollout_restart(
+    state: State<'_, AppState>,
+    context: String,
+    namespace: String,
+    deployment_name: String,
+    container_filter: Option<String>,
+    on_progress: Channel<RolloutProgressEvent>,
+) -> Result<u64, KubectlError> {
+    let custom_path = state.custom_kubectl_path().await;
+    let stream_manager = Arc::clone(&state.stream_manager);
+    state
+        .rollout_tracker
+        .trigger_and_track(
+            custom_path,
+            context,
+            namespace,
+            deployment_name,
+            container_filter,
+            stream_manager,
+            move |ev| {
+                let _ = on_progress.send(ev);
+            },
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn cancel_rollout_tracking(state: State<'_, AppState>) -> Result<(), String> {
+    state.rollout_tracker.stop().await;
+    state.stream_manager.set_rollout_guard(false).await;
+    Ok(())
 }
 
 async fn write_to_macos_clipboard(text: &str) -> Result<(), String> {

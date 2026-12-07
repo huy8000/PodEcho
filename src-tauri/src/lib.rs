@@ -31,6 +31,9 @@ pub fn run() {
             commands::start_log_stream,
             commands::stop_log_stream,
             commands::copy_log_selection,
+            commands::check_deployment_restart_permission,
+            commands::trigger_deployment_rollout_restart,
+            commands::cancel_rollout_tracking,
         ])
         .build(tauri::generate_context!())
         .expect("error while building PodEcho");
@@ -39,7 +42,9 @@ pub fn run() {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             let state = app_handle.state::<AppState>();
             let manager = state.stream_manager.clone();
+            let tracker = state.rollout_tracker.clone();
             tauri::async_runtime::block_on(async move {
+                tracker.stop().await;
                 manager.stop().await;
             });
         }

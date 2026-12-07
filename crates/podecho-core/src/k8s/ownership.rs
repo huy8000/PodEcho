@@ -386,8 +386,8 @@ fn extract_last_termination(last_state: Option<&serde_json::Value>) -> (Option<S
 mod tests {
     use super::*;
     use crate::k8s::models::{
-        K8sContainerSpec, K8sContainerStatus, K8sObjectMeta, K8sOwnerReference, K8sPodSpec,
-        K8sPodStatus, K8sWorkloadSpec, K8sWorkloadStatus,
+        K8sContainerSpec, K8sContainerStatus, K8sDeploymentSpec, K8sDeploymentStatus,
+        K8sObjectMeta, K8sOwnerReference, K8sPodSpec, K8sPodStatus,
     };
 
     #[test]
@@ -397,12 +397,19 @@ mod tests {
                 uid: "dep-uid-1".into(),
                 name: "web".into(),
                 namespace: "default".into(),
+                generation: Some(1),
                 creation_timestamp: None,
+                annotations: Default::default(),
                 owner_references: vec![],
             },
-            spec: K8sWorkloadSpec { replicas: Some(1) },
-            status: K8sWorkloadStatus {
+            spec: K8sDeploymentSpec {
+                replicas: Some(1),
+                progress_deadline_seconds: None,
+                template: None,
+            },
+            status: K8sDeploymentStatus {
                 ready_replicas: Some(1),
+                ..Default::default()
             },
         };
         let rs = K8sReplicaSet {
@@ -410,7 +417,9 @@ mod tests {
                 uid: "rs-uid-1".into(),
                 name: "web-7d4b".into(),
                 namespace: "default".into(),
+                generation: None,
                 creation_timestamp: None,
+                annotations: Default::default(),
                 owner_references: vec![K8sOwnerReference {
                     kind: "Deployment".into(),
                     name: "web".into(),
@@ -423,7 +432,9 @@ mod tests {
                 uid: "pod-uid-1".into(),
                 name: "web-7d4b-abc".into(),
                 namespace: "default".into(),
+                generation: None,
                 creation_timestamp: None,
+                annotations: Default::default(),
                 owner_references: vec![K8sOwnerReference {
                     kind: "ReplicaSet".into(),
                     name: "web-7d4b".into(),
@@ -451,7 +462,9 @@ mod tests {
                 uid: "pod-uid-2".into(),
                 name: "web-manual-debug".into(),
                 namespace: "default".into(),
+                generation: None,
                 creation_timestamp: None,
+                annotations: Default::default(),
                 owner_references: vec![],
             },
             spec: K8sPodSpec {

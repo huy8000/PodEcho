@@ -10,6 +10,8 @@ import type {
   NamespaceListResult,
   NamespaceResourcesSnapshot,
   ResourceLoadState,
+  RestartPermissionStatus,
+  RolloutProgressEvent,
 } from "../types/k8s";
 
 export async function checkEnvironment(): Promise<EnvironmentStatus> {
@@ -105,4 +107,38 @@ export async function copyLogSelection(params: {
   includeSource: boolean;
 }): Promise<CopySelectionResult> {
   return invoke<CopySelectionResult>("copy_log_selection", params);
+}
+
+export async function checkDeploymentRestartPermission(
+  context: string,
+  namespace: string,
+  deploymentName: string,
+): Promise<RestartPermissionStatus> {
+  return invoke<RestartPermissionStatus>("check_deployment_restart_permission", {
+    context,
+    namespace,
+    deploymentName,
+  });
+}
+
+export async function triggerDeploymentRolloutRestart(params: {
+  context: string;
+  namespace: string;
+  deploymentName: string;
+  containerFilter: string | null;
+  onProgress: (event: RolloutProgressEvent) => void;
+}): Promise<number> {
+  const channel = new Channel<RolloutProgressEvent>();
+  channel.onmessage = params.onProgress;
+  return invoke<number>("trigger_deployment_rollout_restart", {
+    context: params.context,
+    namespace: params.namespace,
+    deploymentName: params.deploymentName,
+    containerFilter: params.containerFilter,
+    onProgress: channel,
+  });
+}
+
+export async function cancelRolloutTracking(): Promise<void> {
+  return invoke("cancel_rollout_tracking");
 }

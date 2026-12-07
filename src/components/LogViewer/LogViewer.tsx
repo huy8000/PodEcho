@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
@@ -6,9 +6,11 @@ import {
   ChevronUp,
   Copy,
   Filter,
+  MoreHorizontal,
   Pause,
   Play,
   RefreshCw,
+  RotateCw,
   Search,
   Terminal,
   WifiOff,
@@ -21,6 +23,8 @@ import {
   formatKubectlError,
   type LogEntry,
 } from "../../types/k8s";
+import { RolloutConfirmDialog } from "../Inspector/RolloutConfirmDialog";
+import { RolloutStatusBanner } from "../Inspector/RolloutStatusBanner";
 import { StatusEventsPanel } from "../Inspector/StatusEventsPanel";
 
 const POD_BADGE_COLORS = [
@@ -78,6 +82,10 @@ export function LogViewer() {
     selectionAnchorId,
     selectionFocusId,
     copyToast,
+    restartPermission,
+    checkingRestartPermission,
+    forceShowLogSource,
+    refreshResources,
     switchPodOrContainer,
     setPreviousMode,
     reconnectStream,
@@ -92,10 +100,13 @@ export function LogViewer() {
     clearSelection,
     copySelectedLogs,
     setCommandPaletteOpen,
+    setRolloutConfirmOpen,
   } = useAppStore();
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [opsMenuOpen, setOpsMenuOpen] = useState(false);
   const draggingRef = useRef(false);
   const dragAnchorRef = useRef<number | null>(null);
 
@@ -128,8 +139,19 @@ export function LogViewer() {
 
   const isMergedView = useMemo(() => {
     if (!selectedTarget) return false;
-    return resolveLogTargets(selectedTarget).length > 1;
-  }, [selectedTarget]);
+    return forceShowLogSource || resolveLogTargets(selectedTarget).length > 1;
+  }, [selectedTarget, forceShowLogSource]);
+
+  useEffect(() => {
+    if (!opsMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setOpsMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [opsMenuOpen]);
 
   const containerOptions = useMemo(() => {
     if (!selectedTarget) return [];
@@ -422,8 +444,74 @@ export function LogViewer() {
           </div>
 
           <StreamStatusBadge status={streamStatus} />
+
+          {/* 独立操作菜单（与日志工具栏物理隔离） */}
+          <div ref={menuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setOpsMenuOpen((v) => !v)}
+              className="flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              title="资源操作菜单"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+              <span>操作</span>
+            </button>
+
+            {opsMenuOpen && (
+              <div className="absolute right-0 top-full z-30 mt-1.5 w-64 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpsMenuOpen(false);
+                    void refreshResources();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <span>刷新当前命名空间状态</span>
+                </button>
+
+                {selectedTarget.kind === "Deployment" && (
+                  <>
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      disabled={
+                        checkingRestartPermission ||
+                        !restartPermission?.allowed
+                      }
+                      onClick={() => {
+                        setOpsMenuOpen(false);
+                        setRolloutConfirmOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:hover:bg-transparent"
+                    >
+                      <RotateCw className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {checkingRestartPermission
+                          ? "正在校验重启权限..."
+                          : "滚动重启 Deployment…"}
+                      </span>
+                    </button>
+                    {!checkingRestartPermission &&
+                      restartPermission &&
+                      !restartPermission.allowed &&
+                      restartPermission.reason && (
+                        <p className="px-2.5 pb-1.5 pt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                          {restartPermission.reason}
+                        </p>
+                      )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </header>
+
+      {/* 滚动重启进度横幅 & 强确认弹窗 */}
+      <RolloutStatusBanner />
+      <RolloutConfirmDialog />
 
       {/* 可展开状态与事件面板 */}
       <StatusEventsPanel />
@@ -634,6 +722,27 @@ export function LogViewer() {
             {virtualizer.getVirtualItems().map((vRow) => {
               const entry = visibleLogs[vRow.index];
               if (!entry) return null;
+              if (entry.kind === "restart_boundary") {
+                return (
+                  <div
+                    key={vRow.key}
+                    data-index={vRow.index}
+                    ref={virtualizer.measureElement}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      transform: `translateY(${vRow.start}px)`,
+                    }}
+                    className="my-1 flex items-center gap-3 rounded bg-[var(--bg-selected)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-accent)]"
+                  >
+                    <span className="h-px flex-1 bg-[var(--border-strong)]" />
+                    <span className="shrink-0">{entry.message}</span>
+                    <span className="h-px flex-1 bg-[var(--border-strong)]" />
+                  </div>
+                );
+              }
               const isSystem = entry.kind !== "stdout";
               const isSelected =
                 selectionRange !== null &&

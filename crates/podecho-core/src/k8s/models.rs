@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::kubectl::error::KubectlError;
@@ -186,6 +188,44 @@ pub enum LogStreamEvent {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestartPermissionStatus {
+    pub allowed: bool,
+    pub reason: Option<String>,
+    pub degraded: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RolloutPhase {
+    Initiated,
+    WaitingForNewPods,
+    Succeeded,
+    Superseded,
+    TimedOut,
+    Failed,
+    Disconnected,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RolloutProgressEvent {
+    pub rollout_id: u64,
+    pub context: String,
+    pub namespace: String,
+    pub deployment_name: String,
+    pub phase: RolloutPhase,
+    pub desired_replicas: u32,
+    pub updated_replicas: u32,
+    pub ready_replicas: u32,
+    pub available_replicas: u32,
+    pub old_replicas: u32,
+    pub new_pod_names: Vec<String>,
+    pub message: String,
+    pub finished: bool,
+}
+
 // --- 内部 kubectl JSON 解码辅助结构 ---
 
 #[derive(Debug, Clone, Deserialize)]
@@ -210,7 +250,11 @@ pub struct K8sObjectMeta {
     #[serde(default)]
     pub namespace: String,
     #[serde(default)]
+    pub generation: Option<i64>,
+    #[serde(default)]
     pub creation_timestamp: Option<String>,
+    #[serde(default)]
+    pub annotations: HashMap<String, String>,
     #[serde(default)]
     pub owner_references: Vec<K8sOwnerReference>,
 }
@@ -220,9 +264,54 @@ pub struct K8sObjectMeta {
 pub struct K8sDeployment {
     pub metadata: K8sObjectMeta,
     #[serde(default)]
-    pub spec: K8sWorkloadSpec,
+    pub spec: K8sDeploymentSpec,
     #[serde(default)]
-    pub status: K8sWorkloadStatus,
+    pub status: K8sDeploymentStatus,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sDeploymentSpec {
+    pub replicas: Option<u32>,
+    pub progress_deadline_seconds: Option<u64>,
+    pub template: Option<K8sPodTemplateSpec>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sPodTemplateSpec {
+    #[serde(default)]
+    pub metadata: K8sTemplateMeta,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sTemplateMeta {
+    #[serde(default)]
+    pub annotations: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sDeploymentStatus {
+    pub observed_generation: Option<i64>,
+    pub replicas: Option<u32>,
+    pub updated_replicas: Option<u32>,
+    pub ready_replicas: Option<u32>,
+    pub available_replicas: Option<u32>,
+    pub unavailable_replicas: Option<u32>,
+    #[serde(default)]
+    pub conditions: Vec<K8sDeploymentCondition>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sDeploymentCondition {
+    #[serde(rename = "type")]
+    pub condition_type: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,9 +8,10 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use crate::env::resolve_environment;
+use crate::env::{ResolvedEnv, resolve_environment};
 use crate::k8s::models::{
-    CopySelectionResult, LogEntry, LogEntryKind, LogStreamEvent, LogStreamRequest, StreamStatus,
+    CopySelectionResult, LogEntry, LogEntryKind, LogSourceTarget, LogStreamEvent, LogStreamRequest,
+    StreamStatus,
 };
 use crate::kubectl::error::KubectlError;
 use crate::kubectl::executor::{KubectlTarget, StreamOutput, stream_lines};
@@ -17,6 +19,8 @@ use crate::logging::buffer::LogBuffer;
 
 const BATCH_MAX_LINES: usize = 200;
 const BATCH_INTERVAL_MS: u64 = 40;
+const MAX_CONTAINER_START_RETRIES: usize = 60;
+const CONTAINER_RETRY_DELAY_MS: u64 = 800;
 
 enum MergedStreamMsg {
     Line {
@@ -31,9 +35,16 @@ enum MergedStreamMsg {
     },
 }
 
+enum SessionCommand {
+    InsertBoundary { text: String },
+    AttachTargets { targets: Vec<LogSourceTarget> },
+    SetRolloutGuard(bool),
+}
+
 pub struct LogStreamManager {
     active_cancel: Mutex<Option<CancellationToken>>,
     active_task: Mutex<Option<JoinHandle<()>>>,
+    active_cmd_tx: Mutex<Option<mpsc::UnboundedSender<SessionCommand>>>,
     buffer: Arc<Mutex<LogBuffer>>,
     session_counter: AtomicU64,
 }
@@ -49,17 +60,40 @@ impl LogStreamManager {
         Self {
             active_cancel: Mutex::new(None),
             active_task: Mutex::new(None),
+            active_cmd_tx: Mutex::new(None),
             buffer: Arc::new(Mutex::new(LogBuffer::default())),
             session_counter: AtomicU64::new(1),
         }
     }
 
     pub async fn stop(&self) {
+        *self.active_cmd_tx.lock().await = None;
         if let Some(cancel) = self.active_cancel.lock().await.take() {
             cancel.cancel();
         }
         if let Some(handle) = self.active_task.lock().await.take() {
             let _ = handle.await;
+        }
+    }
+
+    pub async fn insert_restart_boundary(&self, text: impl Into<String>) {
+        if let Some(tx) = self.active_cmd_tx.lock().await.as_ref() {
+            let _ = tx.send(SessionCommand::InsertBoundary { text: text.into() });
+        }
+    }
+
+    pub async fn attach_dynamic_targets(&self, targets: Vec<LogSourceTarget>) {
+        if targets.is_empty() {
+            return;
+        }
+        if let Some(tx) = self.active_cmd_tx.lock().await.as_ref() {
+            let _ = tx.send(SessionCommand::AttachTargets { targets });
+        }
+    }
+
+    pub async fn set_rollout_guard(&self, active: bool) {
+        if let Some(tx) = self.active_cmd_tx.lock().await.as_ref() {
+            let _ = tx.send(SessionCommand::SetRolloutGuard(active));
         }
     }
 
@@ -113,6 +147,9 @@ impl LogStreamManager {
             return session_id;
         }
 
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
+        *self.active_cmd_tx.lock().await = Some(cmd_tx);
+
         let buffer = Arc::clone(&self.buffer);
         let handle = tokio::spawn(async move {
             emit(LogStreamEvent::StatusChanged {
@@ -136,84 +173,34 @@ impl LogStreamManager {
             };
 
             let target = KubectlTarget::namespaced(&request.context, &request.namespace);
-            let total_streams = request.targets.len();
-            let mut remaining_streams = total_streams;
+            let mut active_keys: HashSet<(String, String)> = HashSet::new();
+            let mut remaining_streams = 0usize;
             let mut succeeded_streams = 0usize;
             let mut first_error: Option<KubectlError> = None;
+            let mut rollout_guard = false;
 
             let (tx, mut rx) = mpsc::channel::<MergedStreamMsg>(2048);
             let mut join_set = JoinSet::new();
 
             for src in &request.targets {
-                let env_cloned = env.clone();
-                let target_cloned = target.clone();
-                let pod = src.pod_name.clone();
-                let container = src.container_name.clone();
-                let tail_lines = request.tail_lines;
-                let previous = request.previous;
-                let since_time = request.since_time.clone();
-                let child_cancel = cancel.clone();
-                let merged_tx = tx.clone();
-
-                join_set.spawn(async move {
-                    let mut args = vec![
-                        "logs".to_string(),
-                        pod.clone(),
-                        "-c".to_string(),
-                        container.clone(),
-                        format!("--tail={tail_lines}"),
-                        "--timestamps=true".to_string(),
-                    ];
-                    if previous {
-                        args.push("--previous".to_string());
-                    } else {
-                        args.push("-f".to_string());
-                        if let Some(since) = since_time {
-                            args.push(format!("--since-time={since}"));
-                        }
-                    }
-
-                    let (sub_tx, mut sub_rx) = mpsc::channel::<StreamOutput>(512);
-                    let pod_hint = format!("pod/{pod}");
-                    let sub_cancel = child_cancel.clone();
-                    let sub_task = tokio::spawn(async move {
-                        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                        stream_lines(&env_cloned, &target_cloned, &refs, &pod_hint, sub_cancel, sub_tx)
-                            .await;
-                    });
-
-                    while let Some(out) = sub_rx.recv().await {
-                        match out {
-                            StreamOutput::Line(raw) => {
-                                if merged_tx
-                                    .send(MergedStreamMsg::Line {
-                                        pod_name: pod.clone(),
-                                        container_name: container.clone(),
-                                        raw,
-                                    })
-                                    .await
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                            StreamOutput::Ended(res) => {
-                                let _ = merged_tx
-                                    .send(MergedStreamMsg::StreamEnded {
-                                        pod_name: pod.clone(),
-                                        container_name: container.clone(),
-                                        result: res,
-                                    })
-                                    .await;
-                                break;
-                            }
-                        }
-                    }
-
-                    let _ = sub_task.await;
-                });
+                let key = (src.pod_name.clone(), src.container_name.clone());
+                if active_keys.insert(key) {
+                    remaining_streams += 1;
+                    spawn_target_stream(
+                        &mut join_set,
+                        env.clone(),
+                        target.clone(),
+                        src.pod_name.clone(),
+                        src.container_name.clone(),
+                        request.tail_lines,
+                        request.previous,
+                        request.since_time.clone(),
+                        false,
+                        cancel.clone(),
+                        tx.clone(),
+                    );
+                }
             }
-            drop(tx);
 
             emit(LogStreamEvent::StatusChanged {
                 session_id,
@@ -230,6 +217,82 @@ impl LogStreamManager {
                 tokio::select! {
                     _ = cancel.cancelled() => {
                         break;
+                    }
+                    Some(cmd) = cmd_rx.recv() => {
+                        match cmd {
+                            SessionCommand::InsertBoundary { text } => {
+                                if !pending.is_empty() {
+                                    let dropped = buffer.lock().await.dropped_count();
+                                    let batch = std::mem::take(&mut pending);
+                                    emit(LogStreamEvent::Batch {
+                                        session_id,
+                                        entries: batch,
+                                        dropped_count: dropped,
+                                    });
+                                }
+                                let entry = buffer.lock().await.push(
+                                    None,
+                                    String::new(),
+                                    String::new(),
+                                    text,
+                                    LogEntryKind::RestartBoundary,
+                                );
+                                let dropped = buffer.lock().await.dropped_count();
+                                emit(LogStreamEvent::Batch {
+                                    session_id,
+                                    entries: vec![entry],
+                                    dropped_count: dropped,
+                                });
+                            }
+                            SessionCommand::AttachTargets { targets } => {
+                                if request.previous {
+                                    continue;
+                                }
+                                for src in targets {
+                                    let key = (src.pod_name.clone(), src.container_name.clone());
+                                    if active_keys.insert(key) {
+                                        remaining_streams += 1;
+                                        let info_entry = buffer.lock().await.push(
+                                            None,
+                                            src.pod_name.clone(),
+                                            src.container_name.clone(),
+                                            format!("── 已接入新副本 [{}/{}] 日志流 ──", src.pod_name, src.container_name),
+                                            LogEntryKind::SystemInfo,
+                                        );
+                                        pending.push(info_entry);
+                                        spawn_target_stream(
+                                            &mut join_set,
+                                            env.clone(),
+                                            target.clone(),
+                                            src.pod_name,
+                                            src.container_name,
+                                            request.tail_lines,
+                                            false,
+                                            None,
+                                            true,
+                                            cancel.clone(),
+                                            tx.clone(),
+                                        );
+                                    }
+                                }
+                            }
+                            SessionCommand::SetRolloutGuard(guard) => {
+                                rollout_guard = guard;
+                                if !rollout_guard && remaining_streams == 0 && !request.previous {
+                                    let reason = first_error
+                                        .as_ref()
+                                        .map(ToString::to_string)
+                                        .unwrap_or_else(|| "所有日志流已结束".to_string());
+                                    emit(LogStreamEvent::StatusChanged {
+                                        session_id,
+                                        status: StreamStatus::Disconnected,
+                                        reason: Some(reason),
+                                        error: first_error.take(),
+                                    });
+                                    break;
+                                }
+                            }
+                        }
                     }
                     _ = tick.tick() => {
                         if !pending.is_empty() {
@@ -284,7 +347,7 @@ impl LogStreamManager {
                                 match result {
                                     Ok(()) => {
                                         succeeded_streams += 1;
-                                        if !request.previous && remaining_streams > 0 {
+                                        if !request.previous && (remaining_streams > 0 || rollout_guard) {
                                             let info_entry = buffer.lock().await.push(
                                                 None,
                                                 pod_name.clone(),
@@ -326,7 +389,7 @@ impl LogStreamManager {
                                     }
                                 }
 
-                                if remaining_streams == 0 {
+                                if remaining_streams == 0 && !rollout_guard {
                                     if request.previous {
                                         if succeeded_streams > 0 {
                                             emit(LogStreamEvent::StatusChanged {
@@ -368,12 +431,124 @@ impl LogStreamManager {
                 }
             }
 
+            drop(tx);
             while join_set.join_next().await.is_some() {}
         });
 
         *self.active_task.lock().await = Some(handle);
         session_id
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_target_stream(
+    join_set: &mut JoinSet<()>,
+    env: ResolvedEnv,
+    target: KubectlTarget,
+    pod: String,
+    container: String,
+    tail_lines: u32,
+    previous: bool,
+    since_time: Option<String>,
+    retry_while_starting: bool,
+    cancel: CancellationToken,
+    merged_tx: mpsc::Sender<MergedStreamMsg>,
+) {
+    join_set.spawn(async move {
+        let mut attempts = 0usize;
+        loop {
+            let mut args = vec![
+                "logs".to_string(),
+                pod.clone(),
+                "-c".to_string(),
+                container.clone(),
+                format!("--tail={tail_lines}"),
+                "--timestamps=true".to_string(),
+            ];
+            if previous {
+                args.push("--previous".to_string());
+            } else {
+                args.push("-f".to_string());
+                if let Some(since) = &since_time {
+                    args.push(format!("--since-time={since}"));
+                }
+            }
+
+            let (sub_tx, mut sub_rx) = mpsc::channel::<StreamOutput>(512);
+            let pod_hint = format!("pod/{pod}");
+            let sub_cancel = cancel.clone();
+            let env_run = env.clone();
+            let target_run = target.clone();
+            let sub_task = tokio::spawn(async move {
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                stream_lines(&env_run, &target_run, &refs, &pod_hint, sub_cancel, sub_tx).await;
+            });
+
+            let mut received_any_line = false;
+            let mut ended_result: Option<Result<(), KubectlError>> = None;
+
+            while let Some(out) = sub_rx.recv().await {
+                match out {
+                    StreamOutput::Line(raw) => {
+                        received_any_line = true;
+                        if merged_tx
+                            .send(MergedStreamMsg::Line {
+                                pod_name: pod.clone(),
+                                container_name: container.clone(),
+                                raw,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            let _ = sub_task.await;
+                            return;
+                        }
+                    }
+                    StreamOutput::Ended(res) => {
+                        ended_result = Some(res);
+                        break;
+                    }
+                }
+            }
+
+            let _ = sub_task.await;
+            if cancel.is_cancelled() {
+                return;
+            }
+
+            let res = ended_result.unwrap_or(Ok(()));
+            if retry_while_starting
+                && !received_any_line
+                && attempts < MAX_CONTAINER_START_RETRIES
+                && is_container_starting_error(&res)
+            {
+                attempts += 1;
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(Duration::from_millis(CONTAINER_RETRY_DELAY_MS)) => continue,
+                }
+            }
+
+            let _ = merged_tx
+                .send(MergedStreamMsg::StreamEnded {
+                    pod_name: pod,
+                    container_name: container,
+                    result: res,
+                })
+                .await;
+            return;
+        }
+    });
+}
+
+fn is_container_starting_error(res: &Result<(), KubectlError>) -> bool {
+    let Err(KubectlError::CommandFailed { detail, .. }) = res else {
+        return false;
+    };
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("waiting to start")
+        || lower.contains("containercreating")
+        || lower.contains("podinitializing")
 }
 
 /// 解析 `kubectl logs --timestamps=true` 输出行首的 RFC3339 时间戳。
