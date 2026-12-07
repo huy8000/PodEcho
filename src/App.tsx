@@ -2,21 +2,36 @@ import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { CommandPalette } from "./components/CommandPalette/CommandPalette";
 import { EnvBanner } from "./components/EnvBanner/EnvBanner";
-import { LogViewer } from "./components/LogViewer/LogViewer";
+import { PodsView } from "./components/Overview/PodsView";
+import { PortForwardsView } from "./components/Overview/PortForwardsView";
+import { WorkloadsView } from "./components/Overview/WorkloadsView";
 import { Sidebar } from "./components/Sidebar/Sidebar";
+import { ServiceWorkbench } from "./components/Workbench/ServiceWorkbench";
 import { useAppStore } from "./stores/appStore";
+
+function readScrollTop(): number {
+  let current = 0;
+  window.dispatchEvent(
+    new CustomEvent("podecho://get-scroll-top", {
+      detail: (val: number) => {
+        current = val;
+      },
+    }),
+  );
+  return current;
+}
 
 export function App() {
   const {
     envStatus,
     loadingContexts,
     sidebarCollapsed,
-    activeTabId,
+    activeNav,
     initialize,
     updateKubectlPath,
     toggleSidebar,
     setCommandPaletteOpen,
-    createNewTab,
+    goBackToOverview,
     closeTab,
     switchTabByIndex,
   } = useAppStore();
@@ -26,34 +41,28 @@ export function App() {
   }, [initialize]);
 
   useEffect(() => {
-    const readScrollTop = (): number => {
-      let current = 0;
-      window.dispatchEvent(
-        new CustomEvent("podecho://get-scroll-top", {
-          detail: (val: number) => {
-            current = val;
-          },
-        }),
-      );
-      return current;
-    };
-
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       const key = e.key.toLowerCase();
 
-      if (key === "k") {
+      if (key === "k" || key === "t") {
         e.preventDefault();
         setCommandPaletteOpen(true);
       } else if (key === "b") {
         e.preventDefault();
         toggleSidebar();
-      } else if (key === "t") {
-        e.preventDefault();
-        void createNewTab(readScrollTop());
       } else if (key === "w") {
-        e.preventDefault();
-        void closeTab(useAppStore.getState().activeTabId);
+        const st = useAppStore.getState();
+        if (st.activeNav === "session" && st.activeTabId) {
+          e.preventDefault();
+          void closeTab(st.activeTabId);
+        }
+      } else if (e.key === "[") {
+        const st = useAppStore.getState();
+        if (st.activeNav === "session") {
+          e.preventDefault();
+          goBackToOverview(readScrollTop());
+        }
       } else if (key >= "1" && key <= "9") {
         e.preventDefault();
         const idx = key === "9" ? 999 : Number(key) - 1;
@@ -75,10 +84,13 @@ export function App() {
     const unlisteners: Array<() => void> = [];
     void Promise.all([
       listen("podecho://quick-find", () => setCommandPaletteOpen(true)),
-      listen("podecho://new-tab", () => void createNewTab(readScrollTop())),
-      listen("podecho://close-tab", () =>
-        void closeTab(useAppStore.getState().activeTabId),
-      ),
+      listen("podecho://new-tab", () => setCommandPaletteOpen(true)),
+      listen("podecho://close-tab", () => {
+        const st = useAppStore.getState();
+        if (st.activeNav === "session" && st.activeTabId) {
+          void closeTab(st.activeTabId);
+        }
+      }),
       listen("podecho://toggle-sidebar", () => toggleSidebar()),
     ]).then((fns) => {
       unlisteners.push(...fns);
@@ -89,10 +101,9 @@ export function App() {
       for (const fn of unlisteners) fn();
     };
   }, [
-    activeTabId,
     setCommandPaletteOpen,
     toggleSidebar,
-    createNewTab,
+    goBackToOverview,
     closeTab,
     switchTabByIndex,
   ]);
@@ -115,7 +126,10 @@ export function App() {
       ) : (
         <>
           {!sidebarCollapsed && <Sidebar />}
-          <LogViewer />
+          {activeNav === "workloads" && <WorkloadsView />}
+          {activeNav === "pods" && <PodsView />}
+          {activeNav === "port_forwards" && <PortForwardsView />}
+          {activeNav === "session" && <ServiceWorkbench />}
           <CommandPalette />
         </>
       )}

@@ -43,31 +43,40 @@ import {
   type LogStreamEvent,
   type LogTab,
   type NamespaceResourcesSnapshot,
+  type NavSection,
+  type OverviewNavSection,
   type PinnedTarget,
   type PodItem,
   type PortForwardEntry,
+  type PortForwardPrefill,
   type PortForwardRequest,
   type ResourceLoadState,
   type RestartPermissionStatus,
   type RolloutProgressEvent,
   type SelectedTarget,
   type StreamStatus,
+  type WorkbenchTab,
   type WorkloadKind,
 } from "../types/k8s";
 
 const MAX_CLIENT_LINES = 50_000;
 const MAX_BACKGROUND_CACHED_TABS = 4;
 
-let tabSeq = 1;
+let tabSeq = 0;
 function nextTabId(): string {
   tabSeq += 1;
   return `tab-${tabSeq}`;
 }
 
-function createEmptyTab(id = "tab-1", context = "", namespace = ""): LogTab {
+function createEmptyTab(
+  id: string,
+  context = "",
+  namespace = "",
+  workbenchTab: WorkbenchTab = "logs",
+): LogTab {
   return {
     id,
-    title: "新标签页",
+    title: "新会话",
     context,
     namespace,
     selectedTarget: null,
@@ -82,8 +91,7 @@ function createEmptyTab(id = "tab-1", context = "", namespace = ""): LogTab {
     scrollTop: 0,
     wrapLines: true,
     structuredJsonMode: true,
-    inspectorOpen: false,
-    inspectorTab: "status",
+    workbenchTab,
     selectionAnchorId: null,
     selectionFocusId: null,
     cachedLogs: [],
@@ -145,9 +153,14 @@ interface AppStoreState {
   sidebarCollapsed: boolean;
   commandPaletteOpen: boolean;
 
-  // 多标签页状态
+  // OrbStack 风格主导航与工作台视图
+  activeNav: NavSection;
+  lastOverviewNav: OverviewNavSection;
+  workbenchTab: WorkbenchTab;
+
+  // 左侧垂直会话列表（无空白占位页）
   tabs: LogTab[];
-  activeTabId: string;
+  activeTabId: string | null;
   activeStreamKey: string | null;
   tabRestoreScrollNonce: number;
 
@@ -181,9 +194,7 @@ interface AppStoreState {
   inspectedLogEntry: LogEntry | null;
   contextWindow: ContextWindowResult | null;
 
-  // 可展开状态、事件与运行信息面板
-  inspectorOpen: boolean;
-  inspectorTab: "status" | "runtime";
+  // 调试事件缓存
   eventsState: ResourceLoadState<K8sEventItem[]> | null;
   loadingEvents: boolean;
 
@@ -191,8 +202,7 @@ interface AppStoreState {
   pinnedTargets: PinnedTarget[];
   portForwards: PortForwardEntry[];
   servicesState: ResourceLoadState<K8sServiceItem[]> | null;
-  portForwardOpen: boolean;
-  portForwardPrefillPort: number | null;
+  portForwardPrefill: PortForwardPrefill | null;
 
   // Deployment 滚动重启
   restartPermission: RestartPermissionStatus | null;
@@ -212,8 +222,10 @@ interface AppStoreState {
   toggleSidebar: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
 
-  // 多标签页操作
-  createNewTab: (currentScrollTop?: number) => Promise<void>;
+  // 导航与会话操作
+  navigateTo: (nav: Exclude<NavSection, "session">, currentScrollTop?: number) => void;
+  goBackToOverview: (currentScrollTop?: number) => void;
+  setWorkbenchTab: (tab: WorkbenchTab) => void;
   duplicateTab: (tabId: string, currentScrollTop?: number) => Promise<void>;
   switchTab: (tabId: string, currentScrollTop?: number) => Promise<void>;
   closeTab: (tabId: string) => Promise<void>;
@@ -230,6 +242,8 @@ interface AppStoreState {
     podName?: string;
     containerName?: string;
     previousMode?: boolean;
+    initialTab?: WorkbenchTab;
+    forceNewTab?: boolean;
   }) => Promise<void>;
   switchPodOrContainer: (podName: string, containerName?: string) => Promise<void>;
   setPreviousMode: (
@@ -261,13 +275,15 @@ interface AppStoreState {
   clearSelection: () => void;
   copySelectedLogs: () => Promise<void>;
 
-  toggleInspector: () => void;
-  setInspectorTab: (tab: "status" | "runtime") => void;
   loadTargetEvents: () => Promise<void>;
 
   togglePinTarget: (target: PinnedTarget) => Promise<void>;
   openPinnedTarget: (pin: PinnedTarget) => Promise<void>;
-  setPortForwardOpen: (open: boolean, prefillRemotePort?: number | null) => void;
+  openPortForwardForTarget: (
+    prefill: PortForwardPrefill,
+    currentScrollTop?: number,
+  ) => void;
+  clearPortForwardPrefill: () => void;
   loadServices: () => Promise<void>;
   createPortForward: (req: PortForwardRequest) => Promise<void>;
   stopPortForwardById: (id: number) => Promise<void>;
@@ -282,6 +298,7 @@ function saveCurrentTabIntoList(
   state: AppStoreState,
   currentScrollTop?: number,
 ): LogTab[] {
+  if (!state.activeTabId) return state.tabs;
   const updated = state.tabs.map((tab) => {
     if (tab.id !== state.activeTabId) return tab;
     const streamKey = computeStreamKey(
@@ -291,7 +308,7 @@ function saveCurrentTabIntoList(
     );
     return {
       ...tab,
-      title: state.selectedTarget ? state.selectedTarget.name : "新标签页",
+      title: state.selectedTarget ? state.selectedTarget.name : tab.title,
       context: state.selectedContext,
       namespace: state.selectedNamespace,
       selectedTarget: state.selectedTarget,
@@ -306,8 +323,7 @@ function saveCurrentTabIntoList(
       scrollTop: currentScrollTop ?? tab.scrollTop,
       wrapLines: state.wrapLines,
       structuredJsonMode: state.structuredJsonMode,
-      inspectorOpen: state.inspectorOpen,
-      inspectorTab: state.inspectorTab,
+      workbenchTab: state.workbenchTab,
       selectionAnchorId: state.selectionAnchorId,
       selectionFocusId: state.selectionFocusId,
       cachedLogs: state.logs,
@@ -348,8 +364,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   sidebarCollapsed: false,
   commandPaletteOpen: false,
 
-  tabs: [createEmptyTab("tab-1")],
-  activeTabId: "tab-1",
+  activeNav: "workloads",
+  lastOverviewNav: "workloads",
+  workbenchTab: "logs",
+
+  tabs: [],
+  activeTabId: null,
   activeStreamKey: null,
   tabRestoreScrollNonce: 0,
 
@@ -380,16 +400,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   inspectedLogEntry: null,
   contextWindow: null,
 
-  inspectorOpen: false,
-  inspectorTab: "status",
   eventsState: null,
   loadingEvents: false,
 
   pinnedTargets: [],
   portForwards: [],
   servicesState: null,
-  portForwardOpen: false,
-  portForwardPrefillPort: null,
+  portForwardPrefill: null,
 
   restartPermission: null,
   checkingRestartPermission: false,
@@ -452,13 +469,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   selectContext: async (contextName) => {
     await cancelRolloutTracking().catch(() => {});
     await stopLogStream();
+    const curNav = get().activeNav;
+    const nextNav = curNav === "session" ? get().lastOverviewNav : curNav;
     set({
       selectedContext: contextName,
       selectedNamespace: "",
       namespaces: [],
       resources: null,
+      servicesState: null,
       selectedTarget: null,
+      activeTabId: null,
       activeStreamKey: null,
+      activeNav: nextNav,
       logs: [],
       droppedCount: 0,
       selectionAnchorId: null,
@@ -509,10 +531,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     await cancelRolloutTracking().catch(() => {});
     await stopLogStream();
+    const curNav = get().activeNav;
+    const nextNav = curNav === "session" ? get().lastOverviewNav : curNav;
     set({
       selectedNamespace: namespace,
       selectedTarget: null,
+      servicesState: null,
+      activeTabId: null,
       activeStreamKey: null,
+      activeNav: nextNav,
       logs: [],
       droppedCount: 0,
       selectionAnchorId: null,
@@ -544,6 +571,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     await get().refreshResources();
+    if (get().activeNav === "port_forwards") {
+      void get().loadServices();
+    }
   },
 
   addManualNamespace: async (namespace) => {
@@ -578,48 +608,38 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 
-  createNewTab: async (currentScrollTop) => {
+  navigateTo: (nav, currentScrollTop) => {
     const state = get();
-    const savedTabs = saveCurrentTabIntoList(state, currentScrollTop);
-    const newId = nextTabId();
-    const fresh = createEmptyTab(
-      newId,
-      state.selectedContext,
-      state.selectedNamespace,
-    );
-
-    await cancelRolloutTracking().catch(() => {});
-    await stopLogStream();
-
+    const savedTabs =
+      state.activeNav === "session" && state.activeTabId
+        ? saveCurrentTabIntoList(state, currentScrollTop)
+        : state.tabs;
     set({
-      tabs: [...savedTabs, fresh],
-      activeTabId: newId,
-      activeStreamKey: null,
-      selectedTarget: null,
-      logs: [],
-      droppedCount: 0,
-      following: true,
-      unreadWhilePaused: 0,
-      streamStatus: "stopped",
-      streamStatusReason: null,
-      streamError: null,
-      searchQuery: "",
-      searchCaseSensitive: false,
-      onlyMatching: false,
-      activeMatchIndex: 0,
-      levelFilter: "all",
-      excludeTerms: [],
-      fieldFilter: null,
-      selectionAnchorId: null,
-      selectionFocusId: null,
-      inspectedLogEntry: null,
-      contextWindow: null,
-      eventsState: null,
-      restartPermission: null,
-      rolloutProgress: null,
-      rolloutTriggerError: null,
-      forceShowLogSource: false,
+      tabs: savedTabs,
+      activeNav: nav,
+      lastOverviewNav:
+        nav === "workloads" || nav === "pods" ? nav : state.lastOverviewNav,
     });
+    if (nav === "port_forwards") {
+      void get().loadServices();
+    }
+  },
+
+  goBackToOverview: (currentScrollTop) => {
+    get().navigateTo(get().lastOverviewNav, currentScrollTop);
+  },
+
+  setWorkbenchTab: (tab) => {
+    const state = get();
+    set({
+      workbenchTab: tab,
+      tabs: state.tabs.map((t) =>
+        t.id === state.activeTabId ? { ...t, workbenchTab: tab } : t,
+      ),
+    });
+    if (tab === "status" && state.selectedTarget && !state.eventsState) {
+      void get().loadTargetEvents();
+    }
   },
 
   duplicateTab: async (tabId, currentScrollTop) => {
@@ -632,7 +652,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const cloned: LogTab = {
       ...source,
       id: newId,
-      title: source.selectedTarget ? source.selectedTarget.name : "新标签页",
+      title: source.selectedTarget ? source.selectedTarget.name : source.title,
     };
 
     const insertIdx = savedTabs.findIndex((t) => t.id === tabId) + 1;
@@ -648,7 +668,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   switchTab: async (tabId, currentScrollTop) => {
     const state = get();
-    if (tabId === state.activeTabId) return;
+    if (tabId === state.activeTabId) {
+      set({ activeNav: "session" });
+      return;
+    }
 
     const savedTabs = saveCurrentTabIntoList(state, currentScrollTop);
     const targetTab = savedTabs.find((t) => t.id === tabId);
@@ -662,7 +685,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await cancelRolloutTracking().catch(() => {});
     }
 
-    // 同步上下文集群与命名空间显示
     const needContextSync =
       targetTab.context && targetTab.context !== state.selectedContext;
     const needNamespaceSync =
@@ -671,6 +693,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       tabs: savedTabs,
       activeTabId: tabId,
+      activeNav: "session",
       selectedTarget: targetTab.selectedTarget,
       searchQuery: targetTab.searchQuery,
       searchCaseSensitive: targetTab.searchCaseSensitive,
@@ -682,8 +705,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       following: targetTab.following,
       wrapLines: targetTab.wrapLines,
       structuredJsonMode: targetTab.structuredJsonMode,
-      inspectorOpen: targetTab.inspectorOpen,
-      inspectorTab: targetTab.inspectorTab,
+      workbenchTab: targetTab.workbenchTab,
       selectionAnchorId: targetTab.selectionAnchorId,
       selectionFocusId: targetTab.selectionFocusId,
       inspectedLogEntry: null,
@@ -717,7 +739,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     }
 
-    // 若同目标流可复用：完全不中断底层 kubectl 流，直接复用！
+    if (targetTab.workbenchTab === "status") {
+      void get().loadTargetEvents();
+    }
+
     if (canReuseStream) {
       if (
         targetTab.selectedTarget?.kind === "Deployment" &&
@@ -733,7 +758,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
-    // 非复用情况：若目标 Tab 有选定对象，按需恢复/续接流；为空白页则停止旧流
     if (!targetTab.selectedTarget || !targetTab.context || !targetTab.namespace) {
       await stopLogStream();
       set({
@@ -794,19 +818,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   closeTab: async (tabId) => {
     const state = get();
-    if (state.tabs.length <= 1) {
-      // 只剩最后一个标签页时重置为空白页并停止流，不关闭应用窗口
+    const idx = state.tabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+
+    const remaining = state.tabs.filter((t) => t.id !== tabId);
+    if (tabId !== state.activeTabId) {
+      set({ tabs: remaining });
+      return;
+    }
+
+    if (remaining.length === 0) {
       await cancelRolloutTracking().catch(() => {});
       await stopLogStream();
-      const fresh = createEmptyTab(
-        tabId,
-        state.selectedContext,
-        state.selectedNamespace,
-      );
       set({
-        tabs: [fresh],
-        activeTabId: tabId,
+        tabs: [],
+        activeTabId: null,
         activeStreamKey: null,
+        activeNav: state.lastOverviewNav,
         selectedTarget: null,
         logs: [],
         droppedCount: 0,
@@ -817,16 +845,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         selectionFocusId: null,
         inspectedLogEntry: null,
         contextWindow: null,
+        eventsState: null,
       });
-      return;
-    }
-
-    const idx = state.tabs.findIndex((t) => t.id === tabId);
-    if (idx === -1) return;
-
-    const remaining = state.tabs.filter((t) => t.id !== tabId);
-    if (tabId !== state.activeTabId) {
-      set({ tabs: remaining });
       return;
     }
 
@@ -856,10 +876,41 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     podName,
     containerName,
     previousMode = false,
+    initialTab = "logs",
+    forceNewTab = false,
   }) => {
-    const { selectedContext, selectedNamespace, inspectorOpen, activeTabId, tabs } =
-      get();
+    const state = get();
+    const { selectedContext, selectedNamespace, tabs, activeTabId } = state;
     if (!selectedContext || !selectedNamespace || pods.length === 0) return;
+
+    // 若已存在同目标会话且非强制新开：直接切回该会话，不重复拉流
+    if (!forceNewTab) {
+      const existing = tabs.find(
+        (t) =>
+          t.context === selectedContext &&
+          t.namespace === selectedNamespace &&
+          t.selectedTarget?.kind === kind &&
+          t.selectedTarget?.name === name,
+      );
+      if (existing) {
+        if (existing.id !== activeTabId) {
+          await get().switchTab(existing.id);
+        }
+        get().setWorkbenchTab(initialTab);
+        if (
+          podName &&
+          containerName &&
+          (get().selectedTarget?.selectedPodName !== podName ||
+            get().selectedTarget?.selectedContainerName !== containerName)
+        ) {
+          await get().switchPodOrContainer(podName, containerName);
+        }
+        if (previousMode !== get().selectedTarget?.previousMode) {
+          await get().setPreviousMode(previousMode, podName, containerName);
+        }
+        return;
+      }
+    }
 
     const defaultPod =
       podName ?? (pods.length > 1 ? ALL_PODS_SCOPE : pods[0].name);
@@ -897,29 +948,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     );
     const targetKey = `${selectedContext}/${selectedNamespace}/${kind}/${name}`;
     const savedExcludes =
-      get().preferences?.excludeTermsByTarget?.[targetKey] ?? [];
+      state.preferences?.excludeTermsByTarget?.[targetKey] ?? [];
 
     await cancelRolloutTracking().catch(() => {});
 
-    const updatedTabs = tabs.map((t) =>
-      t.id === activeTabId
-        ? {
-            ...t,
-            title: name,
-            context: selectedContext,
-            namespace: selectedNamespace,
-            selectedTarget: nextTarget,
-            streamKey,
-            excludeTerms: savedExcludes,
-            scrollTop: 0,
-            cachedLogs: [],
-            cachedDroppedCount: 0,
-          }
-        : t,
-    );
+    const savedTabs =
+      state.activeNav === "session" && state.activeTabId
+        ? saveCurrentTabIntoList(state)
+        : tabs;
+    const newId = nextTabId();
+    const newTab: LogTab = {
+      ...createEmptyTab(newId, selectedContext, selectedNamespace, initialTab),
+      title: name,
+      selectedTarget: nextTarget,
+      streamKey,
+      excludeTerms: savedExcludes,
+      following: !previousMode,
+    };
 
     set({
-      tabs: updatedTabs,
+      tabs: [...savedTabs, newTab],
+      activeTabId: newId,
+      activeNav: "session",
+      workbenchTab: initialTab,
       activeStreamKey: streamKey,
       selectedTarget: nextTarget,
       following: !previousMode,
@@ -928,7 +979,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       droppedCount: 0,
       selectionAnchorId: null,
       selectionFocusId: null,
+      searchQuery: "",
+      searchCaseSensitive: false,
+      onlyMatching: false,
       activeMatchIndex: 0,
+      levelFilter: "all",
       excludeTerms: savedExcludes,
       fieldFilter: null,
       inspectedLogEntry: null,
@@ -964,7 +1019,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
     }
 
-    if (inspectorOpen) {
+    if (initialTab === "status") {
       void get().loadTargetEvents();
     }
 
@@ -1301,25 +1356,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  toggleInspector: () => {
-    const nextOpen = !get().inspectorOpen;
-    set({ inspectorOpen: nextOpen });
-    if (
-      nextOpen &&
-      get().inspectorTab === "status" &&
-      get().selectedTarget &&
-      !get().eventsState
-    ) {
-      void get().loadTargetEvents();
-    }
+  openPortForwardForTarget: (prefill, currentScrollTop) => {
+    const state = get();
+    const savedTabs =
+      state.activeNav === "session" && state.activeTabId
+        ? saveCurrentTabIntoList(state, currentScrollTop)
+        : state.tabs;
+    set({
+      tabs: savedTabs,
+      portForwardPrefill: prefill,
+      activeNav: "port_forwards",
+    });
+    void get().loadServices();
   },
 
-  setInspectorTab: (tab) => {
-    set({ inspectorTab: tab, inspectorOpen: true });
-    if (tab === "status" && get().selectedTarget && !get().eventsState) {
-      void get().loadTargetEvents();
-    }
-  },
+  clearPortForwardPrefill: () => set({ portForwardPrefill: null }),
 
   loadTargetEvents: async () => {
     const { selectedContext, selectedNamespace, selectedTarget } = get();
@@ -1415,16 +1466,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         relatedUids: [pod.uid],
         podName: pod.name,
       });
-    }
-  },
-
-  setPortForwardOpen: (open, prefillRemotePort = null) => {
-    set({
-      portForwardOpen: open,
-      portForwardPrefillPort: prefillRemotePort ?? null,
-    });
-    if (open) {
-      void get().loadServices();
     }
   },
 

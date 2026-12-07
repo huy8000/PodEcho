@@ -1,0 +1,536 @@
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  PanelLeftOpen,
+  RefreshCw,
+  ScrollText,
+  Search,
+  Star,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { useAppStore } from "../../stores/appStore";
+import {
+  formatKubectlError,
+  type PodItem,
+  type WorkloadItem,
+  type WorkloadKind,
+} from "../../types/k8s";
+
+interface UnifiedWorkloadRow {
+  uid: string;
+  kind: WorkloadKind;
+  name: string;
+  desiredReplicas: number;
+  readyReplicas: number;
+  pods: PodItem[];
+  relatedUids: string[];
+  totalRestarts: number;
+  shortImage: string;
+  fullImage: string;
+  abnormalReason: string | null;
+  isUnhealthy: boolean;
+  firstPort: number | null;
+}
+
+const KIND_SHORT: Record<WorkloadKind, string> = {
+  Deployment: "Deploy",
+  StatefulSet: "Sts",
+  Job: "Job",
+  Pod: "Pod",
+};
+
+function formatShortImage(image: string): string {
+  if (!image) return "-";
+  const slashIdx = image.lastIndexOf("/");
+  return slashIdx !== -1 ? image.slice(slashIdx + 1) : image;
+}
+
+function getAbnormalReason(pods: PodItem[]): string | null {
+  for (const pod of pods) {
+    for (const c of pod.containers) {
+      if (c.stateReason) return c.stateReason;
+      if (!c.ready && c.state !== "Running" && c.state !== "Terminated") {
+        return c.state;
+      }
+    }
+    if (pod.phase !== "Running" && pod.phase !== "Succeeded") {
+      return pod.phase;
+    }
+  }
+  return null;
+}
+
+function getFirstPort(pods: PodItem[]): number | null {
+  for (const p of pods) {
+    for (const c of p.containers) {
+      if (c.ports.length > 0) {
+        return c.ports[0].containerPort;
+      }
+    }
+  }
+  return null;
+}
+
+function toUnifiedRow(w: WorkloadItem): UnifiedWorkloadRow {
+  const totalRestarts = w.pods.reduce((sum, p) => sum + p.restartCount, 0);
+  const fullImage = w.pods[0]?.containers[0]?.image ?? "";
+  const abnormalReason = getAbnormalReason(w.pods);
+  const isUnhealthy =
+    w.readyReplicas < w.desiredReplicas ||
+    totalRestarts > 0 ||
+    abnormalReason !== null;
+
+  return {
+    uid: w.uid,
+    kind: w.kind,
+    name: w.name,
+    desiredReplicas: w.desiredReplicas,
+    readyReplicas: w.readyReplicas,
+    pods: w.pods,
+    relatedUids: w.relatedUids,
+    totalRestarts,
+    shortImage: formatShortImage(fullImage),
+    fullImage,
+    abnormalReason,
+    isUnhealthy,
+    firstPort: getFirstPort(w.pods),
+  };
+}
+
+export function WorkloadsView() {
+  const {
+    selectedContext,
+    selectedNamespace,
+    resources,
+    loadingResources,
+    connectionError,
+    sidebarCollapsed,
+    pinnedTargets,
+    toggleSidebar,
+    refreshResources,
+    openTargetLogs,
+    openPortForwardForTarget,
+    togglePinTarget,
+  } = useAppStore();
+
+  const [query, setQuery] = useState("");
+  const [onlyAbnormal, setOnlyAbnormal] = useState(false);
+
+  const rows = useMemo<UnifiedWorkloadRow[]>(() => {
+    if (!resources) return [];
+    const list: UnifiedWorkloadRow[] = [];
+
+    if (resources.deployments.status === "loaded") {
+      for (const d of resources.deployments.data) list.push(toUnifiedRow(d));
+    }
+    if (resources.statefulsets.status === "loaded") {
+      for (const s of resources.statefulsets.data) list.push(toUnifiedRow(s));
+    }
+    if (resources.jobs.status === "loaded") {
+      for (const j of resources.jobs.data) list.push(toUnifiedRow(j));
+    }
+
+    const fallbackPods =
+      resources.replicasetsForbidden ||
+      (resources.deployments.status !== "loaded" &&
+        resources.statefulsets.status !== "loaded")
+        ? resources.allPods
+        : resources.standalonePods;
+
+    for (const p of fallbackPods) {
+      const fullImage = p.containers[0]?.image ?? "";
+      const abnormalReason = getAbnormalReason([p]);
+      const isUnhealthy =
+        p.readyContainers < p.totalContainers ||
+        p.restartCount > 0 ||
+        abnormalReason !== null;
+      list.push({
+        uid: p.uid,
+        kind: "Pod",
+        name: p.name,
+        desiredReplicas: p.totalContainers,
+        readyReplicas: p.readyContainers,
+        pods: [p],
+        relatedUids: [p.uid],
+        totalRestarts: p.restartCount,
+        shortImage: formatShortImage(fullImage),
+        fullImage,
+        abnormalReason,
+        isUnhealthy,
+        firstPort: getFirstPort([p]),
+      });
+    }
+
+    list.sort((a, b) => {
+      if (a.isUnhealthy !== b.isUnhealthy) return a.isUnhealthy ? -1 : 1;
+      const order: Record<WorkloadKind, number> = {
+        Deployment: 0,
+        StatefulSet: 1,
+        Job: 2,
+        Pod: 3,
+      };
+      if (order[a.kind] !== order[b.kind]) return order[a.kind] - order[b.kind];
+      return a.name.localeCompare(b.name);
+    });
+
+    return list;
+  }, [resources]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (onlyAbnormal && !r.isUnhealthy) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.fullImage.toLowerCase().includes(q) ||
+        r.kind.toLowerCase().includes(q)
+      );
+    });
+  }, [rows, query, onlyAbnormal]);
+
+  const abnormalCount = useMemo(
+    () => rows.filter((r) => r.isUnhealthy).length,
+    [rows],
+  );
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
+      {/* 顶部栏 */}
+      <header
+        data-tauri-drag-region
+        className={`flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 ${
+          sidebarCollapsed ? "pl-[76px]" : "pl-5"
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              title="展开侧栏 (⌘B)"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+          )}
+          <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
+            工作负载
+          </h1>
+          {selectedContext && (
+            <span className="truncate rounded-full bg-[var(--bg-window)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+              {selectedContext} / {selectedNamespace || "-"}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="flex h-7 w-56 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 focus-within:border-[var(--text-accent)]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="筛选服务名或镜像..."
+              className="min-w-0 flex-1 bg-transparent px-1.5 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex h-7 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setOnlyAbnormal(false)}
+              className={`rounded-md px-2.5 py-0.5 transition ${
+                !onlyAbnormal
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              全部 ({rows.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnlyAbnormal(true)}
+              className={`rounded-md px-2.5 py-0.5 transition ${
+                onlyAbnormal
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--status-warn)] shadow-2xs"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              异常 ({abnormalCount})
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void refreshResources()}
+            disabled={loadingResources}
+            className="flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            title="刷新工作负载"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${loadingResources ? "animate-spin" : ""}`}
+            />
+            <span>刷新</span>
+          </button>
+        </div>
+      </header>
+
+      {/* 主体内容 */}
+      <div className="scroller flex-1 overflow-y-auto px-6 py-5">
+        {connectionError ? (
+          <div className="mx-auto mt-16 max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--bg-log-error)] text-[var(--status-danger)]">
+              <WifiOff className="h-5 w-5" />
+            </div>
+            <h2 className="mt-3 text-sm font-semibold text-[var(--text-primary)]">
+              {formatKubectlError(connectionError).title}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+              {formatKubectlError(connectionError).detail}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refreshResources()}
+              className="mt-4 rounded-lg bg-[var(--text-accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+            >
+              重新加载
+            </button>
+          </div>
+        ) : (
+          <div className="mx-auto max-w-6xl space-y-3">
+            {resources &&
+              (resources.warnings.length > 0 ||
+                resources.replicasetsForbidden) && (
+                <div className="flex items-start gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs text-[var(--status-warn)]">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <div className="space-y-0.5 text-[11px]">
+                    {resources.replicasetsForbidden && (
+                      <div>
+                        缺少 ReplicaSets 读取权限，已降级直接展示命名空间下的 Pod。
+                      </div>
+                    )}
+                    {resources.warnings.map((w, i) => (
+                      <div key={i}>{w}</div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            {loadingResources && !resources ? (
+              <div className="py-20 text-center text-xs text-[var(--text-muted)]">
+                正在加载命名空间工作负载...
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-16 text-center text-xs text-[var(--text-muted)]">
+                {rows.length === 0
+                  ? "当前命名空间暂无工作负载"
+                  : "没有匹配当前筛选条件的工作负载"}
+              </div>
+            ) : (
+              <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-window)]/60 text-[11px] font-medium text-[var(--text-muted)]">
+                      <th className="py-2.5 pl-4 pr-3 font-medium">服务名称</th>
+                      <th className="w-36 px-3 py-2.5 font-medium">副本状态</th>
+                      <th className="w-20 px-3 py-2.5 font-medium">重启</th>
+                      <th className="px-3 py-2.5 font-medium">镜像</th>
+                      <th className="w-44 py-2.5 pl-3 pr-4 text-right font-medium">
+                        快捷操作
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {filtered.map((row) => {
+                      const isPinned = pinnedTargets.some(
+                        (p) =>
+                          p.context === selectedContext &&
+                          p.namespace === selectedNamespace &&
+                          p.kind === row.kind &&
+                          p.name === row.name,
+                      );
+                      const hasPods = row.pods.length > 0;
+                      return (
+                        <tr
+                          key={`${row.kind}:${row.uid}`}
+                          onClick={() => {
+                            if (!hasPods) return;
+                            void openTargetLogs({
+                              uid: row.uid,
+                              kind: row.kind,
+                              name: row.name,
+                              pods: row.pods,
+                              relatedUids: row.relatedUids,
+                              desiredReplicas: row.desiredReplicas,
+                              readyReplicas: row.readyReplicas,
+                            });
+                          }}
+                          className={`group transition ${
+                            hasPods
+                              ? "cursor-pointer hover:bg-[var(--bg-hover)]/65"
+                              : "opacity-65"
+                          }`}
+                        >
+                          <td className="py-3 pl-4 pr-3">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${
+                                  row.abnormalReason
+                                    ? "bg-[var(--status-danger)]"
+                                    : row.isUnhealthy
+                                      ? "bg-[var(--status-warn)]"
+                                      : "bg-[var(--status-ok)]"
+                                }`}
+                              />
+                              <span className="font-medium text-[var(--text-primary)]">
+                                {row.name}
+                              </span>
+                              <span className="rounded-md bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                                {KIND_SHORT[row.kind]}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="px-3 py-3">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`font-mono-log font-medium ${
+                                  row.readyReplicas < row.desiredReplicas
+                                    ? "text-[var(--status-warn)]"
+                                    : "text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {row.readyReplicas}/{row.desiredReplicas}
+                              </span>
+                              {row.abnormalReason && (
+                                <span className="rounded bg-[var(--bg-log-error)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-danger)]">
+                                  {row.abnormalReason}
+                                </span>
+                              )}
+                              {!hasPods && (
+                                <span className="text-[10px] text-[var(--text-muted)]">
+                                  0 副本
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-3 py-3">
+                            <span
+                              className={`font-mono-log ${
+                                row.totalRestarts > 0
+                                  ? "font-semibold text-[var(--status-warn)]"
+                                  : "text-[var(--text-muted)]"
+                              }`}
+                            >
+                              {row.totalRestarts}
+                            </span>
+                          </td>
+
+                          <td className="max-w-[260px] px-3 py-3">
+                            <span
+                              className="font-mono-log block truncate text-[11px] text-[var(--text-secondary)]"
+                              title={row.fullImage || "-"}
+                            >
+                              {row.shortImage}
+                            </span>
+                          </td>
+
+                          <td
+                            className="py-2.5 pl-3 pr-4 text-right"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                disabled={!hasPods}
+                                onClick={() =>
+                                  void openTargetLogs({
+                                    uid: row.uid,
+                                    kind: row.kind,
+                                    name: row.name,
+                                    pods: row.pods,
+                                    relatedUids: row.relatedUids,
+                                    desiredReplicas: row.desiredReplicas,
+                                    readyReplicas: row.readyReplicas,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-35"
+                              >
+                                <ScrollText className="h-3 w-3" />
+                                <span>日志</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={!hasPods}
+                                onClick={() =>
+                                  openPortForwardForTarget({
+                                    targetKind:
+                                      row.kind === "Deployment"
+                                        ? "deployment"
+                                        : "pod",
+                                    targetName:
+                                      row.kind === "Deployment"
+                                        ? row.name
+                                        : (row.pods[0]?.name ?? row.name),
+                                    remotePort: row.firstPort,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-0 transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] group-hover:opacity-100 disabled:pointer-events-none"
+                                title="本地端口转发"
+                              >
+                                <ArrowRightLeft className="h-3 w-3" />
+                                <span>转发</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void togglePinTarget({
+                                    context: selectedContext,
+                                    namespace: selectedNamespace,
+                                    kind: row.kind,
+                                    name: row.name,
+                                  })
+                                }
+                                className={`rounded-md p-1 transition ${
+                                  isPinned
+                                    ? "text-amber-500 opacity-100"
+                                    : "text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-window)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                                }`}
+                                title={isPinned ? "取消星标" : "星标置顶"}
+                              >
+                                <Star
+                                  className={`h-3.5 w-3.5 ${
+                                    isPinned ? "fill-current" : ""
+                                  }`}
+                                />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

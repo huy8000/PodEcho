@@ -15,7 +15,7 @@ export function RuntimeConfigTab() {
   const {
     selectedTarget,
     copyTextToClipboard,
-    setPortForwardOpen,
+    openPortForwardForTarget,
   } = useAppStore();
 
   const distinctImageIds = useMemo(() => {
@@ -118,7 +118,17 @@ export function RuntimeConfigTab() {
                               key={`${p.containerPort}-${idx}`}
                               type="button"
                               onClick={() =>
-                                setPortForwardOpen(true, p.containerPort)
+                                openPortForwardForTarget({
+                                  targetKind:
+                                    selectedTarget.kind === "Deployment"
+                                      ? "deployment"
+                                      : "pod",
+                                  targetName:
+                                    selectedTarget.kind === "Deployment"
+                                      ? selectedTarget.name
+                                      : pod.name,
+                                  remotePort: p.containerPort,
+                                })
                               }
                               className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-window)] px-1.5 py-0.5 font-mono-log text-[10px] text-[var(--text-primary)] hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
                               title={`点击一键转发容器端口 ${p.containerPort}`}

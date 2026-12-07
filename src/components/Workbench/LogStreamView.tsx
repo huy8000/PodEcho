@@ -1,25 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  Activity,
   ArrowDown,
-  Ban,
   Box,
-  Braces,
   ChevronDown,
   ChevronUp,
   Copy,
-  Filter,
   History,
-  MoreHorizontal,
   Pause,
   Play,
   RefreshCw,
-  RotateCw,
   Search,
-  Star,
-  WifiOff,
-  WrapText,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { resolveLogTargets, useAppStore } from "../../stores/appStore";
@@ -32,14 +24,9 @@ import {
   type LogLevel,
   type LogLevelFilter,
 } from "../../types/k8s";
-import { RolloutConfirmDialog } from "../Inspector/RolloutConfirmDialog";
-import { RolloutStatusBanner } from "../Inspector/RolloutStatusBanner";
-import { StatusEventsPanel } from "../Inspector/StatusEventsPanel";
-import { TabBar } from "../TabBar/TabBar";
-import { BrandIcon } from "../ui/BrandIcon";
+import { ContextWindowDialog } from "../LogViewer/ContextWindowDialog";
+import { JsonInspectorDrawer } from "../LogViewer/JsonInspectorDrawer";
 import { SelectMenu } from "../ui/SelectMenu";
-import { ContextWindowDialog } from "./ContextWindowDialog";
-import { JsonInspectorDrawer } from "./JsonInspectorDrawer";
 
 const POD_BADGE_COLORS = [
   "text-sky-600 dark:text-sky-400",
@@ -146,7 +133,10 @@ function passesFilters(
   }
 
   if (opts.fieldFilter && opts.fieldFilter.key.trim()) {
-    if (!entry.isJson || !jsonFieldMatchesClient(entry.message, opts.fieldFilter)) {
+    if (
+      !entry.isJson ||
+      !jsonFieldMatchesClient(entry.message, opts.fieldFilter)
+    ) {
       return false;
     }
   }
@@ -160,12 +150,9 @@ function passesFilters(
   return true;
 }
 
-export function LogViewer() {
+export function LogStreamView() {
   const {
-    selectedContext,
-    selectedNamespace,
     selectedTarget,
-    resources,
     tabs,
     activeTabId,
     tabRestoreScrollNonce,
@@ -176,7 +163,6 @@ export function LogViewer() {
     streamStatus,
     streamStatusReason,
     streamError,
-    connectionError,
     searchQuery,
     searchCaseSensitive,
     onlyMatching,
@@ -190,15 +176,7 @@ export function LogViewer() {
     selectionAnchorId,
     selectionFocusId,
     copyToast,
-    inspectorOpen,
-    restartPermission,
-    checkingRestartPermission,
     forceShowLogSource,
-    pinnedTargets,
-    togglePinTarget,
-    toggleInspector,
-    refreshResources,
-    openTargetLogs,
     switchPodOrContainer,
     setPreviousMode,
     reconnectStream,
@@ -220,17 +198,13 @@ export function LogViewer() {
     setSelectionRange,
     clearSelection,
     copySelectedLogs,
-    setCommandPaletteOpen,
-    setRolloutConfirmOpen,
   } = useAppStore();
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const lastScrollTopRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const excludeRef = useRef<HTMLDivElement>(null);
-  const [opsMenuOpen, setOpsMenuOpen] = useState(false);
-  const [excludePopoverOpen, setExcludePopoverOpen] = useState(false);
+  const optionsRef = useRef<HTMLDivElement>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [newExcludeInput, setNewExcludeInput] = useState("");
   const draggingRef = useRef(false);
   const dragAnchorRef = useRef<number | null>(null);
@@ -305,7 +279,7 @@ export function LogViewer() {
 
   const podSelectOptions = useMemo(() => {
     if (!selectedTarget) return [];
-    const opts = [
+    return [
       {
         value: ALL_PODS_SCOPE,
         label: `全部副本 (${selectedTarget.pods.length})`,
@@ -316,7 +290,6 @@ export function LogViewer() {
         hint: `${p.readyContainers}/${p.totalContainers}`,
       })),
     ];
-    return opts;
   }, [selectedTarget]);
 
   const containerSelectOptions = useMemo(() => {
@@ -392,22 +365,18 @@ export function LogViewer() {
   }, []);
 
   useEffect(() => {
-    if (!opsMenuOpen && !excludePopoverOpen) return;
+    if (!optionsOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (opsMenuOpen && menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setOpsMenuOpen(false);
-      }
       if (
-        excludePopoverOpen &&
-        excludeRef.current &&
-        !excludeRef.current.contains(e.target as Node)
+        optionsRef.current &&
+        !optionsRef.current.contains(e.target as Node)
       ) {
-        setExcludePopoverOpen(false);
+        setOptionsOpen(false);
       }
     };
     window.addEventListener("pointerdown", onPointerDown);
     return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [opsMenuOpen, excludePopoverOpen]);
+  }, [optionsOpen]);
 
   useEffect(() => {
     const onFocusSearch = () => {
@@ -505,6 +474,8 @@ export function LogViewer() {
     };
   }, []);
 
+  if (!selectedTarget) return null;
+
   const handleScroll = () => {
     const el = scrollParentRef.current;
     if (!el) return;
@@ -532,354 +503,125 @@ export function LogViewer() {
     setNewExcludeInput("");
   };
 
-  const quickDeployments = useMemo(() => {
-    if (!resources || resources.deployments.status !== "loaded") return [];
-    return resources.deployments.data.filter((d) => d.pods.length > 0).slice(0, 4);
-  }, [resources]);
+  const hasSecondaryOptionActive =
+    onlyMatching || selectedTarget.previousMode || excludeTerms.length > 0;
 
-  if (connectionError && !selectedTarget) {
-    const formatted = formatKubectlError(connectionError);
-    return (
-      <div className="flex flex-1 flex-col bg-[var(--bg-window)]">
-        <TabBar getScrollTop={() => lastScrollTopRef.current} />
-        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--status-danger)]">
-            <WifiOff className="h-6 w-6" />
-          </div>
-          <h2 className="mt-4 text-base font-semibold text-[var(--text-primary)]">
-            {formatted.title}
-          </h2>
-          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">
-            {formatted.detail}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!selectedTarget) {
-    return (
-      <div className="flex flex-1 flex-col bg-[var(--bg-window)]">
-        <TabBar getScrollTop={() => lastScrollTopRef.current} />
-
-        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-accent)] shadow-sm">
-            <BrandIcon className="h-7 w-7" />
-          </div>
-          <h2 className="mt-4 text-base font-semibold tracking-tight text-[var(--text-primary)]">
-            {selectedContext
-              ? `${selectedContext} / ${selectedNamespace || "-"}`
-              : "欢迎使用 PodEcho"}
-          </h2>
-          <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--text-secondary)]">
-            按快捷键快速直达任意服务日志，或从左侧导航栏点选工作负载与 Pod
-          </p>
-
-          <button
-            type="button"
-            onClick={() => setCommandPaletteOpen(true)}
-            className="mt-5 inline-flex items-center gap-2 rounded-full bg-[var(--text-accent)] px-4 py-2 text-xs font-medium text-white shadow-sm transition hover:opacity-90"
-          >
-            <Search className="h-3.5 w-3.5" />
-            <span>快速查找服务或 Pod</span>
-            <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px]">
-              ⌘K
-            </span>
-          </button>
-
-          {quickDeployments.length > 0 && (
-            <div className="mt-6 flex max-w-lg flex-wrap justify-center gap-1.5">
-              {quickDeployments.map((dep) => (
-                <button
-                  key={dep.uid}
-                  type="button"
-                  onClick={() =>
-                    void openTargetLogs({
-                      uid: dep.uid,
-                      kind: dep.kind,
-                      name: dep.name,
-                      pods: dep.pods,
-                      relatedUids: dep.relatedUids,
-                      desiredReplicas: dep.desiredReplicas,
-                      readyReplicas: dep.readyReplicas,
-                    })
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />
-                  <span>{dep.name}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="mt-8 grid grid-cols-2 gap-2 text-left sm:grid-cols-4">
-            {[
-              { kbd: "⌘K", desc: "快速搜索服务" },
-              { kbd: "⌘T", desc: "新建标签页" },
-              { kbd: "⌘B", desc: "折叠/展开侧栏" },
-              { kbd: "⌘F", desc: "搜索当前日志" },
-            ].map((item) => (
-              <div
-                key={item.kbd}
-                className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11px]"
-              >
-                <span className="kbd-chip">{item.kbd}</span>
-                <span className="text-[var(--text-secondary)]">{item.desc}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const hasActiveFilterBadges =
-    fieldFilter !== null || excludeTerms.length > 0;
-
-  const isPinned = pinnedTargets.some(
-    (p) =>
-      p.context === selectedContext &&
-      p.namespace === selectedNamespace &&
-      p.kind === selectedTarget.kind &&
-      p.name === selectedTarget.name,
-  );
-
-  const totalRestarts = selectedTarget.pods.reduce(
-    (sum, p) => sum + p.restartCount,
-    0,
-  );
-  const readyPodsCount = selectedTarget.pods.filter(
-    (p) => p.totalContainers > 0 && p.readyContainers === p.totalContainers,
-  ).length;
-  const desiredCount =
-    selectedTarget.desiredReplicas ?? selectedTarget.pods.length;
-  const readyCount = selectedTarget.readyReplicas ?? readyPodsCount;
-  const hasHealthWarning = readyCount < desiredCount || totalRestarts > 0;
+  const showActiveChips =
+    fieldFilter !== null ||
+    excludeTerms.length > 0 ||
+    selectedTarget.previousMode ||
+    onlyMatching;
 
   return (
-    <div className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
-      <TabBar getScrollTop={() => lastScrollTopRef.current} />
-
-      {/* 极简对象上下文顶栏 */}
-      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4">
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="truncate text-[var(--text-muted)]">
-            {selectedContext} / {selectedNamespace}
-          </span>
-          <span className="text-[var(--border-strong)]">/</span>
-          <span className="truncate font-semibold text-[var(--text-primary)]">
-            {selectedTarget.kind} {selectedTarget.name}
-          </span>
-          <button
-            type="button"
-            onClick={() =>
-              void togglePinTarget({
-                context: selectedContext,
-                namespace: selectedNamespace,
-                kind: selectedTarget.kind,
-                name: selectedTarget.name,
-              })
-            }
-            className={`shrink-0 rounded-md p-1 transition ${
-              isPinned
-                ? "text-amber-500"
-                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-            title={isPinned ? "取消星标置顶" : "星标置顶此服务"}
-          >
-            <Star className={`h-3.5 w-3.5 ${isPinned ? "fill-current" : ""}`} />
-          </button>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* 单条极简日志控制栏（严格 5 组视觉元素） */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-xs">
+        {/* 1. 范围选择器 */}
+        <div className="flex shrink-0 items-center gap-1.5">
           {selectedTarget.pods.length > 1 && (
             <SelectMenu
               variant="pill"
-              align="right"
               icon={<Box className="h-3 w-3" />}
               value={selectedTarget.selectedPodName}
               options={podSelectOptions}
               onChange={(val) => void switchPodOrContainer(val)}
-              className="max-w-[190px]"
-              title="选择观察的副本范围"
+              className="max-w-[180px]"
+              title="切换副本范围"
             />
           )}
 
-          {containerOptions.length > 0 && (
+          {containerOptions.length > 1 ? (
             <SelectMenu
               variant="pill"
-              align="right"
               value={selectedTarget.selectedContainerName}
               options={containerSelectOptions}
               onChange={(val) =>
                 void switchPodOrContainer(selectedTarget.selectedPodName, val)
               }
               className="max-w-[140px]"
-              title="选择容器"
+              title="切换容器"
             />
+          ) : (
+            selectedTarget.pods.length === 1 &&
+            containerOptions[0] && (
+              <span className="font-mono-log rounded-full bg-[var(--bg-window)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                {containerOptions[0]}
+              </span>
+            )
           )}
+        </div>
 
-          {/* 实时 / 上次运行分段胶囊 */}
-          <div className="flex h-7 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
+        {/* 2. 一体化搜索药丸 */}
+        <div className="flex h-7 w-[340px] max-w-full min-w-0 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] pl-2.5 pr-1 transition focus-within:border-[var(--text-accent)]">
+          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                stepMatch(e.shiftKey ? -1 : 1);
+              }
+            }}
+            placeholder="搜索日志 (⌘F)..."
+            className="min-w-0 flex-1 bg-transparent px-2 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+          />
+          {searchQuery && (
             <button
               type="button"
-              onClick={() => void setPreviousMode(false)}
-              className={`rounded-full px-2.5 py-0.5 transition ${
-                !selectedTarget.previousMode
-                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              onClick={() => setSearchQuery("")}
+              className="rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              title="清除搜索"
             >
-              实时
+              <X className="h-3 w-3" />
             </button>
-            <button
-              type="button"
-              onClick={() => void setPreviousMode(true)}
-              className={`rounded-full px-2.5 py-0.5 transition ${
-                selectedTarget.previousMode
-                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-              title="查看容器重启前的上一次运行日志 (--previous)"
-            >
-              上次运行
-            </button>
-          </div>
-
-          {/* 零占高状态/事件/版本抽屉触发胶囊 */}
-          <button
-            type="button"
-            onClick={toggleInspector}
-            className={`flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] transition ${
-              inspectorOpen
-                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
-                : hasHealthWarning
-                  ? "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--status-warn)] hover:bg-[var(--bg-hover)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            }`}
-            title="展开状态、事件与版本运行信息"
-          >
-            <Activity className="h-3 w-3" />
-            <span className="font-mono-log">
-              {readyCount}/{desiredCount}
+          )}
+          {trimmedQuery && (
+            <span className="font-mono-log px-1.5 text-[10px] text-[var(--text-secondary)]">
+              {matchedRowIndices.length === 0
+                ? "0/0"
+                : `${safeMatchIndex + 1}/${matchedRowIndices.length}`}
             </span>
-            {totalRestarts > 0 && (
-              <span className="text-[10px]">· {totalRestarts}次重启</span>
-            )}
-          </button>
-
-          <StreamStatusBadge status={streamStatus} />
-
-          {/* 独立操作菜单（与日志工具栏物理隔离） */}
-          <div ref={menuRef} className="relative">
+          )}
+          <div className="flex items-center border-l border-[var(--border-subtle)] pl-1">
             <button
               type="button"
-              onClick={() => setOpsMenuOpen((v) => !v)}
-              className="flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              title="资源操作菜单"
+              onClick={toggleCaseSensitive}
+              className={`rounded px-1 py-0.5 font-mono-log text-[10px] transition ${
+                searchCaseSensitive
+                  ? "bg-[var(--bg-selected)] font-semibold text-[var(--text-accent)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+              title="区分大小写"
             >
-              <MoreHorizontal className="h-3.5 w-3.5" />
+              Aa
             </button>
-
-            {opsMenuOpen && (
-              <div className="glass-panel absolute right-0 top-full z-40 mt-1.5 w-64 rounded-xl border border-[var(--border-strong)] p-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpsMenuOpen(false);
-                    void refreshResources();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-                >
-                  <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  <span>刷新当前命名空间状态</span>
-                </button>
-
-                {selectedTarget.kind === "Deployment" && (
-                  <>
-                    <div className="my-1 border-t border-[var(--border-subtle)]" />
-                    <button
-                      type="button"
-                      disabled={
-                        checkingRestartPermission ||
-                        !restartPermission?.allowed
-                      }
-                      onClick={() => {
-                        setOpsMenuOpen(false);
-                        setRolloutConfirmOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--status-danger)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:hover:bg-transparent"
-                    >
-                      <RotateCw className="h-3.5 w-3.5 shrink-0" />
-                      <span>
-                        {checkingRestartPermission
-                          ? "正在校验重启权限..."
-                          : "滚动重启 Deployment…"}
-                      </span>
-                    </button>
-                    {!checkingRestartPermission &&
-                      restartPermission &&
-                      !restartPermission.allowed &&
-                      restartPermission.reason && (
-                        <p className="px-2.5 pb-1.5 pt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
-                          {restartPermission.reason}
-                        </p>
-                      )}
-                  </>
-                )}
-              </div>
-            )}
+            <button
+              type="button"
+              disabled={matchedRowIndices.length === 0}
+              onClick={() => stepMatch(-1)}
+              className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              title="上一个匹配 (⇧⌘G)"
+            >
+              <ChevronUp className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={matchedRowIndices.length === 0}
+              onClick={() => stepMatch(1)}
+              className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              title="下一个匹配 (⌘G)"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
-      </header>
 
-      {/* 滚动重启进度横幅 & 强确认弹窗 & 同副本上下文弹窗 */}
-      <RolloutStatusBanner />
-      <RolloutConfirmDialog />
-      <ContextWindowDialog />
-
-      {/* 按需展开的状态/事件/运行信息抽屉 */}
-      <StatusEventsPanel />
-
-      {/* 极简一体化工具栏 */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs">
+        {/* 3/4/5. 级别分段 + 实时流控制 + 选项菜单 */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {!selectedTarget.previousMode && (
-            <button
-              type="button"
-              onClick={() => setFollowing(!following)}
-              className={`flex h-7 items-center gap-1.5 rounded-lg border px-2.5 transition ${
-                following
-                  ? "border-[var(--text-accent)] bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-              }`}
-            >
-              {following ? (
-                <>
-                  <Pause className="h-3 w-3" />
-                  <span>暂停</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3 w-3" />
-                  <span>跟随</span>
-                </>
-              )}
-            </button>
-          )}
-
-          {streamStatus === "disconnected" && (
-            <button
-              type="button"
-              onClick={() => void reconnectStream()}
-              className="flex h-7 items-center gap-1 rounded-lg bg-[var(--status-danger)] px-2.5 font-medium text-white transition hover:opacity-90"
-            >
-              <RefreshCw className="h-3 w-3" />
-              <span>重连</span>
-            </button>
-          )}
-
+          {/* 3. 级别分段 */}
           <div className="flex h-7 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
             {(
               [
@@ -902,209 +644,194 @@ export function LogViewer() {
               </button>
             ))}
           </div>
-        </div>
 
-        {/* 一体化搜索药丸 */}
-        <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
-          <div className="flex h-7 w-[340px] max-w-full items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] pl-2.5 pr-1 transition focus-within:border-[var(--text-accent)]">
-            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  stepMatch(e.shiftKey ? -1 : 1);
-                }
-              }}
-              placeholder="搜索日志 (⌘F)..."
-              className="min-w-0 flex-1 bg-transparent px-2 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                title="清除搜索"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-            {trimmedQuery && (
-              <span className="font-mono-log px-1.5 text-[10px] text-[var(--text-secondary)]">
-                {matchedRowIndices.length === 0
-                  ? "0/0"
-                  : `${safeMatchIndex + 1}/${matchedRowIndices.length}`}
-              </span>
-            )}
-            <div className="flex items-center border-l border-[var(--border-subtle)] pl-1">
-              <button
-                type="button"
-                onClick={toggleCaseSensitive}
-                className={`rounded px-1 py-0.5 font-mono-log text-[10px] transition ${
-                  searchCaseSensitive
-                    ? "bg-[var(--bg-selected)] font-semibold text-[var(--text-accent)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-                title="区分大小写"
-              >
-                Aa
-              </button>
-              <button
-                type="button"
-                disabled={matchedRowIndices.length === 0}
-                onClick={() => stepMatch(-1)}
-                className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
-                title="上一个匹配 (⇧⌘G)"
-              >
-                <ChevronUp className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={matchedRowIndices.length === 0}
-                onClick={() => stepMatch(1)}
-                className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
-                title="下一个匹配 (⌘G)"
-              >
-                <ChevronDown className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={toggleOnlyMatching}
-            className={`flex h-7 items-center gap-1 rounded-full border px-2.5 transition ${
-              onlyMatching
-                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            }`}
-            title="仅显示匹配行"
-          >
-            <Filter className="h-3 w-3" />
-            <span>仅匹配</span>
-          </button>
-
-          {/* 排除噪音 Popover */}
-          <div ref={excludeRef} className="relative">
+          {/* 4. 流控开关 */}
+          {selectedTarget.previousMode ? (
             <button
               type="button"
-              onClick={() => setExcludePopoverOpen((v) => !v)}
-              className={`flex h-7 items-center gap-1 rounded-full border px-2.5 transition ${
-                excludeTerms.length > 0
-                  ? "border-[var(--status-warn)] bg-[var(--bg-selected)] font-medium text-[var(--status-warn)]"
+              onClick={() => void setPreviousMode(false)}
+              className="flex h-7 items-center gap-1.5 rounded-lg border border-[var(--text-accent)] bg-[var(--bg-selected)] px-2.5 text-[11px] font-medium text-[var(--text-accent)] transition hover:opacity-90"
+            >
+              <History className="h-3 w-3" />
+              <span>切回实时</span>
+            </button>
+          ) : streamStatus === "disconnected" ? (
+            <button
+              type="button"
+              onClick={() => void reconnectStream()}
+              className="flex h-7 items-center gap-1 rounded-lg bg-[var(--status-danger)] px-2.5 text-[11px] font-medium text-white transition hover:opacity-90"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>重连</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setFollowing(!following)}
+              className={`flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] transition ${
+                following
+                  ? "border-[var(--text-accent)] bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  streamStatus === "streaming"
+                    ? "bg-[var(--status-ok)]"
+                    : streamStatus === "connecting"
+                      ? "bg-[var(--status-warn)]"
+                      : "bg-[var(--text-muted)]"
+                }`}
+              />
+              {following ? (
+                <>
+                  <Pause className="h-3 w-3" />
+                  <span>暂停</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-3 w-3" />
+                  <span>跟随</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {/* 5. 选项与排除噪音 Popover */}
+          <div ref={optionsRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setOptionsOpen((v) => !v)}
+              className={`flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] transition ${
+                optionsOpen || hasSecondaryOptionActive
+                  ? "border-[var(--border-strong)] bg-[var(--bg-window)] font-medium text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               }`}
-              title="排除心跳等噪音日志（按服务记忆）"
+              title="筛选与显示选项"
             >
-              <Ban className="h-3 w-3" />
-              <span>
-                排除{excludeTerms.length > 0 ? ` (${excludeTerms.length})` : ""}
-              </span>
+              <SlidersHorizontal className="h-3 w-3" />
+              <span>选项</span>
+              {hasSecondaryOptionActive && (
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-accent)]" />
+              )}
             </button>
 
-            {excludePopoverOpen && (
-              <div className="glass-panel absolute right-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-[var(--border-strong)] p-3">
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  排除噪音关键字（按服务自动记忆）
-                </div>
-                <form onSubmit={handleAddExclude} className="mt-2 flex gap-1.5">
-                  <input
-                    type="text"
-                    value={newExcludeInput}
-                    onChange={(e) => setNewExcludeInput(e.target.value)}
-                    placeholder="如 /healthz 或 kube-probe"
-                    className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs outline-none focus:border-[var(--text-accent)]"
+            {optionsOpen && (
+              <div className="glass-panel absolute right-0 top-full z-40 mt-1.5 w-80 rounded-xl border border-[var(--border-strong)] p-3 text-xs">
+                <div className="space-y-1.5">
+                  <OptionToggleRow
+                    label="仅显示匹配行"
+                    checked={onlyMatching}
+                    onClick={toggleOnlyMatching}
                   />
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-[var(--text-accent)] px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
+                  <OptionToggleRow
+                    label="上次运行日志 (--previous)"
+                    checked={selectedTarget.previousMode}
+                    onClick={() =>
+                      void setPreviousMode(!selectedTarget.previousMode)
+                    }
+                  />
+                  <OptionToggleRow
+                    label="JSON 结构化摘要"
+                    checked={structuredJsonMode}
+                    onClick={toggleStructuredJsonMode}
+                  />
+                  <OptionToggleRow
+                    label="自动换行"
+                    checked={wrapLines}
+                    onClick={toggleWrapLines}
+                  />
+                </div>
+
+                <div className="mt-3 border-t border-[var(--border-subtle)] pt-2.5">
+                  <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                    排除噪音关键字（按服务记忆）
+                  </div>
+                  <form
+                    onSubmit={handleAddExclude}
+                    className="mt-1.5 flex gap-1.5"
                   >
-                    添加
-                  </button>
-                </form>
-                <div className="mt-2.5 flex flex-wrap gap-1">
-                  {COMMON_NOISE_TERMS.map((term) => {
-                    const active = excludeTerms.includes(term);
-                    return (
-                      <button
-                        key={term}
-                        type="button"
-                        onClick={() =>
-                          void (active
-                            ? removeExcludeTerm(term)
-                            : addExcludeTerm(term))
-                        }
-                        className={`rounded-full border px-2 py-0.5 text-[11px] transition ${
-                          active
-                            ? "border-[var(--status-warn)] bg-[var(--bg-selected)] text-[var(--status-warn)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                        }`}
-                      >
-                        {active ? `✓ ${term}` : `+ ${term}`}
-                      </button>
-                    );
-                  })}
+                    <input
+                      type="text"
+                      value={newExcludeInput}
+                      onChange={(e) => setNewExcludeInput(e.target.value)}
+                      placeholder="如 /healthz 或 kube-probe"
+                      className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs outline-none focus:border-[var(--text-accent)]"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-[var(--text-accent)] px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
+                    >
+                      添加
+                    </button>
+                  </form>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {COMMON_NOISE_TERMS.map((term) => {
+                      const active = excludeTerms.includes(term);
+                      return (
+                        <button
+                          key={term}
+                          type="button"
+                          onClick={() =>
+                            void (active
+                              ? removeExcludeTerm(term)
+                              : addExcludeTerm(term))
+                          }
+                          className={`rounded-full border px-2 py-0.5 text-[11px] transition ${
+                            active
+                              ? "border-[var(--status-warn)] bg-[var(--bg-selected)] text-[var(--status-warn)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          }`}
+                        >
+                          {active ? `✓ ${term}` : `+ ${term}`}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}
           </div>
         </div>
-
-        {/* 右侧：JSON 摘要 & 换行切换 & 提示 */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          {copyToast && (
-            <span className="rounded-full bg-[var(--bg-selected)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-ok)]">
-              {copyToast}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={toggleStructuredJsonMode}
-            className={`flex h-7 w-7 items-center justify-center rounded-lg border transition ${
-              structuredJsonMode
-                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-            }`}
-            title={
-              structuredJsonMode
-                ? "当前：JSON 结构化摘要（点击切回原始文本）"
-                : "当前：原始文本（点击开启 JSON 摘要）"
-            }
-          >
-            <Braces className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleWrapLines}
-            className={`flex h-7 w-7 items-center justify-center rounded-lg border transition ${
-              wrapLines
-                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-            }`}
-            title={wrapLines ? "当前：自动换行（点击切为单行横滚）" : "当前：单行对齐"}
-          >
-            <WrapText className="h-3.5 w-3.5" />
-          </button>
-        </div>
       </div>
 
-      {/* 生效中的字段精确匹配 / 排除词轻量胶囊条 */}
-      {hasActiveFilterBadges && (
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-window)] px-4 py-1 text-[11px]">
+      {/* 仅在激活次级筛选/历史模式时出现的可关闭胶囊条 */}
+      {showActiveChips && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-window)] px-4 py-1.5 text-[11px]">
+          {selectedTarget.previousMode && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--text-accent)] bg-[var(--bg-selected)] px-2.5 py-0.5 text-[var(--text-accent)]">
+              <History className="h-3 w-3" />
+              <span>上一次运行日志 (--previous)</span>
+              <button
+                type="button"
+                onClick={() => void setPreviousMode(false)}
+                className="hover:opacity-75"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
+          {onlyMatching && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-primary)]">
+              <span>仅显示匹配行</span>
+              <button
+                type="button"
+                onClick={toggleOnlyMatching}
+                className="hover:opacity-75"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
           {fieldFilter && (
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--text-accent)] bg-[var(--bg-selected)] px-2.5 py-0.5 text-[var(--text-accent)]">
               <span>
-                字段精确匹配：{fieldFilter.key} = {fieldFilter.value}
+                字段匹配：{fieldFilter.key} = {fieldFilter.value}
               </span>
               <button
                 type="button"
                 onClick={() => setFieldFilter(null)}
                 className="hover:opacity-75"
-                title="清除字段筛选"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -1120,7 +847,6 @@ export function LogViewer() {
                 type="button"
                 onClick={() => void removeExcludeTerm(term)}
                 className="hover:text-[var(--text-primary)]"
-                title="移除排除词"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -1129,10 +855,10 @@ export function LogViewer() {
         </div>
       )}
 
-      {/* 缓冲丢行提示 & 断线提示 */}
       {droppedCount > 0 && (
         <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-1 text-[11px] text-[var(--status-warn)]">
-          内存缓冲已达上限，已从头部自动淘汰最早的 {droppedCount.toLocaleString()} 行旧日志。
+          内存缓冲已达上限，已自动淘汰最早的 {droppedCount.toLocaleString()}{" "}
+          行旧日志。
         </div>
       )}
 
@@ -1142,8 +868,14 @@ export function LogViewer() {
         </div>
       )}
 
-      {/* 主区域：虚拟日志画布 + 悬浮 HUD + 右侧 JSON 详情抽屉 */}
+      {/* 虚拟日志画布 + 悬浮 HUD + 右侧 JSON 抽屉 */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {copyToast && (
+          <div className="glass-pill absolute right-4 top-3 z-30 rounded-full border border-[var(--border-strong)] px-3 py-1 text-[11px] font-medium text-[var(--status-ok)]">
+            {copyToast}
+          </div>
+        )}
+
         <div
           ref={scrollParentRef}
           onScroll={handleScroll}
@@ -1152,7 +884,7 @@ export function LogViewer() {
           }`}
         >
           {visibleLogs.length === 0 ? (
-            <div className="py-12 text-center font-sans text-xs text-[var(--text-muted)]">
+            <div className="py-16 text-center font-sans text-xs text-[var(--text-muted)]">
               {logs.length > 0
                 ? "当前过滤条件下无匹配日志"
                 : streamStatus === "connecting"
@@ -1396,7 +1128,40 @@ export function LogViewer() {
 
         <JsonInspectorDrawer />
       </div>
+
+      <ContextWindowDialog />
     </div>
+  );
+}
+
+function OptionToggleRow({
+  label,
+  checked,
+  onClick,
+}: {
+  label: string;
+  checked: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+    >
+      <span>{label}</span>
+      <span
+        className={`flex h-4 w-7 items-center rounded-full p-0.5 transition ${
+          checked ? "bg-[var(--text-accent)]" : "bg-[var(--border-strong)]"
+        }`}
+      >
+        <span
+          className={`h-3 w-3 rounded-full bg-white transition-transform ${
+            checked ? "translate-x-3" : "translate-x-0"
+          }`}
+        />
+      </span>
+    </button>
   );
 }
 
@@ -1451,26 +1216,6 @@ function renderHighlighted(
     parts.push(text.slice(cursor));
   }
   return parts.length > 0 ? parts : text;
-}
-
-function StreamStatusBadge({ status }: { status: string }) {
-  const cfg =
-    status === "streaming"
-      ? { label: "实时", dot: "bg-[var(--status-ok)]" }
-      : status === "completed"
-        ? { label: "上次日志", dot: "bg-[var(--text-accent)]" }
-        : status === "connecting"
-          ? { label: "连接中", dot: "bg-[var(--status-warn)]" }
-          : status === "disconnected"
-            ? { label: "已断开", dot: "bg-[var(--status-danger)]" }
-            : { label: "已停止", dot: "bg-[var(--text-muted)]" };
-
-  return (
-    <span className="flex h-7 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-[11px] text-[var(--text-secondary)]">
-      <span className={`h-1.5 w-1.5 rounded-full ${cfg.dot}`} />
-      <span>{cfg.label}</span>
-    </span>
-  );
 }
 
 function formatShortTime(ts: string | null): string {

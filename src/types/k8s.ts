@@ -321,6 +321,16 @@ export interface SelectedTarget {
   previousMode: boolean;
 }
 
+export type NavSection = "workloads" | "pods" | "port_forwards" | "session";
+export type OverviewNavSection = "workloads" | "pods";
+export type WorkbenchTab = "logs" | "status" | "config";
+
+export interface PortForwardPrefill {
+  targetKind: PortForwardTargetKind;
+  targetName: string;
+  remotePort?: number | null;
+}
+
 export interface LogTab {
   id: string;
   title: string;
@@ -338,8 +348,7 @@ export interface LogTab {
   scrollTop: number;
   wrapLines: boolean;
   structuredJsonMode: boolean;
-  inspectorOpen: boolean;
-  inspectorTab: "status" | "runtime";
+  workbenchTab: WorkbenchTab;
   selectionAnchorId: number | null;
   selectionFocusId: number | null;
   cachedLogs: LogEntry[];
