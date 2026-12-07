@@ -257,11 +257,7 @@ const zhCN = {
   "restart.btn": "重启",
   "restart.title": "确认重启",
   "restart.mode.rollout": "滚动重启（默认）",
-  "restart.mode.rolloutDesc":
-    "渐进重建副本（当前 {ready}/{desired} 就绪），并自动跟踪新副本、即时接入新 Pod 日志。",
   "restart.mode.direct": "直接重启 Pod",
-  "restart.mode.directDesc":
-    "执行 kubectl delete pod（非阻塞），由所属控制器立即拉起新 Pod。",
   "restart.multiPods": "{count} 个副本 Pod",
   "restart.standaloneWarn":
     "检测到包含独立 Pod（无控制器托管），删除后不会自动重建。",
@@ -566,11 +562,7 @@ const en: Record<MessageKey, string> = {
   "restart.btn": "Restart",
   "restart.title": "Confirm Restart",
   "restart.mode.rollout": "Rolling Restart (Default)",
-  "restart.mode.rolloutDesc":
-    "Gradually recreates replicas ({ready}/{desired} ready) and automatically streams logs from new Pods.",
   "restart.mode.direct": "Restart Pod Directly",
-  "restart.mode.directDesc":
-    "Runs kubectl delete pod (--wait=false) so the owning controller recreates a fresh Pod.",
   "restart.multiPods": "{count} Pods",
   "restart.standaloneWarn":
     "Includes standalone Pod(s) without an owning controller; deleting them will NOT recreate them.",
