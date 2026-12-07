@@ -1,0 +1,21 @@
+# Rust / Cargo
+/target
+src-tauri/target/
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# macOS / Editors
+.DS_Store
+.AppleDouble
+.LSOverride
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+*.log
