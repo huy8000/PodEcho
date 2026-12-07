@@ -315,8 +315,12 @@ interface AppStoreState {
   forceShowLogSource: boolean;
 
   initialize: (preferences?: AppPreferences) => Promise<void>;
-  applyKubeconfigPreferences: (preferences: AppPreferences, currentScrollTop?: number) => void;
-  switchKubeconfig: (id: number | null, currentScrollTop?: number) => Promise<void>;
+  applyKubeconfigPreferences: (
+    preferences: AppPreferences,
+    currentScrollTop?: number,
+    forceReload?: boolean,
+  ) => void;
+  switchKubeconfig: (id: number, currentScrollTop?: number) => Promise<void>;
   updateKubectlPath: (path: string | null) => Promise<void>;
   selectContext: (contextName: string, preferredNamespace?: string) => Promise<void>;
   selectNamespace: (namespace: string) => Promise<void>;
@@ -546,6 +550,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return;
       }
 
+      let activePrefs = prefs;
+      if (activePrefs.kubeconfigs.length === 0) {
+        set({
+          contexts: [],
+          namespaces: [],
+          selectedContext: "",
+          selectedNamespace: "",
+          resources: null,
+          portForwards: [],
+          loadingContexts: false,
+          loadingResources: false,
+        });
+        return;
+      }
+
+      if (activePrefs.activeKubeconfigId === null) {
+        activePrefs = await activateKubeconfig(activePrefs.kubeconfigs[0].id);
+        if (request !== initializationRequest) return;
+        setActiveKubeconfigSource(activePrefs.activeKubeconfigId ?? null);
+        set({
+          preferences: activePrefs,
+          pinnedTargets: activePrefs.pinnedTargets ?? [],
+        });
+      }
+
       const [contexts, portForwards] = await Promise.all([
         listContexts(),
         listPortForwards().catch(() => [] as PortForwardEntry[]),
@@ -563,7 +592,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return;
       }
 
-      const remembered = workspace?.context || prefs.lastContext;
+      const remembered = workspace?.context || activePrefs.lastContext;
       const chosen =
         contexts.find((context) => context.name === remembered) ??
         contexts.find((context) => context.isCurrent) ??
@@ -591,23 +620,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  applyKubeconfigPreferences: (preferences, currentScrollTop) => {
+  applyKubeconfigPreferences: (preferences, currentScrollTop, forceReload = false) => {
     const state = get();
     const currentId = state.preferences?.activeKubeconfigId ?? null;
     const activeId = preferences.activeKubeconfigId;
     const availableIds = new Set(preferences.kubeconfigs.map((profile) => profile.id));
     const workspaces = new Map(
       [...state.connectionWorkspaces].filter(
-        ([id]) => id === null || availableIds.has(id),
+        ([id]) => id !== null && availableIds.has(id),
       ),
     );
-    if (currentId === activeId) {
+    if (currentId === activeId && !forceReload) {
       set({ preferences, connectionWorkspaces: workspaces });
       return;
     }
     if (
-      (currentId === null || availableIds.has(currentId)) &&
-      state.selectedContext && state.selectedNamespace
+      currentId !== null &&
+      availableIds.has(currentId) &&
+      !forceReload &&
+      state.selectedContext &&
+      state.selectedNamespace
     ) {
       workspaces.set(currentId, {
         tabs: saveCurrentTabIntoList(state, currentScrollTop),

@@ -1,10 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::env::{
     EnvironmentStatus, KubectlOptions, check_environment_status, resolve_environment,
@@ -56,6 +56,37 @@ pub struct KubectlProvider {
 impl KubectlProvider {
     pub fn new(options: KubectlOptions) -> Self {
         Self { options }
+    }
+
+    pub async fn list_importable_clusters(&self) -> Result<Vec<ImportableCluster>, KubectlError> {
+        let env = resolve_environment(&self.options).await?;
+        let raw = run_command(
+            &env,
+            None,
+            &["config", "view", "-o", "json"],
+            Duration::from_secs(6),
+            "kubeconfig",
+            "view",
+        )
+        .await?;
+        parse_kubeconfig_importables(&raw)
+    }
+
+    pub async fn export_minified_kubeconfig(
+        &self,
+        context_name: &str,
+    ) -> Result<String, KubectlError> {
+        let env = resolve_environment(&self.options).await?;
+        let target = KubectlTarget::cluster_scoped(context_name);
+        run_command(
+            &env,
+            Some(&target),
+            &["config", "view", "--raw", "--flatten", "--minify"],
+            Duration::from_secs(10),
+            "kubeconfig",
+            "view",
+        )
+        .await
     }
 }
 
@@ -355,12 +386,37 @@ struct NsMeta {
     name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportableCluster {
+    pub context_name: String,
+    pub cluster: String,
+    pub user: String,
+    pub server: Option<String>,
+    pub default_namespace: Option<String>,
+    pub is_current: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct RawKubeConfig {
     current_context: Option<String>,
     #[serde(default)]
+    clusters: Vec<RawNamedCluster>,
+    #[serde(default)]
     contexts: Vec<RawNamedContext>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawNamedCluster {
+    name: String,
+    #[serde(default)]
+    cluster: RawClusterEntry,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawClusterEntry {
+    server: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -376,6 +432,47 @@ struct RawContextEntry {
     #[serde(default)]
     user: String,
     namespace: Option<String>,
+}
+
+pub fn parse_kubeconfig_importables(raw_json: &str) -> Result<Vec<ImportableCluster>, KubectlError> {
+    let cfg: RawKubeConfig =
+        serde_json::from_str(raw_json).map_err(|e| KubectlError::CommandFailed {
+            exit_code: None,
+            detail: format!("解析 kubeconfig JSON 失败: {e}"),
+        })?;
+    let current = cfg.current_context.unwrap_or_default();
+    let servers: HashMap<String, String> = cfg
+        .clusters
+        .into_iter()
+        .filter_map(|item| {
+            item.cluster
+                .server
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| (item.name, s))
+        })
+        .collect();
+
+    let mut list: Vec<ImportableCluster> = cfg
+        .contexts
+        .into_iter()
+        .map(|item| {
+            let server = servers.get(&item.context.cluster).cloned();
+            ImportableCluster {
+                is_current: item.name == current,
+                context_name: item.name,
+                cluster: item.context.cluster,
+                user: item.context.user,
+                server,
+                default_namespace: item.context.namespace.filter(|s| !s.is_empty()),
+            }
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.is_current
+            .cmp(&a.is_current)
+            .then_with(|| a.context_name.cmp(&b.context_name))
+    });
+    Ok(list)
 }
 
 pub fn parse_kubeconfig_contexts(raw_json: &str) -> Result<Vec<KubeContext>, KubectlError> {
@@ -402,6 +499,29 @@ pub fn parse_kubeconfig_contexts(raw_json: &str) -> Result<Vec<KubeContext>, Kub
 
 pub fn validate_kubectl_path(path: &Path) -> bool {
     path.is_file()
+}
+
+pub async fn validate_kubeconfig_yaml(
+    binary_path: Option<&Path>,
+    yaml: &str,
+) -> Result<ImportableCluster, String> {
+    use std::io::Write;
+    let mut tmp =
+        tempfile::NamedTempFile::new().map_err(|e| format!("创建临时校验文件失败: {e}"))?;
+    tmp.write_all(yaml.as_bytes())
+        .map_err(|e| format!("写入临时校验文件失败: {e}"))?;
+    let provider = KubectlProvider::new(KubectlOptions {
+        binary_path: binary_path.map(Path::to_path_buf),
+        kubeconfig_path: Some(tmp.path().to_path_buf()),
+    });
+    let clusters = provider
+        .list_importable_clusters()
+        .await
+        .map_err(|err| format!("YAML 解析失败：{err}"))?;
+    clusters
+        .into_iter()
+        .next()
+        .ok_or_else(|| "此 kubeconfig YAML 中未包含任何可用 Context".to_string())
 }
 
 #[cfg(test)]
@@ -443,5 +563,27 @@ mod tests {
         assert_eq!(res.len(), 2);
         assert_eq!(res[0].reason, "BackOff");
         assert_eq!(res[1].reason, "Scheduled");
+    }
+
+    #[test]
+    fn parses_importable_clusters_with_server_and_current_first() {
+        let json = r#"{
+          "current-context": "prod",
+          "clusters": [
+            { "name": "dev-c", "cluster": { "server": "https://dev.example.com:6443" } },
+            { "name": "prod-c", "cluster": { "server": "https://prod.example.com:6443" } }
+          ],
+          "contexts": [
+            { "name": "dev", "context": { "cluster": "dev-c", "user": "dev-u", "namespace": "app" } },
+            { "name": "prod", "context": { "cluster": "prod-c", "user": "prod-u" } }
+          ]
+        }"#;
+        let items = parse_kubeconfig_importables(json).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].context_name, "prod");
+        assert!(items[0].is_current);
+        assert_eq!(items[0].server.as_deref(), Some("https://prod.example.com:6443"));
+        assert_eq!(items[1].context_name, "dev");
+        assert_eq!(items[1].default_namespace.as_deref(), Some("app"));
     }
 }

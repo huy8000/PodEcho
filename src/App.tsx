@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { CommandPalette } from "./components/CommandPalette/CommandPalette";
 import { EnvBanner } from "./components/EnvBanner/EnvBanner";
 import { RestartConfirmDialog } from "./components/Inspector/RestartConfirmDialog";
+import { EmptyClusterView } from "./components/Overview/EmptyClusterView";
 import { PortForwardsView } from "./components/Overview/PortForwardsView";
 import { ServicesView } from "./components/Overview/ServicesView";
 import { SettingsDialog } from "./components/Settings/SettingsDialog";
@@ -144,11 +145,6 @@ export function App() {
       <main className="flex h-full flex-col bg-[var(--bg-window)] p-6">
         <div data-tauri-drag-region className="h-8 shrink-0" />
         <EnvBanner status={envStatus} onSavePath={updateKubectlPath} />
-        <button type="button" onClick={() => openSettings("kubeconfig")}
-          className="mt-3 self-start rounded-md border border-[var(--border-strong)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
-          {t("kubeconfig.manage")}
-        </button>
-        <SettingsDialog />
       </main>
     );
   }
@@ -162,13 +158,18 @@ export function App() {
       ) : (
         <>
           {!sidebarCollapsed && <Sidebar />}
-          {loadingContexts && !selectedContext ? (
+          {preferences &&
+          (preferences.kubeconfigs.length === 0 ||
+            preferences.activeKubeconfigId === null) &&
+          !loadingContexts ? (
+            <EmptyClusterView />
+          ) : loadingContexts && !selectedContext ? (
             <div role="status" className="flex flex-1 items-center justify-center text-xs text-[var(--text-secondary)]">
               {t("kubeconfig.loadingWorkspace")}
             </div>
           ) : (
             <>
-              {activeNav === "services" && <ServicesView key={preferences?.activeKubeconfigId ?? "system"} />}
+              {activeNav === "services" && <ServicesView key={preferences?.activeKubeconfigId ?? "none"} />}
               {activeNav === "port_forwards" && <PortForwardsView />}
               {activeNav === "session" && <ServiceWorkbench />}
               <CommandPalette />

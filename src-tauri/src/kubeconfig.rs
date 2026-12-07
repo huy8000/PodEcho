@@ -1,12 +1,26 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use podecho_core::env::KubectlOptions;
-use podecho_core::provider::{ClusterProvider, KubectlProvider};
-use podecho_core::state::AppPreferences;
+use podecho_core::provider::{
+    ClusterProvider, ImportableCluster, KubectlProvider, validate_kubeconfig_yaml,
+};
+use podecho_core::state::{
+    AppPreferences, read_managed_kubeconfig_yaml, remove_managed_kubeconfig_file,
+    save_managed_kubeconfig_yaml,
+};
+use serde::Deserialize;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::AppState;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportClusterItem {
+    pub context_name: String,
+    pub name: String,
+}
 
 #[tauri::command]
 pub async fn choose_kubeconfig_file(window: WebviewWindow) -> Result<Option<String>, String> {
@@ -30,39 +44,223 @@ pub async fn choose_kubeconfig_file(window: WebviewWindow) -> Result<Option<Stri
 }
 
 #[tauri::command]
-pub async fn add_kubeconfig(
+pub async fn inspect_system_kubeconfig(
     state: State<'_, AppState>,
-    name: String,
-    path: String,
-) -> Result<AppPreferences, String> {
-    let name = profile_name(name)?;
-    let path = path.trim().to_string();
-    let _source = state.source_lock.write().await;
-    let mut next = state.prefs.lock().await.clone();
-    if next.kubeconfigs.iter().any(|profile| profile.path == path) {
-        return Err("此 kubeconfig 文件已添加".into());
+) -> Result<Vec<ImportableCluster>, String> {
+    let binary_path = custom_kubectl_path(&state).await;
+    let provider = KubectlProvider::new(KubectlOptions {
+        binary_path,
+        kubeconfig_path: None,
+    });
+    let items = provider
+        .list_importable_clusters()
+        .await
+        .map_err(|err| err.to_string())?;
+    if items.is_empty() {
+        return Err("系统 kubeconfig 中未找到可用集群配置".into());
     }
-    validate_file(&next, Path::new(&path)).await?;
-    next.add_kubeconfig(name, path)?;
-    commit(&state, next, None).await
+    Ok(items)
 }
 
 #[tauri::command]
-pub async fn rename_kubeconfig(
+pub async fn inspect_kubeconfig_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<ImportableCluster>, String> {
+    let trimmed = path.trim();
+    let file_path = Path::new(trimmed);
+    if !file_path.is_absolute() || !file_path.is_file() {
+        return Err("请选择可读取的 kubeconfig 文件，或输入其绝对路径".into());
+    }
+    let binary_path = custom_kubectl_path(&state).await;
+    let provider = KubectlProvider::new(KubectlOptions {
+        binary_path,
+        kubeconfig_path: Some(file_path.to_path_buf()),
+    });
+    let items = provider
+        .list_importable_clusters()
+        .await
+        .map_err(|err| err.to_string())?;
+    if items.is_empty() {
+        return Err("此 kubeconfig 文件中没有可用集群配置".into());
+    }
+    Ok(items)
+}
+
+#[tauri::command]
+pub async fn import_clusters(
+    state: State<'_, AppState>,
+    source_path: Option<String>,
+    items: Vec<ImportClusterItem>,
+) -> Result<AppPreferences, String> {
+    if items.is_empty() {
+        return Err("请至少选择一个集群".into());
+    }
+    let normalized_items: Vec<(String, String)> = items
+        .into_iter()
+        .map(|item| {
+            let ctx = item.context_name.trim().to_string();
+            if ctx.is_empty() {
+                return Err("Context 名称不能为空".into());
+            }
+            let name = profile_name(item.name)?;
+            Ok((ctx, name))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+
+    let source_kubeconfig = match source_path {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            let p = Path::new(&trimmed);
+            if !p.is_absolute() || !p.is_file() {
+                return Err("请选择可读取的 kubeconfig 文件，或输入其绝对路径".into());
+            }
+            Some(PathBuf::from(trimmed))
+        }
+        None => None,
+    };
+
+    let binary_path = custom_kubectl_path(&state).await;
+    let provider = KubectlProvider::new(KubectlOptions {
+        binary_path,
+        kubeconfig_path: source_kubeconfig,
+    });
+
+    let available = provider
+        .list_importable_clusters()
+        .await
+        .map_err(|err| err.to_string())?;
+    let servers: HashMap<String, Option<String>> = available
+        .into_iter()
+        .map(|c| (c.context_name, c.server))
+        .collect();
+
+    let mut exported: Vec<(String, String, Option<String>, String)> =
+        Vec::with_capacity(normalized_items.len());
+    for (context_name, name) in normalized_items {
+        let yaml = provider
+            .export_minified_kubeconfig(&context_name)
+            .await
+            .map_err(|err| err.to_string())?;
+        let server = servers.get(&context_name).cloned().flatten();
+        exported.push((name, context_name, server, yaml));
+    }
+
+    let _source = state.source_lock.write().await;
+    let prefs_path = state.prefs_path_required()?.clone();
+    let mut next = state.prefs.lock().await.clone();
+
+    let mut first_id: Option<u64> = None;
+    for (name, context_name, server, yaml) in exported {
+        let id = next.allocate_kubeconfig_id()?;
+        let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &yaml)?;
+        next.push_kubeconfig_with_id(
+            id,
+            name,
+            saved_path.to_string_lossy().into_owned(),
+            Some(context_name),
+            server,
+        );
+        if first_id.is_none() {
+            first_id = Some(id);
+        }
+    }
+
+    if let Some(id) = first_id {
+        next.activate_kubeconfig(Some(id))?;
+    }
+    commit(&state, next, None, false).await
+}
+
+#[tauri::command]
+pub async fn add_cluster_from_yaml(
+    state: State<'_, AppState>,
+    name: String,
+    yaml: String,
+) -> Result<AppPreferences, String> {
+    let name = profile_name(name)?;
+    let trimmed_yaml = yaml.trim();
+    if trimmed_yaml.is_empty() {
+        return Err("请粘贴 kubeconfig YAML 内容".into());
+    }
+
+    let binary_path = custom_kubectl_path(&state).await;
+    let primary = validate_kubeconfig_yaml(binary_path.as_deref(), trimmed_yaml).await?;
+
+    let _source = state.source_lock.write().await;
+    let prefs_path = state.prefs_path_required()?.clone();
+    let mut next = state.prefs.lock().await.clone();
+    let id = next.allocate_kubeconfig_id()?;
+    let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, trimmed_yaml)?;
+    next.push_kubeconfig_with_id(
+        id,
+        name,
+        saved_path.to_string_lossy().into_owned(),
+        Some(primary.context_name),
+        primary.server,
+    );
+    next.activate_kubeconfig(Some(id))?;
+    commit(&state, next, None, false).await
+}
+
+#[tauri::command]
+pub async fn get_kubeconfig_yaml(state: State<'_, AppState>, id: u64) -> Result<String, String> {
+    let path = {
+        let prefs = state.prefs.lock().await;
+        prefs
+            .kubeconfigs
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| PathBuf::from(&p.path))
+            .ok_or_else(|| "找不到该集群配置".to_string())?
+    };
+    read_managed_kubeconfig_yaml(&path)
+}
+
+#[tauri::command]
+pub async fn update_kubeconfig(
     state: State<'_, AppState>,
     id: u64,
     name: String,
+    yaml: Option<String>,
 ) -> Result<AppPreferences, String> {
     let name = profile_name(name)?;
+    let validated_yaml = match yaml {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                return Err("kubeconfig YAML 内容不能为空".into());
+            }
+            let binary_path = custom_kubectl_path(&state).await;
+            let primary = validate_kubeconfig_yaml(binary_path.as_deref(), &trimmed).await?;
+            Some((trimmed, primary))
+        }
+        None => None,
+    };
+
     let _source = state.source_lock.write().await;
+    let prefs_path = state.prefs_path_required()?.clone();
     let mut next = state.prefs.lock().await.clone();
-    let profile = next
-        .kubeconfigs
-        .iter_mut()
-        .find(|profile| profile.id == id)
-        .ok_or("找不到该 kubeconfig")?;
-    profile.name = name;
-    commit(&state, next, None).await
+    let is_active = next.active_kubeconfig_id == Some(id);
+    if !next.kubeconfigs.iter().any(|p| p.id == id) {
+        return Err("找不到该集群配置".into());
+    }
+
+    let mut yaml_changed = false;
+    if let Some((content, primary)) = validated_yaml {
+        let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &content)?;
+        if let Some(profile) = next.kubeconfigs.iter_mut().find(|p| p.id == id) {
+            profile.name = name;
+            profile.path = saved_path.to_string_lossy().into_owned();
+            profile.context_name = Some(primary.context_name);
+            profile.server = primary.server;
+        }
+        yaml_changed = true;
+    } else if let Some(profile) = next.kubeconfigs.iter_mut().find(|p| p.id == id) {
+        profile.name = name;
+    }
+
+    commit(&state, next, None, yaml_changed && is_active).await
 }
 
 #[tauri::command]
@@ -79,7 +277,7 @@ pub async fn activate_kubeconfig(
     if let Some(path) = next.active_kubeconfig_path() {
         validate_file(&next, &path).await?;
     }
-    commit(&state, next, None).await
+    commit(&state, next, None, false).await
 }
 
 #[tauri::command]
@@ -88,22 +286,35 @@ pub async fn remove_kubeconfig(
     id: u64,
 ) -> Result<AppPreferences, String> {
     let _source = state.source_lock.write().await;
+    let prefs_path = state.prefs_path_required()?.clone();
     let mut next = state.prefs.lock().await.clone();
-    next.remove_kubeconfig(id)?;
-    commit(&state, next, Some(id)).await
+    let removed = next.remove_kubeconfig(id)?;
+    let view = commit(&state, next, Some(id), false).await?;
+    remove_managed_kubeconfig_file(&prefs_path, Path::new(&removed.path));
+    Ok(view)
+}
+
+async fn custom_kubectl_path(state: &AppState) -> Option<PathBuf> {
+    state
+        .prefs
+        .lock()
+        .await
+        .custom_kubectl_path
+        .as_ref()
+        .map(PathBuf::from)
 }
 
 fn profile_name(name: String) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 80 {
-        return Err("请输入 1–80 个字符的配置名称".into());
+        return Err("请输入 1–80 个字符的集群名称".into());
     }
     Ok(name.to_string())
 }
 
 async fn validate_file(prefs: &AppPreferences, path: &Path) -> Result<(), String> {
     if !path.is_absolute() || !path.is_file() {
-        return Err("请选择可读取的 kubeconfig 文件，或输入其绝对路径".into());
+        return Err("找不到集群配置文件，请重新导入或编辑".into());
     }
     let provider = KubectlProvider::new(KubectlOptions {
         binary_path: prefs.custom_kubectl_path.as_ref().map(PathBuf::from),
@@ -114,7 +325,7 @@ async fn validate_file(prefs: &AppPreferences, path: &Path) -> Result<(), String
         .await
         .map_err(|error| error.to_string())?;
     if contexts.is_empty() {
-        return Err("此 kubeconfig 中没有 Context".into());
+        return Err("此集群配置中没有 Context".into());
     }
     Ok(())
 }
@@ -123,11 +334,12 @@ async fn commit(
     state: &AppState,
     next: AppPreferences,
     removed_source: Option<u64>,
+    force_stop_active: bool,
 ) -> Result<AppPreferences, String> {
     // The caller holds the source write lock while foreground workers are stopped.
     let mut prefs = state.prefs.lock().await;
     state.persist(&next)?;
-    if prefs.active_kubeconfig_id != next.active_kubeconfig_id {
+    if force_stop_active || prefs.active_kubeconfig_id != next.active_kubeconfig_id {
         state.rollout_tracker.stop().await;
         state.stream_manager.stop().await;
     }

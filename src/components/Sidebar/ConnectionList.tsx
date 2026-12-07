@@ -14,18 +14,15 @@ export function ConnectionList() {
   const switching = useAppStore((state) => state.switchingKubeconfig);
   const switchKubeconfig = useAppStore((state) => state.switchKubeconfig);
   const openSettings = useSettingsStore((state) => state.openSettings);
-  const openKubeconfigEditor = useSettingsStore(
-    (state) => state.openKubeconfigEditor,
+  const openClusterAction = useSettingsStore(
+    (state) => state.openClusterAction,
   );
   const [failure, setFailure] = useState<{
     activeId: number | null;
     message: string;
   } | null>(null);
   const activeId = preferences?.activeKubeconfigId ?? null;
-  const connections = [
-    { id: null, name: t("kubeconfig.system"), path: null },
-    ...(preferences?.kubeconfigs ?? []),
-  ];
+  const connections = preferences?.kubeconfigs ?? [];
   const switchingTo =
     switching &&
     connections.find((connection) => connection.id === switching.id);
@@ -51,7 +48,7 @@ export function ConnectionList() {
           </button>
           <button
             type="button"
-            onClick={openKubeconfigEditor}
+            onClick={() => openClusterAction("paste_yaml")}
             className={actionClass}
             disabled={!preferences || !!switching}
             aria-label={t("kubeconfig.newConnection")}
@@ -61,56 +58,70 @@ export function ConnectionList() {
           </button>
         </div>
       </div>
-      <ul className="scroller max-h-32 space-y-0.5 overflow-y-auto p-0.5">
-        {connections.map(({ id, name, path }) => {
-          const active = id === activeId;
-          const pending = switching?.id === id;
-          return (
-            <li key={id ?? "system"}>
-              <button
-                type="button"
-                title={path ? `${name}\n${path}` : name}
-                aria-current={active ? "true" : undefined}
-                aria-disabled={active || !!switching || !preferences}
-                onClick={async () => {
-                  if (active || switching || !preferences) return;
-                  setFailure(null);
-                  try {
-                    await switchKubeconfig(id, requestCurrentScrollTop());
-                  } catch (error) {
-                    setFailure({
-                      activeId,
-                      message:
-                        error instanceof Error ? error.message : String(error),
-                    });
-                  }
-                }}
-                className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-xs focus-visible:outline-2 focus-visible:outline-[var(--text-accent)] ${
-                  active
-                    ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Network aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">{name}</span>
-                {pending ? (
-                  <LoaderCircle
-                    aria-hidden="true"
-                    className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none"
-                  />
-                ) : (
-                  active && (
-                    <Check
+
+      {connections.length === 0 ? (
+        <button
+          type="button"
+          onClick={() => openSettings("kubeconfig")}
+          className="mt-1 flex h-7 w-full items-center gap-2 rounded-md border border-dashed border-[var(--border-strong)] px-2 text-left text-[11px] text-[var(--text-muted)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
+        >
+          <Plus aria-hidden="true" className="h-3 w-3 shrink-0" />
+          <span className="truncate">{t("kubeconfig.sidebarEmpty")}</span>
+        </button>
+      ) : (
+        <ul className="scroller max-h-32 space-y-0.5 overflow-y-auto p-0.5">
+          {connections.map(({ id, name, server, contextName }) => {
+            const active = id === activeId;
+            const pending = switching?.id === id;
+            const tip = server || contextName ? `${name}\n${server ?? contextName}` : name;
+            return (
+              <li key={id}>
+                <button
+                  type="button"
+                  title={tip}
+                  aria-current={active ? "true" : undefined}
+                  aria-disabled={active || !!switching || !preferences}
+                  onClick={async () => {
+                    if (active || switching || !preferences) return;
+                    setFailure(null);
+                    try {
+                      await switchKubeconfig(id, requestCurrentScrollTop());
+                    } catch (error) {
+                      setFailure({
+                        activeId,
+                        message:
+                          error instanceof Error ? error.message : String(error),
+                      });
+                    }
+                  }}
+                  className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-xs focus-visible:outline-2 focus-visible:outline-[var(--text-accent)] ${
+                    active
+                      ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Network aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{name}</span>
+                  {pending ? (
+                    <LoaderCircle
                       aria-hidden="true"
-                      className="h-3.5 w-3.5 shrink-0"
+                      className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none"
                     />
-                  )
-                )}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+                  ) : (
+                    active && (
+                      <Check
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                    )
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
       <span role="status" className="sr-only">
         {switchingTo
           ? t("kubeconfig.switchingTo", { name: switchingTo.name })

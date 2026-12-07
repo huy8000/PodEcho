@@ -82,23 +82,35 @@ impl AppState {
     ) -> Result<RwLockReadGuard<'_, ()>, KubectlError> {
         let guard = self.source_lock.read().await;
         let prefs = self.prefs.lock().await;
+        if source_id.is_none() || prefs.active_kubeconfig_id.is_none() {
+            return Err(KubectlError::CommandFailed {
+                exit_code: None,
+                detail: "尚未选择集群配置，请先添加或导入集群".into(),
+            });
+        }
         if prefs.active_kubeconfig_id != source_id {
             return Err(KubectlError::CommandFailed {
                 exit_code: None,
-                detail: "kubeconfig 已切换，请从当前配置重试".into(),
+                detail: "集群配置已切换，请从当前配置重试".into(),
             });
         }
-        if source_id.is_some() && prefs.active_kubeconfig_path().is_none() {
+        if prefs.active_kubeconfig_path().is_none() {
             return Err(KubectlError::CommandFailed {
                 exit_code: None,
-                detail: "找不到正在使用的 kubeconfig，请在设置中选择配置".into(),
+                detail: "找不到正在使用的集群配置，请在设置中重新选择".into(),
             });
         }
         Ok(guard)
     }
 
+    pub(crate) fn prefs_path_required(&self) -> Result<&PathBuf, String> {
+        self.prefs_path
+            .as_ref()
+            .ok_or_else(|| "无法定位应用配置目录".to_string())
+    }
+
     pub(crate) fn persist(&self, prefs: &AppPreferences) -> Result<(), String> {
-        let path = self.prefs_path.as_ref().ok_or("无法定位应用配置目录")?;
+        let path = self.prefs_path_required()?;
         save_preferences(path, prefs)
     }
 }

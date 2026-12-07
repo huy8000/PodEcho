@@ -28,6 +28,10 @@ pub struct KubeconfigProfile {
     pub id: u64,
     pub name: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -54,7 +58,7 @@ impl AppPreferences {
             .map(|profile| PathBuf::from(&profile.path))
     }
 
-    pub fn add_kubeconfig(&mut self, name: String, path: String) -> Result<(), String> {
+    pub fn allocate_kubeconfig_id(&mut self) -> Result<u64, String> {
         let last = self.last_kubeconfig_id.unwrap_or(0).max(
             self.kubeconfigs
                 .iter()
@@ -64,38 +68,74 @@ impl AppPreferences {
         );
         let id = last.checked_add(1).ok_or("配置编号已耗尽")?;
         self.last_kubeconfig_id = Some(id);
-        self.kubeconfigs.push(KubeconfigProfile { id, name, path });
-        Ok(())
+        Ok(id)
+    }
+
+    pub fn push_kubeconfig_with_id(
+        &mut self,
+        id: u64,
+        name: String,
+        path: String,
+        context_name: Option<String>,
+        server: Option<String>,
+    ) {
+        self.kubeconfigs.push(KubeconfigProfile {
+            id,
+            name,
+            path,
+            context_name,
+            server,
+        });
+    }
+
+    pub fn add_kubeconfig(
+        &mut self,
+        name: String,
+        path: String,
+        context_name: Option<String>,
+        server: Option<String>,
+    ) -> Result<u64, String> {
+        let id = self.allocate_kubeconfig_id()?;
+        self.push_kubeconfig_with_id(id, name, path, context_name, server);
+        Ok(id)
     }
 
     pub fn activate_kubeconfig(&mut self, id: Option<u64>) -> Result<(), String> {
         if let Some(id) = id
             && !self.kubeconfigs.iter().any(|profile| profile.id == id)
         {
-            return Err("找不到该 kubeconfig".into());
+            return Err("找不到该集群配置".into());
         }
         if id != self.active_kubeconfig_id {
-            let next = self.workspaces.remove(&id.unwrap_or(0)).unwrap_or_default();
+            let next = id
+                .map(|target_id| self.workspaces.remove(&target_id).unwrap_or_default())
+                .unwrap_or_default();
             let previous = std::mem::replace(&mut self.cluster, next);
-            self.workspaces
-                .insert(self.active_kubeconfig_id.unwrap_or(0), previous);
+            if let Some(prev_id) = self.active_kubeconfig_id {
+                self.workspaces.insert(prev_id, previous);
+            }
             self.active_kubeconfig_id = id;
         }
         Ok(())
     }
 
-    pub fn remove_kubeconfig(&mut self, id: u64) -> Result<(), String> {
+    pub fn remove_kubeconfig(&mut self, id: u64) -> Result<KubeconfigProfile, String> {
         let index = self
             .kubeconfigs
             .iter()
             .position(|profile| profile.id == id)
-            .ok_or("找不到该 kubeconfig")?;
+            .ok_or("找不到该集群配置")?;
+        let removed = self.kubeconfigs.remove(index);
         if self.active_kubeconfig_id == Some(id) {
-            self.activate_kubeconfig(None)?;
+            let fallback = self.kubeconfigs.first().map(|profile| profile.id);
+            let next = fallback
+                .map(|target_id| self.workspaces.remove(&target_id).unwrap_or_default())
+                .unwrap_or_default();
+            self.cluster = next;
+            self.active_kubeconfig_id = fallback;
         }
-        self.kubeconfigs.remove(index);
         self.workspaces.remove(&id);
-        Ok(())
+        Ok(removed)
     }
 
     pub fn frontend_view(&self) -> Self {
@@ -118,6 +158,54 @@ pub fn load_preferences(path: &Path) -> AppPreferences {
         return AppPreferences::default();
     };
     serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn managed_kubeconfigs_dir(prefs_path: &Path) -> PathBuf {
+    prefs_path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .join("kubeconfigs")
+}
+
+pub fn managed_kubeconfig_path(prefs_path: &Path, id: u64) -> PathBuf {
+    managed_kubeconfigs_dir(prefs_path).join(format!("{id}.yaml"))
+}
+
+pub fn save_managed_kubeconfig_yaml(
+    prefs_path: &Path,
+    id: u64,
+    yaml: &str,
+) -> Result<PathBuf, String> {
+    let dir = managed_kubeconfigs_dir(prefs_path);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建集群配置目录失败: {e}"))?;
+    let target = managed_kubeconfig_path(prefs_path, id);
+    let mut file =
+        tempfile::NamedTempFile::new_in(&dir).map_err(|e| format!("创建临时集群配置失败: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("设置集群配置权限失败: {e}"))?;
+    }
+    file.write_all(yaml.as_bytes())
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|e| format!("写入集群配置失败: {e}"))?;
+    file.persist(&target)
+        .map_err(|e| format!("保存集群配置失败: {e}"))?;
+    Ok(target)
+}
+
+pub fn read_managed_kubeconfig_yaml(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("读取集群配置失败: {e}"))
+}
+
+pub fn remove_managed_kubeconfig_file(prefs_path: &Path, path: &Path) {
+    let dir = managed_kubeconfigs_dir(prefs_path);
+    if path.starts_with(&dir) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 pub fn save_preferences(path: &Path, prefs: &AppPreferences) -> Result<(), String> {
@@ -149,14 +237,12 @@ mod tests {
         .unwrap();
         assert_eq!(prefs.active_kubeconfig_id, None);
         assert_eq!(prefs.cluster.last_context.as_deref(), Some("shared"));
-        prefs
-            .add_kubeconfig("First".into(), "/configs/first.yaml".into())
+        let first = prefs
+            .add_kubeconfig("First".into(), "/configs/first.yaml".into(), None, None)
             .unwrap();
-        prefs
-            .add_kubeconfig("Second".into(), "/configs/second.yaml".into())
+        let second = prefs
+            .add_kubeconfig("Second".into(), "/configs/second.yaml".into(), None, None)
             .unwrap();
-        let first = prefs.kubeconfigs[0].id;
-        let second = prefs.kubeconfigs[1].id;
 
         prefs.activate_kubeconfig(Some(first)).unwrap();
         assert!(prefs.cluster.last_namespace_by_context.is_empty());
@@ -181,19 +267,31 @@ mod tests {
             prefs.cluster.last_namespace_by_context["shared"],
             "first-ns"
         );
+        // Removing active `first` falls back to remaining `second`
         prefs.remove_kubeconfig(first).unwrap();
-        assert_eq!(prefs.active_kubeconfig_id, None);
-        assert_eq!(
-            prefs.cluster.last_namespace_by_context["shared"],
-            "system-ns"
-        );
+        assert_eq!(prefs.active_kubeconfig_id, Some(second));
         save_preferences(&file, &prefs).unwrap();
         let mut prefs = load_preferences(&file);
+        // Removing last `second` sets active to None
         prefs.remove_kubeconfig(second).unwrap();
-        prefs
-            .add_kubeconfig("Third".into(), "/configs/third.yaml".into())
+        assert_eq!(prefs.active_kubeconfig_id, None);
+        let third = prefs
+            .add_kubeconfig("Third".into(), "/configs/third.yaml".into(), None, None)
             .unwrap();
-        assert!(prefs.kubeconfigs[0].id > second);
+        assert!(third > second);
         assert!(prefs.activate_kubeconfig(Some(first)).is_err());
+
+        // Managed YAML save / read / safe removal
+        let saved_path = save_managed_kubeconfig_yaml(&file, third, "apiVersion: v1\n").unwrap();
+        assert!(saved_path.starts_with(managed_kubeconfigs_dir(&file)));
+        assert_eq!(read_managed_kubeconfig_yaml(&saved_path).unwrap(), "apiVersion: v1\n");
+        remove_managed_kubeconfig_file(&file, &saved_path);
+        assert!(!saved_path.exists());
+
+        // External file outside managed dir must NOT be deleted
+        let external = dir.path().join("external.yaml");
+        std::fs::write(&external, "keep-me").unwrap();
+        remove_managed_kubeconfig_file(&file, &external);
+        assert!(external.exists());
     }
 }

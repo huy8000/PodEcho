@@ -141,21 +141,23 @@ export function Sidebar() {
 
       {/* 集群与命名空间切换 */}
       <div className="min-w-0 space-y-1.5 overflow-visible px-2.5 pb-2.5">
-        <SelectMenu
-          variant="compact"
-          icon={<Server className="h-3.5 w-3.5" />}
-          value={selectedContext}
-          placeholder={
-            loadingContexts
-              ? t("sidebar.loadContexts")
-              : t("sidebar.selectCluster")
-          }
-          options={contextOptions}
-          disabled={loadingContexts || contexts.length === 0}
-          onChange={(val) => void selectContext(val)}
-          className="w-full"
-          title={t("sidebar.switchContext")}
-        />
+        {contexts.length > 1 && (
+          <SelectMenu
+            variant="compact"
+            icon={<Server className="h-3.5 w-3.5" />}
+            value={selectedContext}
+            placeholder={
+              loadingContexts
+                ? t("sidebar.loadContexts")
+                : t("sidebar.selectCluster")
+            }
+            options={contextOptions}
+            disabled={loadingContexts || contexts.length === 0}
+            onChange={(val) => void selectContext(val)}
+            className="w-full"
+            title={t("sidebar.switchContext")}
+          />
+        )}
 
         <div className="flex items-center gap-1">
           <SelectMenu

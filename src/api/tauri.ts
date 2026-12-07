@@ -4,6 +4,8 @@ import type {
   ContextWindowResult,
   CopySelectionResult,
   EnvironmentStatus,
+  ImportClusterItem,
+  ImportableCluster,
   K8sEventItem,
   K8sServiceItem,
   KubeContext,
@@ -47,12 +49,35 @@ export function chooseKubeconfigFile(): Promise<string | null> {
   return invoke("choose_kubeconfig_file");
 }
 
-export function addKubeconfig(name: string, path: string): Promise<AppPreferences> {
-  return invoke("add_kubeconfig", { name, path });
+export function inspectSystemKubeconfig(): Promise<ImportableCluster[]> {
+  return invoke("inspect_system_kubeconfig");
 }
 
-export function renameKubeconfig(id: number, name: string): Promise<AppPreferences> {
-  return invoke("rename_kubeconfig", { id, name });
+export function inspectKubeconfigFile(path: string): Promise<ImportableCluster[]> {
+  return invoke("inspect_kubeconfig_file", { path });
+}
+
+export function importClusters(
+  sourcePath: string | null,
+  items: ImportClusterItem[],
+): Promise<AppPreferences> {
+  return invoke("import_clusters", { sourcePath, items });
+}
+
+export function addClusterFromYaml(name: string, yaml: string): Promise<AppPreferences> {
+  return invoke("add_cluster_from_yaml", { name, yaml });
+}
+
+export function getKubeconfigYaml(id: number): Promise<string> {
+  return invoke("get_kubeconfig_yaml", { id });
+}
+
+export function updateKubeconfig(
+  id: number,
+  name: string,
+  yaml?: string,
+): Promise<AppPreferences> {
+  return invoke("update_kubeconfig", { id, name, yaml: yaml ?? null });
 }
 
 export function activateKubeconfig(id: number | null): Promise<AppPreferences> {

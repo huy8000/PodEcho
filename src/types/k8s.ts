@@ -21,6 +21,22 @@ export interface KubeconfigProfile {
   id: number;
   name: string;
   path: string;
+  contextName?: string | null;
+  server?: string | null;
+}
+
+export interface ImportableCluster {
+  contextName: string;
+  cluster: string;
+  user: string;
+  server: string | null;
+  defaultNamespace: string | null;
+  isCurrent: boolean;
+}
+
+export interface ImportClusterItem {
+  contextName: string;
+  name: string;
 }
 
 export interface AppPreferences {
