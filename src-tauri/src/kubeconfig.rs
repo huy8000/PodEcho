@@ -8,8 +8,8 @@ use podecho_core::provider::{
     validate_kubeconfig_yaml,
 };
 use podecho_core::state::{
-    AppPreferences, read_managed_kubeconfig_yaml, remove_managed_kubeconfig_file,
-    save_managed_kubeconfig_yaml,
+    AppPreferences, prepare_managed_kubeconfig_yaml, read_managed_kubeconfig_yaml,
+    remove_managed_kubeconfig_file, save_managed_kubeconfig_yaml,
 };
 use serde::Deserialize;
 use tauri::{State, WebviewWindow};
@@ -181,7 +181,7 @@ pub async fn import_clusters(
     if let Some(id) = first_id {
         next.activate_kubeconfig(Some(id))?;
     }
-    commit(&state, next, None, false).await
+    commit(&state, next, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -223,7 +223,7 @@ pub async fn add_cluster_from_yaml(
         note,
     );
     next.activate_kubeconfig(Some(id))?;
-    commit(&state, next, None, false).await
+    commit(&state, next, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -262,11 +262,16 @@ pub async fn add_cluster_manual(
         note,
     );
     next.activate_kubeconfig(Some(id))?;
-    commit(&state, next, None, false).await
+    commit(&state, next, None).await
 }
 
 #[tauri::command]
 pub async fn get_kubeconfig_yaml(state: State<'_, AppState>, id: u64) -> Result<String, String> {
+    read_kubeconfig_source(&state, id).await
+}
+
+async fn read_kubeconfig_source(state: &AppState, id: u64) -> Result<String, String> {
+    let _source = state.source_lock.read().await;
     let path = {
         let prefs = state.prefs.lock().await;
         prefs
@@ -316,16 +321,7 @@ pub async fn get_kubeconfig_detail(
     state: State<'_, AppState>,
     id: u64,
 ) -> Result<ParsedClusterConfig, String> {
-    let path = {
-        let prefs = state.prefs.lock().await;
-        prefs
-            .kubeconfigs
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| PathBuf::from(&p.path))
-            .ok_or_else(|| "找不到该集群配置".to_string())?
-    };
-    let yaml = read_managed_kubeconfig_yaml(&path)?;
+    let yaml = read_kubeconfig_source(&state, id).await?;
     let binary_path = custom_kubectl_path(&state).await;
     inspect_yaml_parsed(binary_path.as_deref(), &yaml).await
 }
@@ -392,33 +388,38 @@ pub async fn update_kubeconfig(
     let _source = state.source_lock.write().await;
     let prefs_path = state.prefs_path_required()?.clone();
     let mut next = state.prefs.lock().await.clone();
-    let is_active = next.active_kubeconfig_id == Some(id);
-    if !next.kubeconfigs.iter().any(|p| p.id == id) {
-        return Err("找不到该集群配置".into());
-    }
-
-    let mut yaml_changed = false;
     if let Some(ref g) = group {
         next.ensure_group(g, group_color.as_deref());
     }
-    if let Some((content, primary)) = validated_yaml {
-        let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &content)?;
-        if let Some(profile) = next.kubeconfigs.iter_mut().find(|p| p.id == id) {
-            profile.name = name;
-            profile.group = group;
-            profile.note = note;
-            profile.path = saved_path.to_string_lossy().into_owned();
-            profile.context_name = Some(primary.context_name);
-            profile.server = primary.server;
-        }
-        yaml_changed = true;
-    } else if let Some(profile) = next.kubeconfigs.iter_mut().find(|p| p.id == id) {
-        profile.name = name;
-        profile.group = group;
-        profile.note = note;
-    }
+    let profile = next
+        .kubeconfigs
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| "找不到该集群配置".to_string())?;
+    profile.name = name;
+    profile.group = group;
+    profile.note = note;
 
-    commit(&state, next, None, yaml_changed && is_active).await
+    let Some((content, primary)) = validated_yaml else {
+        return commit(&state, next, None).await;
+    };
+
+    // Keep the old file available to existing workers until the new preferences are committed.
+    let (_, saved_path) = prepare_managed_kubeconfig_yaml(&prefs_path, &content)?
+        .keep()
+        .map_err(|e| format!("保存集群配置失败: {e}"))?;
+    let old_path = std::mem::replace(&mut profile.path, saved_path.to_string_lossy().into_owned());
+    profile.context_name = Some(primary.context_name);
+    profile.server = primary.server;
+
+    let result = commit(&state, next, Some(id)).await;
+    let unused_path = if result.is_ok() {
+        Path::new(&old_path)
+    } else {
+        &saved_path
+    };
+    remove_managed_kubeconfig_file(&prefs_path, unused_path);
+    result
 }
 
 #[tauri::command]
@@ -435,7 +436,7 @@ pub async fn activate_kubeconfig(
     if let Some(path) = next.active_kubeconfig_path() {
         validate_file(&next, &path).await?;
     }
-    commit(&state, next, None, false).await
+    commit(&state, next, None).await
 }
 
 #[tauri::command]
@@ -447,7 +448,7 @@ pub async fn remove_kubeconfig(
     let prefs_path = state.prefs_path_required()?.clone();
     let mut next = state.prefs.lock().await.clone();
     let removed = next.remove_kubeconfig(id)?;
-    let view = commit(&state, next, Some(id), false).await?;
+    let view = commit(&state, next, Some(id)).await?;
     remove_managed_kubeconfig_file(&prefs_path, Path::new(&removed.path));
     Ok(view)
 }
@@ -462,7 +463,7 @@ pub async fn save_cluster_group(
     let _source = state.source_lock.write().await;
     let mut next = state.prefs.lock().await.clone();
     next.save_cluster_group(name, color, old_name)?;
-    commit(&state, next, None, false).await
+    commit(&state, next, None).await
 }
 
 #[tauri::command]
@@ -473,7 +474,7 @@ pub async fn delete_cluster_group(
     let _source = state.source_lock.write().await;
     let mut next = state.prefs.lock().await.clone();
     next.delete_cluster_group(&name);
-    commit(&state, next, None, false).await
+    commit(&state, next, None).await
 }
 
 async fn custom_kubectl_path(state: &AppState) -> Option<PathBuf> {
@@ -529,17 +530,18 @@ async fn validate_file(prefs: &AppPreferences, path: &Path) -> Result<(), String
 async fn commit(
     state: &AppState,
     next: AppPreferences,
-    removed_source: Option<u64>,
-    force_stop_active: bool,
+    invalidated_source: Option<u64>,
 ) -> Result<AppPreferences, String> {
     // The caller holds the source write lock while foreground workers are stopped.
     let mut prefs = state.prefs.lock().await;
     state.persist(&next)?;
-    if force_stop_active || prefs.active_kubeconfig_id != next.active_kubeconfig_id {
+    if prefs.active_kubeconfig_id != next.active_kubeconfig_id
+        || (invalidated_source.is_some() && invalidated_source == prefs.active_kubeconfig_id)
+    {
         state.rollout_tracker.stop().await;
         state.stream_manager.stop().await;
     }
-    if let Some(id) = removed_source {
+    if let Some(id) = invalidated_source {
         state.stream_manager.discard_source(id).await;
         state.port_forward_manager.stop_source(id).await;
     }

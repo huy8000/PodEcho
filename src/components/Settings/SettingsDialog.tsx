@@ -916,7 +916,7 @@ export function SettingsDialog() {
                                     }
                                     onClick={() => {
                                       setClusterError(null);
-                                      void openCluster(profile.id)
+                                      void openCluster(profile.id, requestCurrentScrollTop())
                                         .then(() => closeSettings())
                                         .catch((reason) =>
                                           setClusterError(

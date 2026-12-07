@@ -274,11 +274,24 @@ pub fn save_managed_kubeconfig_yaml(
     id: u64,
     yaml: &str,
 ) -> Result<PathBuf, String> {
+    let target = managed_kubeconfig_path(prefs_path, id);
+    prepare_managed_kubeconfig_yaml(prefs_path, yaml)?
+        .persist(&target)
+        .map_err(|e| format!("保存集群配置失败: {e}"))?;
+    Ok(target)
+}
+
+pub fn prepare_managed_kubeconfig_yaml(
+    prefs_path: &Path,
+    yaml: &str,
+) -> Result<tempfile::NamedTempFile, String> {
     let dir = managed_kubeconfigs_dir(prefs_path);
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建集群配置目录失败: {e}"))?;
-    let target = managed_kubeconfig_path(prefs_path, id);
-    let mut file =
-        tempfile::NamedTempFile::new_in(&dir).map_err(|e| format!("创建临时集群配置失败: {e}"))?;
+    let mut file = tempfile::Builder::new()
+        .prefix("config-")
+        .suffix(".yaml")
+        .tempfile_in(&dir)
+        .map_err(|e| format!("创建临时集群配置失败: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -289,9 +302,7 @@ pub fn save_managed_kubeconfig_yaml(
     file.write_all(yaml.as_bytes())
         .and_then(|_| file.as_file().sync_all())
         .map_err(|e| format!("写入集群配置失败: {e}"))?;
-    file.persist(&target)
-        .map_err(|e| format!("保存集群配置失败: {e}"))?;
-    Ok(target)
+    Ok(file)
 }
 
 pub fn read_managed_kubeconfig_yaml(path: &Path) -> Result<String, String> {

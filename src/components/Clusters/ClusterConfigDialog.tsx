@@ -59,8 +59,6 @@ export function ClusterConfigDialog() {
   const closeClusterDialog = useSettingsStore((s) => s.closeClusterDialog);
 
   const preferences = useAppStore((s) => s.preferences);
-  const appScreen = useAppStore((s) => s.appScreen);
-  const activeId = preferences?.activeKubeconfigId ?? null;
   const apply = useAppStore((s) => s.applyKubeconfigPreferences);
 
   const existingGroups = useMemo(
@@ -122,11 +120,8 @@ export function ClusterConfigDialog() {
   }, [groupMenuOpen]);
 
   const applyParsedDetail = useCallback(
-    (
-      parsed: ParsedClusterConfig,
-      opts?: { fillNameIfEmpty?: boolean; markModified?: boolean },
-    ) => {
-      if (opts?.fillNameIfEmpty) {
+    (parsed: ParsedClusterConfig, fromImport = false) => {
+      if (fromImport) {
         setName((cur) => cur.trim() || parsed.contextName);
       }
       setServer(parsed.server);
@@ -138,18 +133,16 @@ export function ClusterConfigDialog() {
       setInsecureSkipTls(parsed.insecureSkipTlsVerify);
       setDefaultNs(parsed.defaultNamespace ?? "");
       setYaml(parsed.yaml);
-      setConfigMode(parsed.authType ? "manual" : "yaml");
-      setImportDraft(null);
-      setTestResult(null);
-
-      if (opts?.markModified) {
-        setManualTouched(true);
+      if (fromImport) {
         setYamlTouched(true);
       } else {
         setInitialYaml(parsed.yaml);
-        setManualTouched(false);
         setYamlTouched(false);
       }
+      setManualTouched(false);
+      setConfigMode(parsed.authType ? "manual" : "yaml");
+      setImportDraft(null);
+      setTestResult(null);
     },
     [],
   );
@@ -166,7 +159,7 @@ export function ClusterConfigDialog() {
           discovered[0].contextName,
         );
         if (cancelled?.()) return;
-        applyParsedDetail(parsed, { fillNameIfEmpty: true, markModified: true });
+        applyParsedDetail(parsed, true);
         return;
       }
       setImportDraft({
@@ -226,7 +219,7 @@ export function ClusterConfigDialog() {
         importDraft.sourcePath,
         contextName,
       );
-      applyParsedDetail(parsed, { fillNameIfEmpty: true, markModified: true });
+      applyParsedDetail(parsed, true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -291,10 +284,7 @@ export function ClusterConfigDialog() {
       void getKubeconfigDetail(profile.id)
         .then((parsed) => {
           if (dead) return;
-          applyParsedDetail(parsed, {
-            fillNameIfEmpty: false,
-            markModified: false,
-          });
+          applyParsedDetail(parsed);
         })
         .catch((reason) => {
           if (!dead) {
@@ -332,6 +322,8 @@ export function ClusterConfigDialog() {
   const isEdit = clusterDialog.kind === "edit";
   const selectedImportItems =
     importDraft?.items.filter((item) => item.selected) ?? [];
+  const hasYaml = yaml.trim().length > 0;
+  const useYaml = configMode === "yaml" || (hasYaml && !manualTouched);
 
   const manualFieldsValid =
     server.trim().length > 0 &&
@@ -343,7 +335,7 @@ export function ClusterConfigDialog() {
     !working &&
     !testing &&
     !importDraft &&
-    (configMode === "yaml" ? yaml.trim().length > 0 : manualFieldsValid);
+    (useYaml ? hasYaml : manualFieldsValid);
 
   const canSubmit = (() => {
     if (working || testing) return false;
@@ -354,8 +346,8 @@ export function ClusterConfigDialog() {
       );
     }
     if (!name.trim()) return false;
-    if (configMode === "yaml") {
-      return yaml.trim().length > 0;
+    if (useYaml) {
+      return hasYaml;
     }
     if (isEdit && !manualTouched) {
       return true;
@@ -381,7 +373,7 @@ export function ClusterConfigDialog() {
     setError(null);
     try {
       const res = await testClusterConnection(
-        configMode === "yaml"
+        useYaml
           ? { yaml }
           : {
               name: name.trim() || "cluster",
@@ -434,7 +426,7 @@ export function ClusterConfigDialog() {
 
       if (clusterDialog.kind === "add") {
         const updated =
-          configMode === "yaml"
+          useYaml
             ? await addClusterFromYaml(
                 name,
                 yaml,
@@ -454,9 +446,8 @@ export function ClusterConfigDialog() {
         return;
       }
 
-      const yamlChanged =
-        configMode === "yaml" && yamlTouched && yaml !== initialYaml;
-      const manualChanged = configMode === "manual" && manualTouched;
+      const yamlChanged = useYaml && yamlTouched && yaml !== initialYaml;
+      const manualChanged = !useYaml && manualTouched;
       const updated = await updateKubeconfig(clusterDialog.profile.id, {
         name,
         group: groupVal,
@@ -465,14 +456,9 @@ export function ClusterConfigDialog() {
         yaml: yamlChanged ? yaml : undefined,
         manualConfig: manualChanged ? currentManualConfig() : undefined,
       });
-      const configChanged = yamlChanged || manualChanged;
-      apply(
-        updated,
-        scrollTop,
-        configChanged &&
-          appScreen === "workspace" &&
-          activeId === clusterDialog.profile.id,
-      );
+      apply(updated, scrollTop, {
+        changedSourceId: yamlChanged || manualChanged ? clusterDialog.profile.id : undefined,
+      });
       closeClusterDialog();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

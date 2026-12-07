@@ -18,6 +18,7 @@ use crate::logging::coordinator::LogStreamManager;
 
 const DEFAULT_DEADLINE_SECS: u64 = 300;
 const POLL_INTERVAL_MS: u64 = 1500;
+const REVISION_ANNOTATION: &str = "deployment.kubernetes.io/revision";
 
 #[derive(Debug, Clone)]
 pub struct RolloutBinding {
@@ -325,17 +326,6 @@ impl RolloutTracker {
         let target = KubectlTarget::namespaced(&context, &namespace);
         let resource_hint = format!("deployment/{deployment_name}");
 
-        // 1. 记录重启前状态（UID、generation 与已有 Pod UID 集合）
-        let before_dep = get_deployment(&env, &target, &deployment_name).await?;
-        let prev_generation = before_dep.metadata.generation.unwrap_or(0);
-        let deployment_uid = before_dep.metadata.uid.clone();
-        let desired_replicas = before_dep.spec.replicas.unwrap_or(1);
-        let deadline_secs = before_dep
-            .spec
-            .progress_deadline_seconds
-            .unwrap_or(DEFAULT_DEADLINE_SECS)
-            .clamp(30, 900);
-
         let before_pods = get_pods_best_effort(&env, &target).await;
         let known_pod_uids: HashSet<String> =
             before_pods.iter().map(|p| p.metadata.uid.clone()).collect();
@@ -344,49 +334,35 @@ impl RolloutTracker {
             return Ok(0);
         }
 
-        // 2. 执行 rollout restart
-        run_command(
+        // Bind to the API response for this patch. A later GET can already see a newer rollout.
+        let raw = run_command(
             &env,
             Some(&target),
-            &["rollout", "restart", &resource_hint],
+            &["rollout", "restart", &resource_hint, "-o", "json"],
             Duration::from_secs(12),
             &resource_hint,
             "patch",
         )
         .await?;
 
-        // 3. 锁定本次触发产生的 target_generation 与 target_revision
-        let mut after_dep = get_deployment(&env, &target, &deployment_name).await?;
-        for _ in 0..3 {
-            if !self.is_epoch_current(my_epoch).await {
-                return Ok(0);
-            }
-            if after_dep.metadata.generation.unwrap_or(0) > prev_generation {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            if let Ok(d) = get_deployment(&env, &target, &deployment_name).await {
-                after_dep = d;
-            }
-        }
-
-        let target_generation = after_dep
-            .metadata
-            .generation
-            .unwrap_or(prev_generation + 1)
-            .max(prev_generation + 1);
-        let target_revision = after_dep
-            .metadata
-            .annotations
-            .get("deployment.kubernetes.io/revision")
-            .cloned();
-
-        let binding = RolloutBinding {
-            deployment_uid,
+        let after_dep = parse_deployment(&raw)?;
+        let Some(target_generation) = after_dep.metadata.generation else {
+            return Err(KubectlError::CommandFailed {
+                exit_code: None,
+                detail: "重启响应缺少 Deployment generation，无法跟踪本次发布".to_string(),
+            });
+        };
+        let desired_replicas = after_dep.spec.replicas.unwrap_or(1);
+        let mut binding = RolloutBinding {
+            deployment_uid: after_dep.metadata.uid,
             target_generation,
-            target_revision,
+            target_revision: None,
             desired_replicas,
-            deadline_secs,
+            deadline_secs: after_dep
+                .spec
+                .progress_deadline_seconds
+                .unwrap_or(DEFAULT_DEADLINE_SECS)
+                .clamp(30, 900),
         };
         let rollout_id = self.counter.fetch_add(1, Ordering::SeqCst);
 
@@ -478,13 +454,13 @@ impl RolloutTracker {
 
                 // 若尚未被后续发布取代，则积极发现新 Pod 并立即接入日志流（不等 Ready）
                 if !matches!(phase, RolloutPhase::Superseded) {
-                    let new_pods = find_new_deployment_pods(
-                        &env,
-                        &target,
-                        &binding,
-                        &known_pod_uids,
-                    )
-                    .await;
+                    // The controller updates the revision asynchronously after the restart patch.
+                    if dep.status.observed_generation == Some(binding.target_generation) {
+                        binding.target_revision =
+                            dep.metadata.annotations.get(REVISION_ANNOTATION).cloned();
+                    }
+                    let new_pods =
+                        find_new_deployment_pods(&env, &target, &binding, &known_pod_uids).await;
 
                     let mut newly_attached_targets = Vec::new();
                     for pod in new_pods {
@@ -568,7 +544,11 @@ async fn get_deployment(
         "get",
     )
     .await?;
-    serde_json::from_str::<K8sDeployment>(&raw).map_err(|e| KubectlError::CommandFailed {
+    parse_deployment(&raw)
+}
+
+fn parse_deployment(raw: &str) -> Result<K8sDeployment, KubectlError> {
+    serde_json::from_str(raw).map_err(|e| KubectlError::CommandFailed {
         exit_code: None,
         detail: format!("解析 Deployment JSON 失败: {e}"),
     })
@@ -628,7 +608,7 @@ async fn find_new_deployment_pods(
                 continue;
             }
             if let Some(target_rev) = &binding.target_revision {
-                let rs_rev = rs.metadata.annotations.get("deployment.kubernetes.io/revision");
+                let rs_rev = rs.metadata.annotations.get(REVISION_ANNOTATION);
                 if rs_rev == Some(target_rev) {
                     owned_rs_uids.insert(rs.metadata.uid);
                 }
@@ -754,6 +734,62 @@ mod tests {
         let (phase, msg) = evaluate_rollout(&b, &dep, 20);
         assert_eq!(phase, RolloutPhase::Superseded);
         assert!(msg.contains("取代"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tracks_the_generation_returned_by_the_restart_patch() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let kubectl = dir.path().join("kubectl");
+        std::fs::write(
+            &kubectl,
+            r#"#!/bin/sh
+case " $* " in
+  *" rollout restart deployment/web -o json "*) generation=6 ;;
+  *" get deployment web "*) generation=7 ;;
+  *" get pods "*) printf '{"items":[]}\n'; exit 0 ;;
+  *) exit 2 ;;
+esac
+printf '{"metadata":{"name":"web","uid":"dep-uid","generation":%s},"status":{"observedGeneration":%s,"replicas":1,"updatedReplicas":1,"readyReplicas":1,"availableReplicas":1}}\n' "$generation" "$generation"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let tracker = RolloutTracker::new();
+        let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+        tracker
+            .trigger_and_track(
+                KubectlOptions {
+                    binary_path: Some(kubectl),
+                    kubeconfig_path: None,
+                },
+                "context".into(),
+                "default".into(),
+                "web".into(),
+                None,
+                Arc::new(LogStreamManager::new()),
+                move |event| {
+                    let _ = send.send(event);
+                },
+            )
+            .await
+            .unwrap();
+
+        let finished = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.finished {
+                    break event;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        tracker.stop().await;
+        assert_eq!(finished.phase, RolloutPhase::Superseded);
     }
 
     #[test]

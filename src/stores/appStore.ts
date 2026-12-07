@@ -315,12 +315,12 @@ interface AppStoreState {
   forceShowLogSource: boolean;
 
   initialize: (preferences?: AppPreferences) => Promise<void>;
-  openCluster: (id: number) => Promise<void>;
+  openCluster: (id: number, currentScrollTop?: number) => Promise<void>;
   returnToClustersHome: (currentScrollTop?: number) => void;
   applyKubeconfigPreferences: (
     preferences: AppPreferences,
     currentScrollTop?: number,
-    forceReload?: boolean,
+    options?: { openWorkspace?: boolean; changedSourceId?: number },
   ) => void;
   switchKubeconfig: (id: number, currentScrollTop?: number) => Promise<void>;
   updateKubectlPath: (path: string | null) => Promise<void>;
@@ -618,14 +618,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  openCluster: async (id) => {
+  openCluster: async (id, currentScrollTop) => {
     const state = get();
+    if (state.appScreen === "workspace") {
+      return get().switchKubeconfig(id, currentScrollTop);
+    }
     if (state.switchingKubeconfig) return;
     set({ switchingKubeconfig: { id } });
     try {
       const updated = await activateKubeconfig(id);
-      set({ appScreen: "workspace" });
-      get().applyKubeconfigPreferences(updated, undefined, true);
+      get().applyKubeconfigPreferences(updated, undefined, { openWorkspace: true });
     } finally {
       set({ switchingKubeconfig: null });
     }
@@ -649,6 +651,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         namespace: state.selectedNamespace,
       });
     }
+    initializationRequest++;
+    sourceRevision++;
     scopeSelection++;
     resourceRequest++;
     logRequest++;
@@ -680,17 +684,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  applyKubeconfigPreferences: (preferences, currentScrollTop, forceReload = false) => {
+  applyKubeconfigPreferences: (
+    preferences,
+    currentScrollTop,
+    { openWorkspace = false, changedSourceId } = {},
+  ) => {
     const state = get();
     const currentId = state.preferences?.activeKubeconfigId ?? null;
     const activeId = preferences.activeKubeconfigId;
     const availableIds = new Set(preferences.kubeconfigs.map((profile) => profile.id));
     const workspaces = new Map(
       [...state.connectionWorkspaces].filter(
-        ([id]) => id !== null && availableIds.has(id),
+        ([id]) => id !== null && id !== changedSourceId && availableIds.has(id),
       ),
     );
     if (preferences.kubeconfigs.length === 0) {
+      initializationRequest++;
       sourceRevision++;
       scopeSelection++;
       resourceRequest++;
@@ -722,7 +731,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
       return;
     }
-    if (state.appScreen === "home" && !forceReload) {
+    if (state.appScreen === "home" && !openWorkspace) {
       setActiveKubeconfigSource(activeId);
       set({
         preferences,
@@ -731,14 +740,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
       return;
     }
-    if (currentId === activeId && !forceReload) {
+    if (currentId === activeId && !openWorkspace && activeId !== changedSourceId) {
       set({ preferences, connectionWorkspaces: workspaces });
       return;
     }
     if (
       currentId !== null &&
       availableIds.has(currentId) &&
-      !forceReload &&
+      state.appScreen === "workspace" &&
+      currentId !== changedSourceId &&
       state.selectedContext &&
       state.selectedNamespace
     ) {
@@ -756,6 +766,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     logRequest++;
     setActiveKubeconfigSource(activeId);
     set({
+      appScreen: "workspace",
       preferences,
       connectionWorkspaces: workspaces,
       selectedContext: "",
@@ -2140,7 +2151,9 @@ async function ensureActiveLogStream(
 ) {
   const state = get();
   const { selectedContext, selectedNamespace, selectedTarget } = state;
-  if (!selectedContext || !selectedNamespace || !selectedTarget) return;
+  if (state.appScreen !== "workspace" || !selectedContext || !selectedNamespace || !selectedTarget) {
+    return;
+  }
 
   const targets = resolveLogTargets(selectedTarget);
   if (targets.length === 0) return;
