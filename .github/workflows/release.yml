@@ -108,10 +108,11 @@ jobs:
       - name: Verify latest.json and publish draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           rm -f latest.json
-          gh release download "$TAG" -p latest.json --clobber
+          gh release download "$TAG" --repo "$REPO" -p latest.json --clobber
           node -e '
             const fs = require("fs");
             const data = JSON.parse(fs.readFileSync("latest.json", "utf8"));
@@ -127,4 +128,4 @@ jobs:
             }
             console.log(`Verified latest.json v${data.version} for all ${required.length} platforms.`);
           '
-          gh release edit "$TAG" --draft=false
+          gh release edit "$TAG" --repo "$REPO" --draft=false
