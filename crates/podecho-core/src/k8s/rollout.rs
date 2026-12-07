@@ -335,7 +335,7 @@ impl RolloutTracker {
         stream_manager.set_rollout_guard(true).await;
         stream_manager
             .insert_restart_boundary(format!(
-                "════════ 滚动重启已触发：Deployment/{deployment_name}（保留旧日志，自动接续新副本）════════"
+                "Deployment/{deployment_name} 滚动重启已触发 · 自动接续新副本日志"
             ))
             .await;
 

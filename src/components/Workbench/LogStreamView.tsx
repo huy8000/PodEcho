@@ -17,6 +17,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  RotateCw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -214,6 +215,7 @@ export function LogStreamView() {
     selectionFocusId,
     copyToast,
     forceShowLogSource,
+    rolloutProgress,
     switchPodOrContainer,
     setPreviousMode,
     reconnectStream,
@@ -277,6 +279,52 @@ export function LogStreamView() {
     excludeTerms,
     fieldFilter,
   ]);
+
+  const lastRestartBoundaryIndex = useMemo(() => {
+    for (let i = visibleLogs.length - 1; i >= 0; i--) {
+      if (visibleLogs[i].kind === "restart_boundary") return i;
+    }
+    return -1;
+  }, [visibleLogs]);
+
+  const newPodNameSet = useMemo(() => {
+    if (!rolloutProgress || rolloutProgress.newPodNames.length === 0) {
+      return null;
+    }
+    return new Set(rolloutProgress.newPodNames);
+  }, [rolloutProgress]);
+
+  const previousTargetMeta = useMemo(() => {
+    if (!selectedTarget?.previousMode) return null;
+    const matchingPods =
+      selectedTarget.selectedPodName === ALL_PODS_SCOPE
+        ? selectedTarget.pods
+        : selectedTarget.pods.filter(
+            (p) => p.name === selectedTarget.selectedPodName,
+          );
+    const containers = matchingPods.flatMap((p) =>
+      p.containers
+        .filter(
+          (c) =>
+            selectedTarget.selectedContainerName === ALL_CONTAINERS_SCOPE ||
+            c.name === selectedTarget.selectedContainerName,
+        )
+        .map((c) => ({ podName: p.name, container: c })),
+    );
+    const restarted = containers.find((x) => x.container.restartCount > 0) ?? containers[0];
+    const totalRestarts = containers.reduce((sum, x) => sum + x.container.restartCount, 0);
+    return {
+      scopeLabel:
+        selectedTarget.selectedPodName === ALL_PODS_SCOPE
+          ? selectedTarget.name
+          : selectedTarget.selectedContainerName === ALL_CONTAINERS_SCOPE
+            ? selectedTarget.selectedPodName
+            : `${selectedTarget.selectedPodName} / ${selectedTarget.selectedContainerName}`,
+      totalRestarts,
+      lastTerminationReason: restarted?.container.lastTerminationReason ?? null,
+      lastExitCode: restarted?.container.lastExitCode ?? null,
+    };
+  }, [selectedTarget]);
 
   const matchedRowIndices = useMemo(() => {
     if (!trimmedQuery) return [];
@@ -576,7 +624,6 @@ export function LogStreamView() {
   const showActiveChips =
     fieldFilter !== null ||
     excludeTerms.length > 0 ||
-    selectedTarget.previousMode ||
     onlyMatching;
 
   return (
@@ -880,22 +927,48 @@ export function LogStreamView() {
         </div>
       </div>
 
-      {/* 仅在激活次级筛选/历史模式时出现的可关闭胶囊条 */}
+      {/* 上次重启前日志（--previous）专属上下文条 */}
+      {selectedTarget.previousMode && previousTargetMeta && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-log-warn)] px-4 py-2 text-xs">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--status-warn)]">
+              <History className="h-3.5 w-3.5 shrink-0" />
+              <span>{t("log.previousBannerTitle")}</span>
+            </span>
+            <span className="font-mono-log truncate rounded-md bg-[var(--bg-surface)]/80 px-2 py-0.5 text-[11px] text-[var(--text-primary)]">
+              {previousTargetMeta.scopeLabel}
+            </span>
+            {previousTargetMeta.totalRestarts > 0 && (
+              <span className="rounded-md bg-[var(--bg-surface)]/80 px-2 py-0.5 text-[11px] font-medium text-[var(--status-warn)]">
+                {t("log.previousBannerRestarts", {
+                  count: previousTargetMeta.totalRestarts,
+                })}
+              </span>
+            )}
+            {previousTargetMeta.lastTerminationReason && (
+              <span className="font-mono-log rounded-md bg-[var(--bg-surface)]/80 px-2 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                {t("log.previousBannerExit", {
+                  reason:
+                    previousTargetMeta.lastExitCode !== null
+                      ? `${previousTargetMeta.lastTerminationReason} (#${previousTargetMeta.lastExitCode})`
+                      : previousTargetMeta.lastTerminationReason,
+                })}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void setPreviousMode(false)}
+            className="shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
+          >
+            {t("log.backToLive")}
+          </button>
+        </div>
+      )}
+
+      {/* 仅在激活次级筛选时出现的可关闭胶囊条 */}
       {showActiveChips && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-window)] px-4 py-1.5 text-[11px]">
-          {selectedTarget.previousMode && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--text-accent)] bg-[var(--bg-selected)] px-2.5 py-0.5 text-[var(--text-accent)]">
-              <History className="h-3 w-3" />
-              <span>{t("log.chipPrevious")}</span>
-              <button
-                type="button"
-                onClick={() => void setPreviousMode(false)}
-                className="hover:opacity-75"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          )}
           {onlyMatching && (
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-primary)]">
               <span>{t("log.onlyMatching")}</span>
@@ -1009,6 +1082,9 @@ export function LogStreamView() {
                 const entry = visibleLogs[vRow.index];
                 if (!entry) return null;
                 if (entry.kind === "restart_boundary") {
+                  const cleanMessage = entry.message
+                    .replace(/[═]+/g, "")
+                    .trim();
                   return (
                     <div
                       key={vRow.key}
@@ -1021,16 +1097,31 @@ export function LogStreamView() {
                         width: "100%",
                         transform: `translateY(${vRow.start}px)`,
                       }}
-                      className="my-1.5 flex items-center gap-3 rounded-lg bg-[var(--bg-selected)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-accent)]"
+                      className="flex select-none items-center gap-3 px-2 py-2.5 font-sans text-[11px]"
                     >
-                      <span className="h-px flex-1 bg-[var(--border-strong)]" />
-                      <span className="shrink-0">{entry.message}</span>
-                      <span className="h-px flex-1 bg-[var(--border-strong)]" />
+                      <span className="h-px flex-1 bg-gradient-to-r from-transparent via-[var(--border-strong)] to-[var(--text-accent)]/40" />
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--text-accent)]/25 bg-[var(--bg-selected)]/80 px-3 py-0.5 font-medium text-[var(--text-accent)]">
+                        <RotateCw className="h-3 w-3 shrink-0" />
+                        <span>{cleanMessage}</span>
+                        {entry.timestamp && (
+                          <span className="font-mono-log text-[10px] opacity-75">
+                            {formatShortTime(entry.timestamp)}
+                          </span>
+                        )}
+                      </span>
+                      <span className="h-px flex-1 bg-gradient-to-l from-transparent via-[var(--border-strong)] to-[var(--text-accent)]/40" />
                     </div>
                   );
                 }
 
                 const isSystem = entry.kind !== "stdout";
+                const isPreRestart =
+                  lastRestartBoundaryIndex !== -1 &&
+                  vRow.index < lastRestartBoundaryIndex;
+                const isNewRolloutPod =
+                  !isSystem &&
+                  !isPreRestart &&
+                  Boolean(newPodNameSet?.has(entry.podName));
                 const isSelected =
                   selectionRange !== null &&
                   entry.id >= selectionRange.lo &&
@@ -1075,6 +1166,10 @@ export function LogStreamView() {
                       transform: `translateY(${vRow.start}px)`,
                     }}
                     className={`group flex items-baseline gap-2.5 rounded-md px-2 py-0.5 transition-colors ${levelRowStyle} ${
+                      isPreRestart && !isSelected && !isFocusedMatch
+                        ? "opacity-60 hover:opacity-100"
+                        : ""
+                    } ${
                       entry.kind === "system_disconnect"
                         ? "text-[var(--status-danger)]"
                         : isSystem
@@ -1121,11 +1216,18 @@ export function LogStreamView() {
                     )}
 
                     {isMergedView && !isSystem && (
-                      <span
-                        className={`max-w-[185px] shrink-0 truncate select-none text-[11px] font-medium ${podBadgeColor(entry.podName)}`}
-                        title={`${entry.podName}/${entry.containerName}`}
-                      >
-                        [{formatPodShort(entry.podName)}/{entry.containerName}]
+                      <span className="inline-flex max-w-[210px] shrink-0 items-center gap-1 select-none">
+                        {isNewRolloutPod && (
+                          <span className="rounded bg-[var(--status-ok)]/15 px-1 py-px font-sans text-[9px] font-semibold leading-tight text-[var(--status-ok)]">
+                            {t("log.newPodBadge")}
+                          </span>
+                        )}
+                        <span
+                          className={`truncate text-[11px] font-medium ${podBadgeColor(entry.podName)}`}
+                          title={`${entry.podName}/${entry.containerName}`}
+                        >
+                          [{formatPodShort(entry.podName)}/{entry.containerName}]
+                        </span>
                       </span>
                     )}
 

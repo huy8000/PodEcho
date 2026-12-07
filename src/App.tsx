@@ -102,7 +102,21 @@ export function App() {
         );
       }
     };
+    const handleContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("contextmenu", handleContextMenu);
 
     const unlisteners: Array<() => void> = [];
     void Promise.all([
@@ -121,6 +135,7 @@ export function App() {
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("contextmenu", handleContextMenu);
       for (const fn of unlisteners) fn();
     };
   }, [

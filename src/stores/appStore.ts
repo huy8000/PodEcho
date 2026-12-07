@@ -626,7 +626,85 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ loadingResources: true, connectionError: null });
     try {
       const snapshot = await listResources(selectedContext, selectedNamespace);
-      set({ resources: snapshot, loadingResources: false });
+      const curTarget = get().selectedTarget;
+      let nextTarget = curTarget;
+
+      if (curTarget) {
+        if (
+          curTarget.kind === "Deployment" &&
+          snapshot.deployments.status === "loaded"
+        ) {
+          const found = snapshot.deployments.data.find(
+            (d) => d.name === curTarget.name,
+          );
+          if (found) {
+            nextTarget = {
+              ...curTarget,
+              pods: found.pods,
+              relatedUids: found.relatedUids,
+              desiredReplicas: found.desiredReplicas,
+              readyReplicas: found.readyReplicas,
+            };
+          }
+        } else if (
+          curTarget.kind === "StatefulSet" &&
+          snapshot.statefulsets.status === "loaded"
+        ) {
+          const found = snapshot.statefulsets.data.find(
+            (s) => s.name === curTarget.name,
+          );
+          if (found) {
+            nextTarget = {
+              ...curTarget,
+              pods: found.pods,
+              relatedUids: found.relatedUids,
+              desiredReplicas: found.desiredReplicas,
+              readyReplicas: found.readyReplicas,
+            };
+          }
+        } else if (
+          curTarget.kind === "Job" &&
+          snapshot.jobs.status === "loaded"
+        ) {
+          const found = snapshot.jobs.data.find(
+            (j) => j.name === curTarget.name,
+          );
+          if (found) {
+            nextTarget = {
+              ...curTarget,
+              pods: found.pods,
+              relatedUids: found.relatedUids,
+              desiredReplicas: found.desiredReplicas,
+              readyReplicas: found.readyReplicas,
+            };
+          }
+        } else if (curTarget.kind === "Pod") {
+          const found = snapshot.allPods.find((p) => p.name === curTarget.name);
+          if (found) {
+            nextTarget = {
+              ...curTarget,
+              pods: [found],
+              relatedUids: [found.uid],
+              desiredReplicas: found.totalContainers,
+              readyReplicas: found.readyContainers,
+            };
+          }
+        }
+      }
+
+      set((state) => ({
+        resources: snapshot,
+        loadingResources: false,
+        selectedTarget: nextTarget,
+        tabs:
+          nextTarget && nextTarget !== curTarget && state.activeTabId
+            ? state.tabs.map((tab) =>
+                tab.id === state.activeTabId
+                  ? { ...tab, selectedTarget: nextTarget }
+                  : tab,
+              )
+            : state.tabs,
+      }));
     } catch (err) {
       set({
         loadingResources: false,
