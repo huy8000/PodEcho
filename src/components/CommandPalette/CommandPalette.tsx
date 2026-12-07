@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, CornerDownLeft, Search } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import type { PodItem, WorkloadKind } from "../../types/k8s";
 
@@ -23,6 +24,7 @@ const KIND_BADGE: Record<WorkloadKind, string> = {
 };
 
 export function CommandPalette() {
+  const { t } = useI18n();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -185,7 +187,7 @@ export function CommandPalette() {
   return (
     <dialog
       ref={dialogRef}
-      aria-label="快速查找资源"
+      aria-label={t("cmd.ariaLabel")}
       onClose={() => setCommandPaletteOpen(false)}
       onPointerDown={handlePointerDown}
       className="w-[600px] max-w-[92vw]"
@@ -198,7 +200,10 @@ export function CommandPalette() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={`在 ${selectedContext || "-"} / ${selectedNamespace || "-"} 搜索服务或 Pod...`}
+            placeholder={t("cmd.placeholder", {
+              context: selectedContext || "-",
+              namespace: selectedNamespace || "-",
+            })}
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
           />
           <span className="kbd-chip">Esc</span>
@@ -207,7 +212,7 @@ export function CommandPalette() {
         <div className="scroller max-h-[360px] overflow-y-auto p-2">
           {filtered.length === 0 ? (
             <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-              未找到匹配的 Kubernetes 资源
+              {t("cmd.empty")}
             </div>
           ) : (
             filtered.map((item, idx) => {
@@ -252,13 +257,13 @@ export function CommandPalette() {
         <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-window)] px-4 py-2 text-[11px] text-[var(--text-muted)]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
-              <span className="kbd-chip">↑↓</span> 选择
+              <span className="kbd-chip">↑↓</span> {t("cmd.selectHint")}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="kbd-chip">↵</span> 打开日志
+              <span className="kbd-chip">↵</span> {t("cmd.openLogsHint")}
             </span>
           </div>
-          <span>共 {filtered.length} 项</span>
+          <span>{t("cmd.totalCount", { count: filtered.length })}</span>
         </div>
       </div>
     </dialog>

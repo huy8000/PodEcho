@@ -10,8 +10,9 @@ import {
   RotateCw,
   Star,
 } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
-import type { WorkbenchTab, WorkloadItem } from "../../types/k8s";
+import type { WorkloadItem } from "../../types/k8s";
 import { RolloutConfirmDialog } from "../Inspector/RolloutConfirmDialog";
 import { RolloutStatusBanner } from "../Inspector/RolloutStatusBanner";
 import { RuntimeConfigTab } from "../Inspector/RuntimeConfigTab";
@@ -33,13 +34,8 @@ function readScrollTop(): number {
   return current;
 }
 
-const SUBVIEW_LABEL: Record<Exclude<WorkbenchTab, "overview">, string> = {
-  logs: "日志",
-  events: "事件",
-  config: "配置与镜像",
-};
-
 export function ServiceWorkbench() {
+  const { t } = useI18n();
   const {
     selectedContext,
     selectedNamespace,
@@ -151,7 +147,7 @@ export function ServiceWorkbench() {
               type="button"
               onClick={toggleSidebar}
               className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="展开侧栏 (⌘B)"
+              title={t("sidebar.expand")}
             >
               <PanelLeftOpen className="h-4 w-4" />
             </button>
@@ -163,12 +159,12 @@ export function ServiceWorkbench() {
             className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             title={
               workbenchTab === "overview"
-                ? "返回服务列表 (⌘[)"
-                : "返回对象详情 (⌘[)"
+                ? t("wb.backToServicesTooltip")
+                : t("wb.backToDetailsTooltip")
             }
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>{workbenchTab === "overview" ? "返回" : "详情"}</span>
+            <span>{workbenchTab === "overview" ? t("wb.back") : t("wb.details")}</span>
           </button>
 
           <span className="h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
@@ -213,7 +209,7 @@ export function ServiceWorkbench() {
           </span>
           {workbenchTab !== "overview" && (
             <span className="shrink-0 rounded-md bg-[var(--bg-selected)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-accent)]">
-              {SUBVIEW_LABEL[workbenchTab]}
+              {t(`wb.subview.${workbenchTab}`)}
             </span>
           )}
           <button
@@ -256,10 +252,10 @@ export function ServiceWorkbench() {
               )
             }
             className="flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            title="新建或查看端口转发"
+            title={t("wb.forwardTooltip")}
           >
             <ArrowRightLeft className="h-3 w-3" />
-            <span>转发</span>
+            <span>{t("wb.forward")}</span>
           </button>
 
           <div ref={moreRef} className="relative">
@@ -267,7 +263,7 @@ export function ServiceWorkbench() {
               type="button"
               onClick={() => setMoreOpen((v) => !v)}
               className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              title="更多操作"
+              title={t("wb.more")}
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
@@ -284,7 +280,7 @@ export function ServiceWorkbench() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
                   >
                     <CopyPlus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    <span>复制当前会话（共用日志流）</span>
+                    <span>{t("wb.duplicateSession")}</span>
                   </button>
                 )}
 
@@ -297,7 +293,7 @@ export function ServiceWorkbench() {
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
                 >
                   <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  <span>刷新命名空间资源</span>
+                  <span>{t("wb.refreshNamespace")}</span>
                 </button>
 
                 {selectedTarget.kind === "Deployment" && (
@@ -317,8 +313,8 @@ export function ServiceWorkbench() {
                       <RotateCw className="h-3.5 w-3.5 shrink-0" />
                       <span>
                         {checkingRestartPermission
-                          ? "正在校验重启权限..."
-                          : "滚动重启 Deployment…"}
+                          ? t("wb.checkingRestartPerm")
+                          : t("wb.rollingRestart")}
                       </span>
                     </button>
                     {!checkingRestartPermission &&

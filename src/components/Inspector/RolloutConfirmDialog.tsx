@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react";
 import { RotateCw } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 
 export function RolloutConfirmDialog() {
+  const { t } = useI18n();
   const {
     selectedContext,
     selectedNamespace,
@@ -46,10 +48,13 @@ export function RolloutConfirmDialog() {
               id="rollout-confirm-title"
               className="text-base font-semibold text-[var(--text-primary)]"
             >
-              确认执行滚动重启？
+              {t("rollout.confirmTitle")}
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-              将触发以下 Deployment 的滚动重启。当前会话的旧日志会保留，新副本创建后将自动接入日志流。
+              {t("rollout.confirmBody", {
+                ns: selectedNamespace,
+                name: selectedTarget.name,
+              })}
             </p>
 
             <dl className="mt-3 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3 py-2.5 text-xs">
@@ -82,14 +87,14 @@ export function RolloutConfirmDialog() {
             onClick={() => setRolloutConfirmOpen(false)}
             className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           >
-            取消
+            {t("common.cancel")}
           </button>
           <button
             type="button"
             onClick={() => void executeDeploymentRestart()}
             className="rounded-lg bg-[var(--status-danger)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
           >
-            确认滚动重启
+            {t("rollout.confirmBtn")}
           </button>
         </div>
       </div>

@@ -4,9 +4,12 @@ import { CommandPalette } from "./components/CommandPalette/CommandPalette";
 import { EnvBanner } from "./components/EnvBanner/EnvBanner";
 import { PortForwardsView } from "./components/Overview/PortForwardsView";
 import { ServicesView } from "./components/Overview/ServicesView";
+import { SettingsDialog } from "./components/Settings/SettingsDialog";
 import { Sidebar } from "./components/Sidebar/Sidebar";
 import { ServiceWorkbench } from "./components/Workbench/ServiceWorkbench";
+import { useI18n } from "./i18n";
 import { useAppStore } from "./stores/appStore";
+import { applyThemeMode, useSettingsStore } from "./stores/settingsStore";
 
 function readScrollTop(): number {
   let current = 0;
@@ -21,6 +24,9 @@ function readScrollTop(): number {
 }
 
 export function App() {
+  const { t, locale } = useI18n();
+  const themeMode = useSettingsStore((s) => s.themeMode);
+  const openSettings = useSettingsStore((s) => s.openSettings);
   const {
     envStatus,
     loadingContexts,
@@ -40,6 +46,19 @@ export function App() {
   }, [initialize]);
 
   useEffect(() => {
+    applyThemeMode(themeMode);
+    if (themeMode !== "system") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyThemeMode("system");
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [themeMode]);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       const key = e.key.toLowerCase();
@@ -47,6 +66,9 @@ export function App() {
       if (key === "k" || key === "t") {
         e.preventDefault();
         setCommandPaletteOpen(true);
+      } else if (e.key === ",") {
+        e.preventDefault();
+        openSettings();
       } else if (key === "b") {
         e.preventDefault();
         toggleSidebar();
@@ -101,6 +123,7 @@ export function App() {
     };
   }, [
     setCommandPaletteOpen,
+    openSettings,
     toggleSidebar,
     goBackInWorkbench,
     closeTab,
@@ -120,7 +143,7 @@ export function App() {
     <div className="flex h-full w-full overflow-hidden bg-[var(--bg-window)]">
       {loadingContexts && !envStatus ? (
         <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-muted)]">
-          正在初始化 PodEcho...
+          {t("app.initializing")}
         </div>
       ) : (
         <>
@@ -129,6 +152,7 @@ export function App() {
           {activeNav === "port_forwards" && <PortForwardsView />}
           {activeNav === "session" && <ServiceWorkbench />}
           <CommandPalette />
+          <SettingsDialog />
         </>
       )}
     </div>

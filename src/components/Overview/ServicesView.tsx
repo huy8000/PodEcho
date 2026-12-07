@@ -11,6 +11,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import {
   formatKubectlError,
@@ -108,6 +109,7 @@ function toUnifiedRow(w: WorkloadItem): UnifiedWorkloadRow {
 }
 
 export function ServicesView() {
+  const { t } = useI18n();
   const {
     selectedContext,
     selectedNamespace,
@@ -260,13 +262,13 @@ export function ServicesView() {
               type="button"
               onClick={toggleSidebar}
               className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="展开侧栏 (⌘B)"
+              title={t("sidebar.expand")}
             >
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
           <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
-            服务
+            {t("services.title")}
           </h1>
           {selectedContext && (
             <span className="hidden truncate rounded-full bg-[var(--bg-window)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)] lg:inline-block">
@@ -285,7 +287,7 @@ export function ServicesView() {
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              按服务
+              {t("services.byService")}
             </button>
             <button
               type="button"
@@ -296,7 +298,7 @@ export function ServicesView() {
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              全部 Pod ({pods.length})
+              {t("services.allPods", { count: pods.length })}
             </button>
           </div>
         </div>
@@ -310,8 +312,8 @@ export function ServicesView() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
                 servicesViewMode === "workloads"
-                  ? "筛选服务名或镜像..."
-                  : "筛选 Pod / 所属负载..."
+                  ? t("services.searchService")
+                  : t("services.searchPod")
               }
               className="min-w-0 flex-1 bg-transparent px-1.5 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
             />
@@ -336,7 +338,7 @@ export function ServicesView() {
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              全部 ({totalCount})
+              {t("services.all", { count: totalCount })}
             </button>
             <button
               type="button"
@@ -347,7 +349,7 @@ export function ServicesView() {
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              异常 ({abnormalCount})
+              {t("services.abnormal", { count: abnormalCount })}
             </button>
           </div>
 
@@ -356,12 +358,12 @@ export function ServicesView() {
             onClick={() => void refreshResources()}
             disabled={loadingResources}
             className="flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            title="刷新资源列表"
+            title={t("services.refreshTooltip")}
           >
             <RefreshCw
               className={`h-3 w-3 ${loadingResources ? "animate-spin" : ""}`}
             />
-            <span>刷新</span>
+            <span>{t("common.refresh")}</span>
           </button>
         </div>
       </header>
@@ -384,7 +386,7 @@ export function ServicesView() {
               onClick={() => void refreshResources()}
               className="mt-4 rounded-lg bg-[var(--text-accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
             >
-              重新加载
+              {t("services.reload")}
             </button>
           </div>
         ) : (
@@ -396,9 +398,7 @@ export function ServicesView() {
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <div className="space-y-0.5 text-[11px]">
                     {resources.replicasetsForbidden && (
-                      <div>
-                        缺少 ReplicaSets 读取权限，已降级直接展示命名空间下的 Pod。
-                      </div>
+                      <div>{t("services.rsForbidden")}</div>
                     )}
                     {resources.warnings.map((w, i) => (
                       <div key={i}>{w}</div>
@@ -409,26 +409,34 @@ export function ServicesView() {
 
             {loadingResources && !resources ? (
               <div className="py-20 text-center text-xs text-[var(--text-muted)]">
-                正在加载命名空间资源...
+                {t("services.loading")}
               </div>
             ) : servicesViewMode === "workloads" ? (
               filteredWorkloads.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-16 text-center text-xs text-[var(--text-muted)]">
                   {workloadRows.length === 0
-                    ? "当前命名空间暂无工作负载"
-                    : "没有匹配当前筛选条件的服务"}
+                    ? t("services.emptyWorkloads")
+                    : t("services.emptyWorkloadsFiltered")}
                 </div>
               ) : (
                 <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-window)]/60 text-[11px] font-medium text-[var(--text-muted)]">
-                        <th className="py-2.5 pl-4 pr-3 font-medium">服务名称</th>
-                        <th className="w-36 px-3 py-2.5 font-medium">副本状态</th>
-                        <th className="w-20 px-3 py-2.5 font-medium">重启</th>
-                        <th className="px-3 py-2.5 font-medium">镜像</th>
+                        <th className="py-2.5 pl-4 pr-3 font-medium">
+                          {t("services.col.serviceName")}
+                        </th>
+                        <th className="w-36 px-3 py-2.5 font-medium">
+                          {t("services.col.replicaStatus")}
+                        </th>
+                        <th className="w-20 px-3 py-2.5 font-medium">
+                          {t("services.col.restarts")}
+                        </th>
+                        <th className="px-3 py-2.5 font-medium">
+                          {t("services.col.image")}
+                        </th>
                         <th className="w-40 py-2.5 pl-3 pr-4 text-right font-medium">
-                          快捷操作
+                          {t("services.col.actions")}
                         </th>
                       </tr>
                     </thead>
@@ -501,7 +509,7 @@ export function ServicesView() {
                                 )}
                                 {!hasPods && (
                                   <span className="text-[10px] text-[var(--text-muted)]">
-                                    0 副本
+                                    {t("services.zeroReplicas")}
                                   </span>
                                 )}
                               </div>
@@ -551,7 +559,7 @@ export function ServicesView() {
                                   className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-35"
                                 >
                                   <ScrollText className="h-3 w-3" />
-                                  <span>日志</span>
+                                  <span>{t("services.logs")}</span>
                                 </button>
 
                                 <button
@@ -571,10 +579,10 @@ export function ServicesView() {
                                     })
                                   }
                                   className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-0 transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] group-hover:opacity-100 disabled:pointer-events-none"
-                                  title="本地端口转发"
+                                  title={t("services.forwardTooltip")}
                                 >
                                   <ArrowRightLeft className="h-3 w-3" />
-                                  <span>转发</span>
+                                  <span>{t("services.forward")}</span>
                                 </button>
 
                                 <button
@@ -592,7 +600,11 @@ export function ServicesView() {
                                       ? "text-amber-500 opacity-100"
                                       : "text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-window)] hover:text-[var(--text-primary)] group-hover:opacity-100"
                                   }`}
-                                  title={isPinned ? "取消星标" : "星标置顶"}
+                                  title={
+                                    isPinned
+                                      ? t("sidebar.unpin")
+                                      : t("services.pin")
+                                  }
                                 >
                                   <Star
                                     className={`h-3.5 w-3.5 ${
@@ -613,7 +625,7 @@ export function ServicesView() {
               <div className="flex items-start gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-xs text-[var(--status-warn)]">
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
                 <div>
-                  <div className="font-medium">没有权限列出 Pods</div>
+                  <div className="font-medium">{t("services.podsForbidden")}</div>
                   <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                     {resources.podsState.data}
                   </p>
@@ -622,8 +634,8 @@ export function ServicesView() {
             ) : filteredPods.length === 0 ? (
               <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-16 text-center text-xs text-[var(--text-muted)]">
                 {pods.length === 0
-                  ? "当前命名空间暂无 Pod"
-                  : "没有匹配当前筛选条件的 Pod"}
+                  ? t("services.emptyPods")
+                  : t("services.emptyPodsFiltered")}
               </div>
             ) : (
               <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -631,14 +643,22 @@ export function ServicesView() {
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-window)]/60 text-[11px] font-medium text-[var(--text-muted)]">
                       <th className="min-w-[220px] max-w-[320px] py-2.5 pl-4 pr-3 font-medium">
-                        Pod 名称
+                        {t("services.col.podName")}
                       </th>
-                      <th className="px-3 py-2.5 font-medium">所属负载</th>
-                      <th className="w-36 px-3 py-2.5 font-medium">状态</th>
-                      <th className="w-16 px-3 py-2.5 font-medium">重启</th>
-                      <th className="px-3 py-2.5 font-medium">镜像与版本</th>
+                      <th className="px-3 py-2.5 font-medium">
+                        {t("services.col.owner")}
+                      </th>
+                      <th className="w-36 px-3 py-2.5 font-medium">
+                        {t("services.col.status")}
+                      </th>
+                      <th className="w-16 px-3 py-2.5 font-medium">
+                        {t("services.col.restarts")}
+                      </th>
+                      <th className="px-3 py-2.5 font-medium">
+                        {t("services.col.imageAndVersion")}
+                      </th>
                       <th className="w-36 py-2.5 pl-3 pr-4 text-right font-medium">
-                        快捷操作
+                        {t("services.col.actions")}
                       </th>
                     </tr>
                   </thead>
@@ -695,7 +715,7 @@ export function ServicesView() {
                           <td className="px-3 py-3 text-[11px] text-[var(--text-secondary)]">
                             {pod.ownerKind && pod.ownerName
                               ? `${pod.ownerKind}/${pod.ownerName}`
-                              : "独立 Pod"}
+                              : t("services.standalonePod")}
                           </td>
 
                           <td className="px-3 py-3">
@@ -766,7 +786,7 @@ export function ServicesView() {
                                 className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100"
                               >
                                 <ScrollText className="h-3 w-3" />
-                                <span>日志</span>
+                                <span>{t("services.logs")}</span>
                               </button>
 
                               <button
@@ -779,10 +799,10 @@ export function ServicesView() {
                                   })
                                 }
                                 className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-0 transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] group-hover:opacity-100"
-                                title="端口转发到该 Pod"
+                                title={t("services.forwardPodTooltip")}
                               >
                                 <ArrowRightLeft className="h-3 w-3" />
-                                <span>转发</span>
+                                <span>{t("services.forward")}</span>
                               </button>
 
                               <button
@@ -800,7 +820,11 @@ export function ServicesView() {
                                     ? "text-amber-500 opacity-100"
                                     : "text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-window)] hover:text-[var(--text-primary)] group-hover:opacity-100"
                                 }`}
-                                title={isPinned ? "取消星标" : "星标置顶"}
+                                title={
+                                  isPinned
+                                    ? t("sidebar.unpin")
+                                    : t("services.pin")
+                                }
                               >
                                 <Star
                                   className={`h-3.5 w-3.5 ${

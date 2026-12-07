@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react";
 import { Copy, X } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 
 export function ContextWindowDialog() {
+  const { t } = useI18n();
   const { contextWindow, closeContextWindow, copyTextToClipboard } =
     useAppStore();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -41,7 +43,7 @@ export function ContextWindowDialog() {
       .join("\n");
     void copyTextToClipboard(
       text,
-      `已复制同副本上下文（${contextWindow.entries.length} 行）`,
+      t("ctx.copiedAll", { count: contextWindow.entries.length }),
     );
   };
 
@@ -60,10 +62,13 @@ export function ContextWindowDialog() {
               id="ctx-window-title"
               className="text-sm font-semibold text-[var(--text-primary)]"
             >
-              同副本原始上下文 · {contextWindow.podName} / {contextWindow.containerName}
+              {t("ctx.title", {
+                pod: contextWindow.podName,
+                container: contextWindow.containerName,
+              })}
             </h1>
             <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              仅展示同一个 Pod 实例、同一个容器在锚点（#{contextWindow.anchorId}）前后最多 20 行原始日志
+              {t("ctx.subtitle", { anchorId: contextWindow.anchorId })}
             </p>
           </div>
 
@@ -74,14 +79,14 @@ export function ContextWindowDialog() {
               className="flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 py-1 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               <Copy className="h-3 w-3" />
-              <span>复制全部</span>
+              <span>{t("ctx.copyAll")}</span>
             </button>
             <button
               type="button"
               autoFocus
               onClick={closeContextWindow}
               className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="关闭 (Esc)"
+              title={t("ctx.closeTooltip")}
             >
               <X className="h-4 w-4" />
             </button>

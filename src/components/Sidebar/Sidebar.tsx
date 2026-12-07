@@ -8,10 +8,13 @@ import {
   RefreshCw,
   Search,
   Server,
+  Settings,
   Star,
   X,
 } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { BrandIcon } from "../ui/BrandIcon";
 import { SelectMenu } from "../ui/SelectMenu";
 
@@ -28,6 +31,8 @@ function requestCurrentScrollTop(): number {
 }
 
 export function Sidebar() {
+  const { t } = useI18n();
+  const openSettings = useSettingsStore((s) => s.openSettings);
   const {
     contexts,
     selectedContext,
@@ -74,9 +79,9 @@ export function Sidebar() {
       contexts.map((ctx) => ({
         value: ctx.name,
         label: ctx.name,
-        hint: ctx.isCurrent ? "当前" : undefined,
+        hint: ctx.isCurrent ? t("common.current") : undefined,
       })),
-    [contexts],
+    [contexts, t],
   );
 
   const namespaceOptions = useMemo(
@@ -137,7 +142,7 @@ export function Sidebar() {
           type="button"
           onClick={toggleSidebar}
           className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          title="收起侧栏 (⌘B)"
+          title={t("sidebar.collapse")}
         >
           <PanelLeftClose className="h-3.5 w-3.5" />
         </button>
@@ -149,12 +154,16 @@ export function Sidebar() {
           variant="compact"
           icon={<Server className="h-3.5 w-3.5" />}
           value={selectedContext}
-          placeholder={loadingContexts ? "加载集群..." : "选择集群"}
+          placeholder={
+            loadingContexts
+              ? t("sidebar.loadContexts")
+              : t("sidebar.selectCluster")
+          }
           options={contextOptions}
           disabled={loadingContexts || contexts.length === 0}
           onChange={(val) => void selectContext(val)}
           className="w-full"
-          title="切换 Kubernetes 上下文"
+          title={t("sidebar.switchContext")}
         />
 
         <div className="flex items-center gap-1">
@@ -162,12 +171,12 @@ export function Sidebar() {
             variant="compact"
             icon={<Layers className="h-3.5 w-3.5" />}
             value={selectedNamespace}
-            placeholder="命名空间"
+            placeholder={t("sidebar.namespace")}
             options={namespaceOptions}
             disabled={!selectedContext || namespaces.length === 0}
             onChange={(val) => void selectNamespace(val)}
             className="min-w-0 flex-1"
-            title="切换命名空间"
+            title={t("sidebar.switchNamespace")}
           />
 
           <button
@@ -178,7 +187,7 @@ export function Sidebar() {
                 ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             }`}
-            title="手动添加命名空间"
+            title={t("sidebar.addNamespace")}
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -188,7 +197,7 @@ export function Sidebar() {
             onClick={() => void refreshResources()}
             disabled={loadingResources || !selectedNamespace}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            title="刷新当前命名空间资源"
+            title={t("sidebar.refreshNamespace")}
           >
             <RefreshCw
               className={`h-3 w-3 ${loadingResources ? "animate-spin" : ""}`}
@@ -203,14 +212,14 @@ export function Sidebar() {
               autoFocus
               value={manualNs}
               onChange={(e) => setManualNs(e.target.value)}
-              placeholder="输入命名空间名称"
+              placeholder={t("sidebar.nsPlaceholder")}
               className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-xs outline-none focus:border-[var(--text-accent)]"
             />
             <button
               type="submit"
               className="rounded-lg bg-[var(--text-accent)] px-2 py-1 text-[11px] font-medium text-white"
             >
-              进入
+              {t("sidebar.enter")}
             </button>
           </form>
         )}
@@ -218,27 +227,27 @@ export function Sidebar() {
         {(namespacesRestricted || namespaceWarning) && (
           <p
             className="truncate px-1 text-[10px] text-[var(--status-warn)]"
-            title={namespaceWarning ?? "无权列出全部命名空间"}
+            title={namespaceWarning ?? t("sidebar.nsRestrictedFallback")}
           >
-            {namespaceWarning ?? "受限权限：仅显示已知命名空间"}
+            {namespaceWarning ?? t("sidebar.nsRestrictedFallback")}
           </p>
         )}
       </div>
 
       {/* 主导航列表 */}
       <div className="scroller flex-1 overflow-y-auto px-2 pb-2">
-        <nav className="space-y-0.5" aria-label="主导航">
+        <nav className="space-y-0.5" aria-label="Main Navigation">
           <NavRow
             active={activeNav === "services"}
             icon={<Layers className="h-3.5 w-3.5" />}
-            label="服务"
+            label={t("sidebar.nav.services")}
             badge={resources ? String(workloadCount) : undefined}
             onClick={() => navigateTo("services", requestCurrentScrollTop())}
           />
           <NavRow
             active={activeNav === "port_forwards"}
             icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
-            label="端口转发"
+            label={t("sidebar.nav.portForwards")}
             badge={
               activeForwardsCount > 0 ? String(activeForwardsCount) : undefined
             }
@@ -253,7 +262,7 @@ export function Sidebar() {
         {pinnedTargets.length > 0 && (
           <div className="mt-4">
             <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              星标
+              {t("sidebar.pinned")}
             </div>
             <div className="space-y-0.5">
               {pinnedTargets.map((pin) => (
@@ -281,7 +290,7 @@ export function Sidebar() {
                     type="button"
                     onClick={() => void togglePinTarget(pin)}
                     className="rounded p-0.5 text-[var(--text-muted)] opacity-0 transition hover:text-[var(--text-primary)] group-hover:opacity-100"
-                    title="取消星标"
+                    title={t("sidebar.unpin")}
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -295,7 +304,7 @@ export function Sidebar() {
         {tabs.length > 0 && (
           <div className="mt-4">
             <div className="flex items-center justify-between px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              <span>已打开</span>
+              <span>{t("sidebar.openSessions")}</span>
               <span>{tabs.length}</span>
             </div>
             <div className="space-y-0.5">
@@ -342,13 +351,13 @@ export function Sidebar() {
                       <span className="truncate">{tab.title}</span>
                       {isSharedStream && (
                         <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--text-muted)]">
-                          共用
+                          {t("sidebar.sharedStream")}
                         </span>
                       )}
                       {hasFilter && (
                         <span
                           className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-warn)]"
-                          title="此会话包含筛选条件"
+                          title={t("sidebar.sessionHasFilters")}
                         />
                       )}
                     </button>
@@ -361,7 +370,7 @@ export function Sidebar() {
                           void duplicateTab(tab.id, requestCurrentScrollTop());
                         }}
                         className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                        title="复制会话以对比不同筛选（共用日志流）"
+                        title={t("sidebar.duplicateSession")}
                       >
                         <CopyPlus className="h-3 w-3" />
                       </button>
@@ -372,7 +381,7 @@ export function Sidebar() {
                           void closeTab(tab.id);
                         }}
                         className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--status-danger)]"
-                        title="关闭会话"
+                        title={t("sidebar.closeSession")}
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -385,18 +394,26 @@ export function Sidebar() {
         )}
       </div>
 
-      {/* 底部快速查找入口 */}
-      <div className="shrink-0 border-t border-[var(--border-subtle)] p-2">
+      {/* 底部快速查找与设置入口 */}
+      <div className="flex shrink-0 items-center gap-1.5 border-t border-[var(--border-subtle)] p-2">
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="flex w-full items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          className="flex min-w-0 flex-1 items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
         >
-          <span className="flex items-center gap-1.5">
-            <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>快速查找...</span>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <span className="truncate">{t("sidebar.quickFind")}</span>
           </span>
           <span className="kbd-chip">⌘K</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => openSettings()}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          title={t("sidebar.settings")}
+        >
+          <Settings className="h-3.5 w-3.5" />
         </button>
       </div>
     </aside>

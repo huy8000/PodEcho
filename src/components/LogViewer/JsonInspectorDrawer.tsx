@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { Ban, Check, Copy, Filter, History, X } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 
 interface FlattenedField {
@@ -59,6 +60,7 @@ function flattenJson(
 }
 
 export function JsonInspectorDrawer() {
+  const { t } = useI18n();
   const {
     inspectedLogEntry,
     fieldFilter,
@@ -100,7 +102,7 @@ export function JsonInspectorDrawer() {
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
         <div className="min-w-0">
           <div className="text-xs font-semibold text-[var(--text-primary)]">
-            JSON 结构化详情
+            {t("json.title")}
           </div>
           <div className="truncate text-[11px] text-[var(--text-muted)]">
             #{inspectedLogEntry.id} · {inspectedLogEntry.podName}/{inspectedLogEntry.containerName}
@@ -110,7 +112,7 @@ export function JsonInspectorDrawer() {
           type="button"
           onClick={() => openJsonInspector(null)}
           className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          title="关闭详情 (Esc)"
+          title={t("json.closeTooltip")}
         >
           <X className="h-4 w-4" />
         </button>
@@ -124,20 +126,20 @@ export function JsonInspectorDrawer() {
           className="flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
         >
           <History className="h-3 w-3" />
-          <span>同副本 ±20 行上下文</span>
+          <span>{t("json.contextBtn")}</span>
         </button>
         <button
           type="button"
           onClick={() =>
             void copyTextToClipboard(
               parsed ? parsed.pretty : inspectedLogEntry.message,
-              "已复制完整 JSON",
+              t("json.copiedFull"),
             )
           }
           className="flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
         >
           <Copy className="h-3 w-3" />
-          <span>复制 JSON</span>
+          <span>{t("json.copyBtn")}</span>
         </button>
       </div>
 

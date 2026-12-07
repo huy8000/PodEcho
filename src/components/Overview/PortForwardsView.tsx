@@ -10,11 +10,13 @@ import {
   Square,
 } from "lucide-react";
 import { probeLocalPort } from "../../api/tauri";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import type { PortForwardTargetKind, PortProbeResult } from "../../types/k8s";
 import { SelectMenu } from "../ui/SelectMenu";
 
 export function PortForwardsView() {
+  const { t } = useI18n();
   const {
     selectedContext,
     selectedNamespace,
@@ -176,17 +178,17 @@ export function PortForwardsView() {
               type="button"
               onClick={toggleSidebar}
               className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="展开侧栏 (⌘B)"
+              title={t("sidebar.expand")}
             >
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
           <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
-            端口转发
+            {t("pf.title")}
           </h1>
           <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-window)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
             <ShieldCheck className="h-3 w-3 text-[var(--status-ok)]" />
-            仅监听 127.0.0.1
+            {t("pf.localhostOnly")}
           </span>
         </div>
 
@@ -205,7 +207,7 @@ export function PortForwardsView() {
             className="flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
             <RefreshCw className="h-3 w-3" />
-            <span>刷新目标</span>
+            <span>{t("pf.refreshTargets")}</span>
           </button>
         </div>
       </header>
@@ -217,10 +219,10 @@ export function PortForwardsView() {
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-xs font-semibold text-[var(--text-primary)]">
-                  新建本地映射
+                  {t("pf.createTitle")}
                 </h2>
                 <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  Deployment / Service 掉线或重建后自动重选 Pod；指定 Pod 消失时明确提示，不静默切换。
+                  {t("pf.createDesc")}
                 </p>
               </div>
               {selectedNamespace && (
@@ -234,15 +236,15 @@ export function PortForwardsView() {
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
                 <div className="sm:col-span-3">
                   <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
-                    目标类型
+                    {t("pf.targetType")}
                   </label>
                   <SelectMenu
                     variant="compact"
                     value={targetKind}
                     options={[
-                      { value: "deployment", label: "Deployment" },
-                      { value: "service", label: "Service" },
-                      { value: "pod", label: "指定 Pod" },
+                      { value: "deployment", label: t("pf.targetKind.deployment") },
+                      { value: "service", label: t("pf.targetKind.service") },
+                      { value: "pod", label: t("pf.targetKind.pod") },
                     ]}
                     onChange={(val) => {
                       const nextKind = val as PortForwardTargetKind;
@@ -260,12 +262,12 @@ export function PortForwardsView() {
 
                 <div className="sm:col-span-4">
                   <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
-                    目标资源
+                    {t("pf.targetResource")}
                   </label>
                   <SelectMenu
                     variant="compact"
                     value={targetName}
-                    placeholder="暂无可用目标"
+                    placeholder={t("pf.noTargets")}
                     options={targetOptions.map((name) => ({
                       value: name,
                       label: name,
@@ -276,7 +278,7 @@ export function PortForwardsView() {
 
                 <div className="sm:col-span-2">
                   <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
-                    本地端口
+                    {t("pf.localPort")}
                   </label>
                   <input
                     type="number"
@@ -290,7 +292,7 @@ export function PortForwardsView() {
 
                 <div className="sm:col-span-2">
                   <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
-                    远程端口
+                    {t("pf.remotePort")}
                   </label>
                   <input
                     type="number"
@@ -308,7 +310,7 @@ export function PortForwardsView() {
                     disabled={submitting || !targetName}
                     className="h-7 w-full rounded-lg bg-[var(--text-accent)] px-2 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-40"
                   >
-                    {submitting ? "…" : "启动"}
+                    {submitting ? "…" : t("pf.start")}
                   </button>
                 </div>
               </div>
@@ -317,7 +319,7 @@ export function PortForwardsView() {
                 <div className="flex flex-wrap items-center gap-2">
                   {suggestedRemotePorts.length > 0 && (
                     <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                      <span>暴露端口:</span>
+                      <span>{t("pf.exposedPorts")}</span>
                       {suggestedRemotePorts.map((p) => (
                         <button
                           key={p}
@@ -341,7 +343,7 @@ export function PortForwardsView() {
                         checked={autoReconnect}
                         onChange={(e) => setAutoReconnect(e.target.checked)}
                       />
-                      <span>Pod 重建时自动重选续连</span>
+                      <span>{t("pf.autoReconnect")}</span>
                     </label>
                   )}
                 </div>
@@ -354,7 +356,7 @@ export function PortForwardsView() {
                       onClick={() => setLocalPort(String(probe.suggestedPort))}
                       className="font-medium underline"
                     >
-                      改用 {probe.suggestedPort}
+                      {t("pf.useSuggestedPort", { port: probe.suggestedPort })}
                     </button>
                   </div>
                 )}
@@ -364,7 +366,7 @@ export function PortForwardsView() {
             {savedRules.length > 0 && (
               <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
                 <div className="mb-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                  最近使用
+                  {t("pf.recentRules")}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {savedRules.slice(0, 6).map((r, idx) => (
@@ -391,13 +393,13 @@ export function PortForwardsView() {
           <section className="space-y-2.5">
             <div className="flex items-center justify-between px-1">
               <h2 className="text-xs font-semibold text-[var(--text-primary)]">
-                转发列表 ({portForwards.length})
+                {t("pf.listTitle", { count: portForwards.length })}
               </h2>
             </div>
 
             {portForwards.length === 0 ? (
               <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-12 text-center text-xs text-[var(--text-muted)]">
-                暂无运行中的本地端口转发
+                {t("pf.emptyList")}
               </div>
             ) : (
               <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
@@ -457,13 +459,15 @@ export function PortForwardsView() {
                               onClick={() =>
                                 void copyTextToClipboard(
                                   `http://127.0.0.1:${pf.boundLocalPort}`,
-                                  `已复制 127.0.0.1:${pf.boundLocalPort}`,
+                                  t("pf.copiedUrl", {
+                                    port: pf.boundLocalPort!,
+                                  }),
                                 )
                               }
                               className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                             >
                               <Copy className="h-3 w-3" />
-                              <span>复制</span>
+                              <span>{t("common.copy")}</span>
                             </button>
                             <button
                               type="button"
@@ -473,7 +477,7 @@ export function PortForwardsView() {
                               className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                             >
                               <ExternalLink className="h-3 w-3" />
-                              <span>打开</span>
+                              <span>{t("common.open")}</span>
                             </button>
                           </>
                         )}
@@ -483,7 +487,7 @@ export function PortForwardsView() {
                           className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--status-danger)] hover:bg-[var(--bg-log-error)]"
                         >
                           <Square className="h-3 w-3" />
-                          <span>停止</span>
+                          <span>{t("common.stop")}</span>
                         </button>
                       </div>
                     </div>

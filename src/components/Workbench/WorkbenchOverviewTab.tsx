@@ -8,6 +8,7 @@ import {
   ScrollText,
   Settings2,
 } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import type { WorkloadItem } from "../../types/k8s";
 
@@ -19,6 +20,7 @@ function shortDigest(imageId: string | null): string | null {
 }
 
 export function WorkbenchOverviewTab() {
+  const { t } = useI18n();
   const {
     selectedContext,
     selectedNamespace,
@@ -120,11 +122,14 @@ export function WorkbenchOverviewTab() {
         {/* 顶部 4 格状态摘要 */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <SummaryCard
-            label="运行状态"
+            label={t("ov.status")}
             value={
               isSinglePod && singlePod
                 ? `${singlePod.phase} · ${singlePod.readyContainers}/${singlePod.totalContainers}`
-                : `${readyCount}/${desiredCount} 就绪`
+                : t("ov.readyRatio", {
+                    ready: readyCount,
+                    desired: desiredCount,
+                  })
             }
             badge={firstAbnormalReason}
             tone={
@@ -136,13 +141,15 @@ export function WorkbenchOverviewTab() {
             }
           />
           <SummaryCard
-            label={isSinglePod ? "所属负载" : "工作负载类型"}
+            label={
+              isSinglePod ? t("ov.ownerWorkload") : t("ov.workloadType")
+            }
             value={
               isSinglePod && singlePod
                 ? singlePod.ownerKind && singlePod.ownerName
                   ? `${singlePod.ownerKind}/${singlePod.ownerName}`
-                  : "独立 Pod"
-                : `${selectedTarget.kind} · ${selectedTarget.pods.length} Pod`
+                  : t("services.standalonePod")
+                : `${selectedTarget.kind} · ${t("ov.podCount", { count: selectedTarget.pods.length })}`
             }
             onClick={
               ownerWorkload
@@ -161,12 +168,12 @@ export function WorkbenchOverviewTab() {
             }
           />
           <SummaryCard
-            label="累计重启"
-            value={`${totalRestarts} 次`}
+            label={t("ov.totalRestarts")}
+            value={t("ov.restartCountTimes", { count: totalRestarts })}
             tone={totalRestarts > 0 ? "warn" : "neutral"}
           />
           <SummaryCard
-            label="所属环境"
+            label={t("ov.environment")}
             value={`${selectedContext || "-"} / ${selectedNamespace || "-"}`}
           />
         </div>
@@ -174,7 +181,7 @@ export function WorkbenchOverviewTab() {
         {/* 快捷操作菜单 */}
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <div className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            调试与操作
+            {t("ov.debugActions")}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -183,7 +190,7 @@ export function WorkbenchOverviewTab() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--text-accent)] px-3.5 py-2 text-xs font-medium text-white shadow-2xs transition hover:opacity-90"
             >
               <ScrollText className="h-3.5 w-3.5" />
-              <span>查看实时日志</span>
+              <span>{t("ov.viewLiveLogs")}</span>
             </button>
 
             {restartedTarget && (
@@ -200,7 +207,7 @@ export function WorkbenchOverviewTab() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-window)] px-3.5 py-2 text-xs font-medium text-[var(--status-warn)] transition hover:bg-[var(--bg-hover)]"
               >
                 <History className="h-3.5 w-3.5" />
-                <span>上次崩溃日志 (--previous)</span>
+                <span>{t("ov.previousCrashLogs")}</span>
               </button>
             )}
 
@@ -220,7 +227,7 @@ export function WorkbenchOverviewTab() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
             >
               <ArrowRightLeft className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-              <span>本地端口转发</span>
+              <span>{t("ov.localPortForward")}</span>
             </button>
 
             <button
@@ -229,7 +236,7 @@ export function WorkbenchOverviewTab() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
             >
               <Bell className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-              <span>Kubernetes 事件</span>
+              <span>{t("ov.k8sEvents")}</span>
               {warningEventsCount > 0 && (
                 <span className="rounded-full bg-[var(--bg-log-error)] px-1.5 py-0.2 text-[10px] font-semibold text-[var(--status-danger)]">
                   {warningEventsCount}
@@ -243,7 +250,7 @@ export function WorkbenchOverviewTab() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
             >
               <Settings2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-              <span>配置、探针与环境变量</span>
+              <span>{t("ov.configAndEnv")}</span>
             </button>
           </div>
         </section>
@@ -252,7 +259,7 @@ export function WorkbenchOverviewTab() {
         <section className="space-y-3">
           <div className="flex items-center justify-between px-1">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Pod 与容器状态 ({selectedTarget.pods.length})
+              {t("ov.podsAndContainers", { count: selectedTarget.pods.length })}
             </span>
           </div>
 
@@ -280,7 +287,8 @@ export function WorkbenchOverviewTab() {
 
                     <div className="flex shrink-0 items-center gap-2">
                       <span className="font-mono-log text-[11px] text-[var(--text-secondary)]">
-                        {pod.phase} · {pod.readyContainers}/{pod.totalContainers} 就绪
+                        {pod.phase} · {pod.readyContainers}/{pod.totalContainers}{" "}
+                        {t("ov.readySuffix")}
                       </span>
                       {selectedTarget.pods.length > 1 && (
                         <>
@@ -301,7 +309,7 @@ export function WorkbenchOverviewTab() {
                             }
                             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                           >
-                            <span>详情</span>
+                            <span>{t("wb.details")}</span>
                           </button>
                           <button
                             type="button"
@@ -312,7 +320,7 @@ export function WorkbenchOverviewTab() {
                             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
                           >
                             <ScrollText className="h-3 w-3" />
-                            <span>该副本日志</span>
+                            <span>{t("ov.podLogs")}</span>
                           </button>
                         </>
                       )}
@@ -367,7 +375,7 @@ export function WorkbenchOverviewTab() {
                                     : "text-[var(--text-muted)]"
                                 }`}
                               >
-                                重启 {c.restartCount}
+                                {t("ov.restartsN", { count: c.restartCount })}
                               </span>
                               <button
                                 type="button"
@@ -378,7 +386,7 @@ export function WorkbenchOverviewTab() {
                                 className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
                               >
                                 <ScrollText className="h-3 w-3" />
-                                <span>日志</span>
+                                <span>{t("services.logs")}</span>
                               </button>
                               {c.restartCount > 0 && (
                                 <button
@@ -390,7 +398,7 @@ export function WorkbenchOverviewTab() {
                                   className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--status-warn)] hover:bg-[var(--bg-hover)]"
                                 >
                                   <History className="h-3 w-3" />
-                                  <span>上次日志</span>
+                                  <span>{t("ov.previousLogsBtn")}</span>
                                 </button>
                               )}
                             </div>
@@ -398,7 +406,9 @@ export function WorkbenchOverviewTab() {
 
                           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[var(--text-secondary)]">
                             <div className="flex min-w-0 items-center gap-1.5">
-                              <span className="text-[var(--text-muted)]">镜像:</span>
+                              <span className="text-[var(--text-muted)]">
+                                {t("ov.imageLabel")}
+                              </span>
                               <span
                                 className="font-mono-log truncate text-[var(--text-primary)]"
                                 title={c.image}
@@ -411,11 +421,13 @@ export function WorkbenchOverviewTab() {
                                   onClick={() =>
                                     void copyTextToClipboard(
                                       c.imageId!,
-                                      `已复制 ${c.name} imageID`,
+                                      t("ov.copyImageId", { name: c.name }),
                                     )
                                   }
                                   className="inline-flex shrink-0 items-center gap-1 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-log text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                  title={`点击复制完整 imageID: ${c.imageId}`}
+                                  title={t("ov.copyImageIdTitle", {
+                                    id: c.imageId!,
+                                  })}
                                 >
                                   <span>{digest}</span>
                                   <Copy className="h-2.5 w-2.5" />
@@ -426,7 +438,7 @@ export function WorkbenchOverviewTab() {
                             {c.ports.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1">
                                 <span className="text-[var(--text-muted)]">
-                                  端口:
+                                  {t("ov.portsLabel")}
                                 </span>
                                 {c.ports.map((port, idx) => (
                                   <button

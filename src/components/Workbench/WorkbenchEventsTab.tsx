@@ -1,8 +1,10 @@
 import { AlertTriangle, RefreshCw, ShieldAlert } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import { formatKubectlError } from "../../types/k8s";
 
 export function WorkbenchEventsTab() {
+  const { t } = useI18n();
   const { selectedTarget, eventsState, loadingEvents, loadTargetEvents } =
     useAppStore();
 
@@ -13,7 +15,7 @@ export function WorkbenchEventsTab() {
       <div className="mx-auto max-w-4xl space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            Kubernetes 事件
+            {t("ev.title")}
             {eventsState?.status === "loaded"
               ? ` (${eventsState.data.length})`
               : ""}
@@ -27,21 +29,21 @@ export function WorkbenchEventsTab() {
             <RefreshCw
               className={`h-3 w-3 ${loadingEvents ? "animate-spin" : ""}`}
             />
-            <span>刷新事件</span>
+            <span>{t("ev.refresh")}</span>
           </button>
         </div>
 
         {loadingEvents && !eventsState ? (
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-14 text-center text-xs text-[var(--text-muted)]">
-            正在加载事件...
+            {t("ev.loading")}
           </div>
         ) : !eventsState ? null : eventsState.status === "forbidden" ? (
           <div className="flex items-start gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs text-[var(--status-warn)]">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
             <div>
-              <div className="font-medium">没有权限查看事件</div>
+              <div className="font-medium">{t("ev.forbiddenTitle")}</div>
               <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
-                当前账号缺少命名空间 Events 的读取权限，不影响正常查看日志。
+                {t("ev.forbiddenDesc")}
               </div>
             </div>
           </div>
@@ -59,7 +61,7 @@ export function WorkbenchEventsTab() {
           </div>
         ) : eventsState.data.length === 0 ? (
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-14 text-center text-xs text-[var(--text-muted)]">
-            当前对象暂无相关 Kubernetes 事件
+            {t("ev.empty")}
           </div>
         ) : (
           <div className="space-y-2">

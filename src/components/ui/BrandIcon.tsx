@@ -7,21 +7,28 @@ export function BrandIcon({ className = "h-4 w-4" }: { className?: string }) {
       aria-hidden="true"
     >
       <rect
-        x="3"
-        y="4"
-        width="18"
-        height="16"
-        rx="4.5"
-        stroke="currentColor"
-        strokeWidth="1.6"
+        x="2.5"
+        y="2.5"
+        width="19"
+        height="19"
+        rx="5"
+        fill="currentColor"
       />
+      <circle cx="6.5" cy="6.8" r="1.1" fill="var(--bg-sidebar)" />
       <path
-        d="M7.5 9.5H13.5M7.5 12.5H16.5M7.5 15.5H11.5"
-        stroke="currentColor"
-        strokeWidth="1.6"
+        d="M6.5 11.2H13.5M6.5 15.2H11.5"
+        stroke="var(--bg-sidebar)"
+        strokeWidth="2.1"
         strokeLinecap="round"
       />
-      <circle cx="16.5" cy="9.5" r="1.1" fill="currentColor" />
+      <rect
+        x="15.2"
+        y="12.6"
+        width="2.1"
+        height="4.4"
+        rx="0.9"
+        fill="var(--bg-sidebar)"
+      />
     </svg>
   );
 }

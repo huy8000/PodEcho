@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 :root {
   color-scheme: light dark;
@@ -43,14 +44,61 @@ body,
   padding: 0;
   background-color: var(--bg-window);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
 .font-mono-log {
-  font-family: "SF Mono", "Menlo", "Monaco", ui-monospace, SFMono-Regular, monospace;
+  font-family: ui-monospace, "SF Mono", "Menlo", "Monaco", SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
+}
+
+/* 独立日志画布主题覆盖 */
+.log-theme-dark {
+  color-scheme: dark;
+  background-color: oklch(0.145 0.007 265);
+  color: oklch(0.94 0.006 260);
+  --bg-window: oklch(0.145 0.007 265);
+  --bg-surface: oklch(0.195 0.009 265);
+  --bg-elevated: rgba(30, 34, 42, 0.88);
+  --bg-hover: oklch(0.24 0.011 265);
+  --bg-selected: oklch(0.285 0.055 262);
+  --bg-log-error: rgba(248, 113, 113, 0.095);
+  --bg-log-warn: rgba(251, 191, 36, 0.07);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: oklch(0.94 0.006 260);
+  --text-secondary: oklch(0.71 0.012 265);
+  --text-muted: oklch(0.56 0.01 265);
+  --text-accent: oklch(0.72 0.15 258);
+  --status-ok: oklch(0.74 0.15 152);
+  --status-warn: oklch(0.78 0.14 75);
+  --status-danger: oklch(0.71 0.17 22);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.2);
+}
+
+.log-theme-light {
+  color-scheme: light;
+  background-color: oklch(0.992 0.002 260);
+  color: oklch(0.21 0.014 265);
+  --bg-window: oklch(0.992 0.002 260);
+  --bg-surface: oklch(1 0 0);
+  --bg-elevated: rgba(255, 255, 255, 0.9);
+  --bg-hover: oklch(0.945 0.005 260);
+  --bg-selected: oklch(0.935 0.032 262);
+  --bg-log-error: rgba(220, 38, 38, 0.055);
+  --bg-log-warn: rgba(217, 119, 6, 0.045);
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.15);
+  --text-primary: oklch(0.21 0.014 265);
+  --text-secondary: oklch(0.46 0.014 265);
+  --text-muted: oklch(0.58 0.012 265);
+  --text-accent: oklch(0.53 0.19 262);
+  --status-ok: oklch(0.52 0.15 150);
+  --status-warn: oklch(0.60 0.16 68);
+  --status-danger: oklch(0.55 0.21 25);
+  --scrollbar-thumb: rgba(15, 23, 42, 0.18);
 }
 
 /* 毛玻璃材质与精致微阴影 */

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AlertTriangle, FolderSearch } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { formatKubectlError, type EnvironmentStatus } from "../../types/k8s";
 
 interface EnvBannerProps {
@@ -8,6 +9,7 @@ interface EnvBannerProps {
 }
 
 export function EnvBanner({ status, onSavePath }: EnvBannerProps) {
+  const { t } = useI18n();
   const [customPath, setCustomPath] = useState(status.kubectlPath ?? "");
   const [saving, setSaving] = useState(false);
 
@@ -61,7 +63,7 @@ export function EnvBanner({ status, onSavePath }: EnvBannerProps) {
               disabled={saving}
               className="rounded-lg bg-[var(--text-accent)] px-3.5 py-1.5 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-50"
             >
-              {saving ? "检测中..." : "应用并重试"}
+              {saving ? t("env.saving") : t("env.saveAndRetry")}
             </button>
           </form>
         </div>

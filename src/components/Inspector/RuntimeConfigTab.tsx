@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { ArrowRightLeft, Copy, Layers, ShieldCheck } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 
 function shortDigest(imageId: string | null): string {
@@ -12,6 +13,7 @@ function shortDigest(imageId: string | null): string {
 }
 
 export function RuntimeConfigTab() {
+  const { t } = useI18n();
   const {
     selectedTarget,
     copyTextToClipboard,
@@ -40,7 +42,7 @@ export function RuntimeConfigTab() {
         <div className="flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--status-warn)]">
           <Layers className="h-4 w-4 shrink-0" />
           <span>
-            检测到当前工作负载下存在 {distinctImageIds.length} 个不同的容器 imageID（正在滚动发布或灰度并存）
+            {t("cfg.multiVersion", { count: distinctImageIds.length })}
           </span>
         </div>
       )}
@@ -112,7 +114,9 @@ export function RuntimeConfigTab() {
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--text-secondary)]">
                       {c.ports.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[var(--text-muted)]">端口:</span>
+                          <span className="text-[var(--text-muted)]">
+                            {t("ov.portsLabel")}
+                          </span>
                           {c.ports.map((p, idx) => (
                             <button
                               key={`${p.containerPort}-${idx}`}
@@ -192,7 +196,7 @@ export function RuntimeConfigTab() {
                           </span>
                           <span className="inline-flex items-center gap-1">
                             <ShieldCheck className="h-3 w-3" />
-                            仅显示键名与来源，不显示明文值
+                            {t("cfg.envVarsSafeNotice")}
                           </span>
                         </div>
                         <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">

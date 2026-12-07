@@ -19,9 +19,15 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { resolveLogTargets, useAppStore } from "../../stores/appStore";
+import {
+  resolveLogFontStack,
+  useSettingsStore,
+} from "../../stores/settingsStore";
 import {
   ALL_CONTAINERS_SCOPE,
   ALL_PODS_SCOPE,
@@ -158,6 +164,30 @@ function passesFilters(
 }
 
 export function LogStreamView() {
+  const { t } = useI18n();
+  const {
+    logFontPreset,
+    logCustomFont,
+    logFontSize,
+    logLineHeight,
+    logTheme,
+    logShowLineNumbers,
+    logShowTimestamp,
+    openSettings,
+  } = useSettingsStore();
+
+  const resolvedFontFamily = useMemo(
+    () => resolveLogFontStack(logFontPreset, logCustomFont),
+    [logFontPreset, logCustomFont],
+  );
+  const rowHeightPx = Math.max(16, Math.round(logFontSize * logLineHeight));
+  const logCanvasThemeClass =
+    logTheme === "dark"
+      ? "log-theme-dark dark"
+      : logTheme === "light"
+        ? "log-theme-light"
+        : "";
+
   const {
     selectedTarget,
     tabs,
@@ -291,7 +321,7 @@ export function LogStreamView() {
     return [
       {
         value: ALL_PODS_SCOPE,
-        label: `全部副本 (${selectedTarget.pods.length})`,
+        label: t("log.allPods", { count: selectedTarget.pods.length }),
       },
       ...selectedTarget.pods.map((p) => ({
         value: p.name,
@@ -299,7 +329,7 @@ export function LogStreamView() {
         hint: `${p.readyContainers}/${p.totalContainers}`,
       })),
     ];
-  }, [selectedTarget]);
+  }, [selectedTarget, t]);
 
   const containerSelectOptions = useMemo(() => {
     const opts = containerOptions.map((c) => ({ value: c, label: c }));
@@ -307,13 +337,13 @@ export function LogStreamView() {
       return [
         {
           value: ALL_CONTAINERS_SCOPE,
-          label: `全部容器 (${containerOptions.length})`,
+          label: t("log.allContainers", { count: containerOptions.length }),
         },
         ...opts,
       ];
     }
     return opts;
-  }, [containerOptions]);
+  }, [containerOptions, t]);
 
   const selectionRange = useMemo(() => {
     if (selectionAnchorId === null || selectionFocusId === null) return null;
@@ -337,7 +367,7 @@ export function LogStreamView() {
   const virtualizer = useVirtualizer({
     count: visibleLogs.length,
     getScrollElement: () => scrollParentRef.current,
-    estimateSize: () => 22,
+    estimateSize: () => rowHeightPx,
     overscan: 24,
     getItemKey: (index) => visibleLogs[index]?.id ?? index,
   });
@@ -563,7 +593,7 @@ export function LogStreamView() {
               options={podSelectOptions}
               onChange={(val) => void switchPodOrContainer(val)}
               className="max-w-[180px]"
-              title="切换副本范围"
+              title={t("log.switchPodTooltip")}
             />
           )}
 
@@ -576,7 +606,7 @@ export function LogStreamView() {
                 void switchPodOrContainer(selectedTarget.selectedPodName, val)
               }
               className="max-w-[140px]"
-              title="切换容器"
+              title={t("log.switchContainerTooltip")}
             />
           ) : (
             selectedTarget.pods.length === 1 &&
@@ -602,7 +632,7 @@ export function LogStreamView() {
                 stepMatch(e.shiftKey ? -1 : 1);
               }
             }}
-            placeholder="搜索日志 (⌘F)..."
+            placeholder={t("log.searchPlaceholder")}
             className="min-w-0 flex-1 bg-transparent px-2 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
           />
           {searchQuery && (
@@ -610,7 +640,7 @@ export function LogStreamView() {
               type="button"
               onClick={() => setSearchQuery("")}
               className="rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              title="清除搜索"
+              title={t("log.clearSearch")}
             >
               <X className="h-3 w-3" />
             </button>
@@ -631,7 +661,7 @@ export function LogStreamView() {
                   ? "bg-[var(--bg-selected)] font-semibold text-[var(--text-accent)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
-              title="区分大小写"
+              title={t("log.caseSensitive")}
             >
               Aa
             </button>
@@ -640,7 +670,7 @@ export function LogStreamView() {
               disabled={matchedRowIndices.length === 0}
               onClick={() => stepMatch(-1)}
               className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
-              title="上一个匹配 (⇧⌘G)"
+              title={t("log.prevMatch")}
             >
               <ChevronUp className="h-3.5 w-3.5" />
             </button>
@@ -649,7 +679,7 @@ export function LogStreamView() {
               disabled={matchedRowIndices.length === 0}
               onClick={() => stepMatch(1)}
               className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
-              title="下一个匹配 (⌘G)"
+              title={t("log.nextMatch")}
             >
               <ChevronDown className="h-3.5 w-3.5" />
             </button>
@@ -662,7 +692,7 @@ export function LogStreamView() {
           <div className="flex h-7 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
             {(
               [
-                { id: "all", label: "全部" },
+                { id: "all", label: t("log.levelAll") },
                 { id: "warn_and_above", label: "WARN+" },
                 { id: "error_only", label: "ERROR" },
               ] as const
@@ -690,7 +720,7 @@ export function LogStreamView() {
               className="flex h-7 items-center gap-1.5 rounded-lg border border-[var(--text-accent)] bg-[var(--bg-selected)] px-2.5 text-[11px] font-medium text-[var(--text-accent)] transition hover:opacity-90"
             >
               <History className="h-3 w-3" />
-              <span>切回实时</span>
+              <span>{t("log.backToLive")}</span>
             </button>
           ) : streamStatus === "disconnected" ? (
             <button
@@ -699,7 +729,7 @@ export function LogStreamView() {
               className="flex h-7 items-center gap-1 rounded-lg bg-[var(--status-danger)] px-2.5 text-[11px] font-medium text-white transition hover:opacity-90"
             >
               <RefreshCw className="h-3 w-3" />
-              <span>重连</span>
+              <span>{t("log.reconnect")}</span>
             </button>
           ) : (
             <button
@@ -730,12 +760,12 @@ export function LogStreamView() {
               {following ? (
                 <>
                   <Pause className="h-3 w-3" />
-                  <span>暂停</span>
+                  <span>{t("log.pause")}</span>
                 </>
               ) : (
                 <>
                   <Play className="h-3 w-3" />
-                  <span>跟随</span>
+                  <span>{t("log.follow")}</span>
                 </>
               )}
             </button>
@@ -751,10 +781,10 @@ export function LogStreamView() {
                   ? "border-[var(--border-strong)] bg-[var(--bg-window)] font-medium text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               }`}
-              title="筛选与显示选项"
+              title={t("log.optionsTooltip")}
             >
               <SlidersHorizontal className="h-3 w-3" />
-              <span>选项</span>
+              <span>{t("log.options")}</span>
               {hasSecondaryOptionActive && (
                 <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-accent)]" />
               )}
@@ -764,32 +794,43 @@ export function LogStreamView() {
               <div className="glass-panel absolute right-0 top-full z-40 mt-1.5 w-80 rounded-xl border border-[var(--border-strong)] p-3 text-xs">
                 <div className="space-y-1.5">
                   <OptionToggleRow
-                    label="仅显示匹配行"
+                    label={t("log.onlyMatching")}
                     checked={onlyMatching}
                     onClick={toggleOnlyMatching}
                   />
                   <OptionToggleRow
-                    label="上次运行日志 (--previous)"
+                    label={t("log.previousLogs")}
                     checked={selectedTarget.previousMode}
                     onClick={() =>
                       void setPreviousMode(!selectedTarget.previousMode)
                     }
                   />
                   <OptionToggleRow
-                    label="JSON 结构化摘要"
+                    label={t("log.jsonSummary")}
                     checked={structuredJsonMode}
                     onClick={toggleStructuredJsonMode}
                   />
                   <OptionToggleRow
-                    label="自动换行"
+                    label={t("log.wrapLines")}
                     checked={wrapLines}
                     onClick={toggleWrapLines}
                   />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOptionsOpen(false);
+                      openSettings("log_style");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-[var(--text-accent)] transition hover:bg-[var(--bg-hover)]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>{t("log.customizeStyle")}</span>
+                  </button>
                 </div>
 
                 <div className="mt-3 border-t border-[var(--border-subtle)] pt-2.5">
                   <div className="text-[11px] font-medium text-[var(--text-primary)]">
-                    排除噪音关键字（按服务记忆）
+                    {t("log.excludeNoiseTitle")}
                   </div>
                   <form
                     onSubmit={handleAddExclude}
@@ -799,14 +840,14 @@ export function LogStreamView() {
                       type="text"
                       value={newExcludeInput}
                       onChange={(e) => setNewExcludeInput(e.target.value)}
-                      placeholder="如 /healthz 或 kube-probe"
+                      placeholder={t("log.excludePlaceholder")}
                       className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs outline-none focus:border-[var(--text-accent)]"
                     />
                     <button
                       type="submit"
                       className="rounded-lg bg-[var(--text-accent)] px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
                     >
-                      添加
+                      {t("common.add")}
                     </button>
                   </form>
                   <div className="mt-2 flex flex-wrap gap-1">
@@ -845,7 +886,7 @@ export function LogStreamView() {
           {selectedTarget.previousMode && (
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--text-accent)] bg-[var(--bg-selected)] px-2.5 py-0.5 text-[var(--text-accent)]">
               <History className="h-3 w-3" />
-              <span>上一次运行日志 (--previous)</span>
+              <span>{t("log.chipPrevious")}</span>
               <button
                 type="button"
                 onClick={() => void setPreviousMode(false)}
@@ -857,7 +898,7 @@ export function LogStreamView() {
           )}
           {onlyMatching && (
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-primary)]">
-              <span>仅显示匹配行</span>
+              <span>{t("log.onlyMatching")}</span>
               <button
                 type="button"
                 onClick={toggleOnlyMatching}
@@ -870,7 +911,10 @@ export function LogStreamView() {
           {fieldFilter && (
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--text-accent)] bg-[var(--bg-selected)] px-2.5 py-0.5 text-[var(--text-accent)]">
               <span>
-                字段匹配：{fieldFilter.key} = {fieldFilter.value}
+                {t("log.chipField", {
+                  key: fieldFilter.key,
+                  value: fieldFilter.value,
+                })}
               </span>
               <button
                 type="button"
@@ -886,7 +930,7 @@ export function LogStreamView() {
               key={term}
               className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]"
             >
-              <span>排除：{term}</span>
+              <span>{t("log.chipExclude", { term })}</span>
               <button
                 type="button"
                 onClick={() => void removeExcludeTerm(term)}
@@ -901,8 +945,7 @@ export function LogStreamView() {
 
       {droppedCount > 0 && (
         <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-1 text-[11px] text-[var(--status-warn)]">
-          内存缓冲已达上限，已自动淘汰最早的 {droppedCount.toLocaleString()}{" "}
-          行旧日志。
+          {t("log.droppedNotice", { count: droppedCount.toLocaleString() })}
         </div>
       )}
 
@@ -913,7 +956,9 @@ export function LogStreamView() {
       )}
 
       {/* 虚拟日志画布 + 悬浮 HUD + 右侧 JSON 抽屉 */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div
+        className={`relative flex min-h-0 flex-1 overflow-hidden ${logCanvasThemeClass}`}
+      >
         {copyToast && (
           <div className="glass-pill absolute right-4 top-3 z-30 rounded-full border border-[var(--border-strong)] px-3 py-1 text-[11px] font-medium text-[var(--status-ok)]">
             {copyToast}
@@ -931,19 +976,25 @@ export function LogStreamView() {
               }
             }
           }}
-          className={`scroller font-mono-log relative flex-1 overflow-y-auto px-3 py-2.5 text-[12px] leading-[22px] ${
+          style={{
+            fontFamily: resolvedFontFamily,
+            fontSize: `${logFontSize}px`,
+            lineHeight: logLineHeight,
+            fontVariantNumeric: "tabular-nums",
+          }}
+          className={`scroller relative flex-1 overflow-y-auto px-3 py-2.5 ${
             wrapLines ? "overflow-x-hidden" : "overflow-x-auto"
           }`}
         >
           {visibleLogs.length === 0 ? (
             <div className="py-16 text-center font-sans text-xs text-[var(--text-muted)]">
               {logs.length > 0
-                ? "当前过滤条件下无匹配日志"
+                ? t("log.emptyFiltered")
                 : streamStatus === "connecting"
-                  ? "正在连接日志流..."
+                  ? t("log.connecting")
                   : streamStatus === "streaming"
-                    ? "已连接，等待日志输出..."
-                    : "暂无日志"}
+                    ? t("log.waitingOutput")
+                    : t("log.noLogs")}
             </div>
           ) : (
             <div
@@ -1031,27 +1082,43 @@ export function LogStreamView() {
                           : "text-[var(--text-primary)]"
                     }`}
                   >
-                    <button
-                      type="button"
-                      onMouseDown={(e) => {
-                        if (e.button !== 0) return;
-                        if (e.shiftKey) {
-                          selectLine(entry.id, true);
-                        } else {
-                          draggingRef.current = true;
-                          dragAnchorRef.current = entry.id;
-                          selectLine(entry.id, false);
-                        }
-                      }}
-                      className="w-10 shrink-0 select-none text-right text-[10px] text-[var(--text-muted)] opacity-45 transition hover:text-[var(--text-accent)] hover:opacity-100"
-                      title="点击或拖拽选择多行；Shift+点击可跨屏连选"
-                    >
-                      {entry.id}
-                    </button>
+                    {logShowLineNumbers && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          if (e.button !== 0) return;
+                          if (e.shiftKey) {
+                            selectLine(entry.id, true);
+                          } else {
+                            draggingRef.current = true;
+                            dragAnchorRef.current = entry.id;
+                            selectLine(entry.id, false);
+                          }
+                        }}
+                        className="w-10 shrink-0 select-none text-right text-[10px] text-[var(--text-muted)] opacity-45 transition hover:text-[var(--text-accent)] hover:opacity-100"
+                        title={t("log.lineSelectTitle")}
+                      >
+                        {entry.id}
+                      </button>
+                    )}
 
-                    <span className="w-[96px] shrink-0 select-none text-[11px] text-[var(--text-muted)] opacity-55">
-                      {formatShortTime(entry.timestamp)}
-                    </span>
+                    {logShowTimestamp && (
+                      <span
+                        onMouseDown={(e) => {
+                          if (e.button !== 0 || logShowLineNumbers) return;
+                          if (e.shiftKey) {
+                            selectLine(entry.id, true);
+                          } else {
+                            draggingRef.current = true;
+                            dragAnchorRef.current = entry.id;
+                            selectLine(entry.id, false);
+                          }
+                        }}
+                        className="w-[96px] shrink-0 select-none text-[11px] text-[var(--text-muted)] opacity-55"
+                      >
+                        {formatShortTime(entry.timestamp)}
+                      </span>
+                    )}
 
                     {isMergedView && !isSystem && (
                       <span
@@ -1106,7 +1173,7 @@ export function LogStreamView() {
                             type="button"
                             onClick={() => openJsonInspector(entry)}
                             className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] font-medium text-[var(--text-accent)] hover:bg-[var(--bg-hover)]"
-                            title="展开 JSON 字段详情"
+                            title={t("log.expandJson")}
                           >
                             JSON
                           </button>
@@ -1115,7 +1182,7 @@ export function LogStreamView() {
                           type="button"
                           onClick={() => void openContextWindow(entry.id)}
                           className="flex items-center gap-0.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          title="查看同一个 Pod 实例、同一个容器的前后 ±20 行原始日志"
+                          title={t("log.contextWindowTitle")}
                         >
                           <History className="h-2.5 w-2.5" />
                           <span>±20</span>
@@ -1144,7 +1211,8 @@ export function LogStreamView() {
           >
             <ArrowDown className="h-3.5 w-3.5" />
             <span>
-              跳到底部{unreadWhilePaused > 0 ? ` (+${unreadWhilePaused})` : ""}
+              {t("log.jumpToBottom")}
+              {unreadWhilePaused > 0 ? ` (+${unreadWhilePaused})` : ""}
             </span>
           </button>
         )}
@@ -1153,7 +1221,7 @@ export function LogStreamView() {
         {selectedLineCount > 0 && (
           <div className="glass-pill absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-xs">
             <span className="font-medium text-[var(--text-primary)]">
-              已选 {selectedLineCount} 行
+              {t("log.selectedLines", { count: selectedLineCount })}
             </span>
             <button
               type="button"
@@ -1161,13 +1229,13 @@ export function LogStreamView() {
               className="flex items-center gap-1 rounded-full bg-[var(--text-accent)] px-2.5 py-0.5 text-[11px] font-medium text-white transition hover:opacity-90"
             >
               <Copy className="h-3 w-3" />
-              <span>复制 (⌘C)</span>
+              <span>{t("log.copyShortcut")}</span>
             </button>
             <button
               type="button"
               onClick={clearSelection}
               className="rounded-full p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="取消选区 (Esc)"
+              title={t("log.clearSelectionTooltip")}
             >
               <X className="h-3.5 w-3.5" />
             </button>

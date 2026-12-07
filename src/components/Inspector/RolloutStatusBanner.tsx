@@ -1,7 +1,9 @@
 import { AlertTriangle, CheckCircle2, Loader2, X } from "lucide-react";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 
 export function RolloutStatusBanner() {
+  const { t } = useI18n();
   const { rolloutProgress, rolloutTriggerError, dismissRolloutBanner } =
     useAppStore();
 
@@ -12,13 +14,13 @@ export function RolloutStatusBanner() {
       <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-2 text-xs text-[var(--status-danger)]">
         <div className="flex items-center gap-2">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>触发滚动重启失败：{rolloutTriggerError}</span>
+          <span>{t("rollout.triggerError", { error: rolloutTriggerError })}</span>
         </div>
         <button
           type="button"
           onClick={dismissRolloutBanner}
           className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
-          title="关闭提示"
+          title={t("rollout.dismiss")}
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -86,7 +88,7 @@ export function RolloutStatusBanner() {
         type="button"
         onClick={dismissRolloutBanner}
         className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        title="关闭进度条"
+        title={t("rollout.dismiss")}
       >
         <X className="h-3.5 w-3.5" />
       </button>
