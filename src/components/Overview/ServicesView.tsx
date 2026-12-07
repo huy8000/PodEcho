@@ -2,8 +2,13 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Copy,
+  FileText,
+  History,
   PanelLeftOpen,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   ScrollText,
   Search,
   ShieldAlert,
@@ -19,6 +24,7 @@ import {
   type WorkloadItem,
   type WorkloadKind,
 } from "../../types/k8s";
+import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 
 interface UnifiedWorkloadRow {
   uid: string;
@@ -119,16 +125,25 @@ export function ServicesView() {
     sidebarCollapsed,
     servicesViewMode,
     pinnedTargets,
+    copyToast,
     toggleSidebar,
     setServicesViewMode,
     refreshResources,
     openTargetLogs,
     openPortForwardForTarget,
     togglePinTarget,
+    copyTextToClipboard,
+    requestDeploymentRolloutRestart,
+    requestPodDirectRestart,
   } = useAppStore();
 
   const [query, setQuery] = useState("");
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
+  const [menuState, setMenuState] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+  } | null>(null);
 
   const workloadRows = useMemo<UnifiedWorkloadRow[]>(() => {
     if (!resources) return [];
@@ -307,6 +322,11 @@ export function ServicesView() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {copyToast && (
+            <span className="rounded-full bg-[var(--bg-selected)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-ok)]">
+              {copyToast}
+            </span>
+          )}
           <div className="flex h-7 w-52 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 focus-within:border-[var(--text-accent)]">
             <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <input
@@ -431,13 +451,13 @@ export function ServicesView() {
                         <th className="w-32 px-3 py-2.5 font-medium">
                           {t("services.col.replicaStatus")}
                         </th>
-                        <th className="w-16 px-3 py-2.5 text-center font-medium">
+                        <th className="w-16 px-3 py-2.5 font-medium">
                           {t("services.col.restarts")}
                         </th>
                         <th className="px-3 py-2.5 font-medium">
                           {t("services.col.image")}
                         </th>
-                        <th className="w-[176px] py-2.5 pl-3 pr-4 text-right font-medium">
+                        <th className="w-[176px] py-2.5 pl-3 pr-4 font-medium">
                           {t("services.col.actions")}
                         </th>
                       </tr>
@@ -465,6 +485,125 @@ export function ServicesView() {
                                 relatedUids: row.relatedUids,
                                 desiredReplicas: row.desiredReplicas,
                                 readyReplicas: row.readyReplicas,
+                              });
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              const items: ContextMenuItem[] = [
+                                {
+                                  key: "details",
+                                  label: t("ctxMenu.viewDetails"),
+                                  icon: <FileText className="h-3.5 w-3.5" />,
+                                  disabled: !hasPods,
+                                  onClick: () =>
+                                    void openTargetLogs({
+                                      uid: row.uid,
+                                      kind: row.kind,
+                                      name: row.name,
+                                      pods: row.pods,
+                                      relatedUids: row.relatedUids,
+                                      desiredReplicas: row.desiredReplicas,
+                                      readyReplicas: row.readyReplicas,
+                                    }),
+                                },
+                                {
+                                  key: "logs",
+                                  label: t("ctxMenu.viewLogs"),
+                                  icon: <ScrollText className="h-3.5 w-3.5" />,
+                                  disabled: !hasPods,
+                                  onClick: () =>
+                                    void openTargetLogs({
+                                      uid: row.uid,
+                                      kind: row.kind,
+                                      name: row.name,
+                                      pods: row.pods,
+                                      relatedUids: row.relatedUids,
+                                      desiredReplicas: row.desiredReplicas,
+                                      readyReplicas: row.readyReplicas,
+                                      initialTab: "logs",
+                                    }),
+                                },
+                                {
+                                  key: "pf",
+                                  label: t("ctxMenu.portForward"),
+                                  icon: (
+                                    <ArrowRightLeft className="h-3.5 w-3.5" />
+                                  ),
+                                  disabled: !hasPods,
+                                  onClick: () =>
+                                    openPortForwardForTarget({
+                                      targetKind:
+                                        row.kind === "Deployment"
+                                          ? "deployment"
+                                          : "pod",
+                                      targetName:
+                                        row.kind === "Deployment"
+                                          ? row.name
+                                          : (row.pods[0]?.name ?? row.name),
+                                      remotePort: row.firstPort,
+                                    }),
+                                },
+                                {
+                                  key: "pin",
+                                  label: isPinned
+                                    ? t("sidebar.unpin")
+                                    : t("services.pin"),
+                                  icon: <Star className="h-3.5 w-3.5" />,
+                                  onClick: () =>
+                                    void togglePinTarget({
+                                      context: selectedContext,
+                                      namespace: selectedNamespace,
+                                      kind: row.kind,
+                                      name: row.name,
+                                    }),
+                                },
+                                {
+                                  key: "copy",
+                                  label: t("ctxMenu.copyName"),
+                                  icon: <Copy className="h-3.5 w-3.5" />,
+                                  onClick: () =>
+                                    void copyTextToClipboard(
+                                      row.name,
+                                      t("ctxMenu.copiedName", { name: row.name }),
+                                    ),
+                                },
+                              ];
+
+                              if (row.kind === "Deployment" || hasPods) {
+                                items.push({ type: "divider", key: "div-ops" });
+                              }
+                              if (row.kind === "Deployment") {
+                                items.push({
+                                  key: "rollout",
+                                  label: t("ctxMenu.rolloutRestart"),
+                                  icon: <RotateCw className="h-3.5 w-3.5" />,
+                                  danger: true,
+                                  onClick: () =>
+                                    requestDeploymentRolloutRestart({
+                                      name: row.name,
+                                      uid: row.uid,
+                                      pods: row.pods,
+                                      relatedUids: row.relatedUids,
+                                      desiredReplicas: row.desiredReplicas,
+                                      readyReplicas: row.readyReplicas,
+                                    }),
+                                });
+                              }
+                              if (hasPods) {
+                                items.push({
+                                  key: "direct-restart",
+                                  label: t("ctxMenu.directRestartPod"),
+                                  icon: <RotateCcw className="h-3.5 w-3.5" />,
+                                  danger: true,
+                                  onClick: () =>
+                                    requestPodDirectRestart(row.pods),
+                                });
+                              }
+
+                              setMenuState({
+                                x: e.clientX,
+                                y: e.clientY,
+                                items,
                               });
                             }}
                             className={`group transition ${
@@ -520,7 +659,7 @@ export function ServicesView() {
                               </div>
                             </td>
 
-                            <td className="px-3 py-2.5 text-center">
+                            <td className="px-3 py-2.5">
                               <span
                                 className={`font-mono-log ${
                                   row.totalRestarts > 0
@@ -542,10 +681,10 @@ export function ServicesView() {
                             </td>
 
                             <td
-                              className="py-2 pl-3 pr-4 text-right"
+                              className="py-2 pl-3 pr-4"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <div className="inline-flex items-center justify-end gap-1.5">
+                              <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   disabled={!hasPods}
@@ -655,13 +794,13 @@ export function ServicesView() {
                       <th className="w-36 px-3 py-2.5 font-medium">
                         {t("services.col.status")}
                       </th>
-                      <th className="w-16 px-3 py-2.5 text-center font-medium">
+                      <th className="w-16 px-3 py-2.5 font-medium">
                         {t("services.col.restarts")}
                       </th>
                       <th className="px-3 py-2.5 font-medium">
                         {t("services.col.imageAndVersion")}
                       </th>
-                      <th className="w-[176px] py-2.5 pl-3 pr-4 text-right font-medium">
+                      <th className="w-[176px] py-2.5 pl-3 pr-4 font-medium">
                         {t("services.col.actions")}
                       </th>
                     </tr>
@@ -697,6 +836,117 @@ export function ServicesView() {
                               podName: pod.name,
                             })
                           }
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            const items: ContextMenuItem[] = [
+                              {
+                                key: "details",
+                                label: t("ctxMenu.viewDetails"),
+                                icon: <FileText className="h-3.5 w-3.5" />,
+                                onClick: () =>
+                                  void openTargetLogs({
+                                    uid: pod.uid,
+                                    kind: "Pod",
+                                    name: pod.name,
+                                    pods: [pod],
+                                    relatedUids: [pod.uid],
+                                    desiredReplicas: pod.totalContainers,
+                                    readyReplicas: pod.readyContainers,
+                                    podName: pod.name,
+                                  }),
+                              },
+                              {
+                                key: "logs",
+                                label: t("ctxMenu.viewLogs"),
+                                icon: <ScrollText className="h-3.5 w-3.5" />,
+                                onClick: () =>
+                                  void openTargetLogs({
+                                    uid: pod.uid,
+                                    kind: "Pod",
+                                    name: pod.name,
+                                    pods: [pod],
+                                    relatedUids: [pod.uid],
+                                    desiredReplicas: pod.totalContainers,
+                                    readyReplicas: pod.readyContainers,
+                                    podName: pod.name,
+                                    initialTab: "logs",
+                                  }),
+                              },
+                            ];
+
+                            if (pod.restartCount > 0) {
+                              items.push({
+                                key: "prev-logs",
+                                label: t("ctxMenu.previousLogs"),
+                                icon: <History className="h-3.5 w-3.5" />,
+                                onClick: () =>
+                                  void openTargetLogs({
+                                    uid: pod.uid,
+                                    kind: "Pod",
+                                    name: pod.name,
+                                    pods: [pod],
+                                    relatedUids: [pod.uid],
+                                    desiredReplicas: pod.totalContainers,
+                                    readyReplicas: pod.readyContainers,
+                                    podName: pod.name,
+                                    previousMode: true,
+                                    initialTab: "logs",
+                                  }),
+                              });
+                            }
+
+                            items.push(
+                              {
+                                key: "pf",
+                                label: t("ctxMenu.portForward"),
+                                icon: <ArrowRightLeft className="h-3.5 w-3.5" />,
+                                onClick: () =>
+                                  openPortForwardForTarget({
+                                    targetKind: "pod",
+                                    targetName: pod.name,
+                                    remotePort: firstPort,
+                                  }),
+                              },
+                              {
+                                key: "pin",
+                                label: isPinned
+                                  ? t("sidebar.unpin")
+                                  : t("services.pin"),
+                                icon: <Star className="h-3.5 w-3.5" />,
+                                onClick: () =>
+                                  void togglePinTarget({
+                                    context: selectedContext,
+                                    namespace: selectedNamespace,
+                                    kind: "Pod",
+                                    name: pod.name,
+                                  }),
+                              },
+                              {
+                                key: "copy",
+                                label: t("ctxMenu.copyName"),
+                                icon: <Copy className="h-3.5 w-3.5" />,
+                                onClick: () =>
+                                  void copyTextToClipboard(
+                                    pod.name,
+                                    t("ctxMenu.copiedName", { name: pod.name }),
+                                  ),
+                              },
+                              { type: "divider", key: "div-restart" },
+                              {
+                                key: "direct-restart",
+                                label: t("ctxMenu.directRestartPod"),
+                                icon: <RotateCcw className="h-3.5 w-3.5" />,
+                                danger: true,
+                                onClick: () => requestPodDirectRestart([pod]),
+                              },
+                            );
+
+                            setMenuState({
+                              x: e.clientX,
+                              y: e.clientY,
+                              items,
+                            });
+                          }}
                           className="group cursor-pointer transition hover:bg-[var(--bg-hover)]/65"
                         >
                           <td className="max-w-[280px] py-2.5 pl-4 pr-3">
@@ -748,7 +998,7 @@ export function ServicesView() {
                             </div>
                           </td>
 
-                          <td className="px-3 py-2.5 text-center">
+                          <td className="px-3 py-2.5">
                             <span
                               className={`font-mono-log ${
                                 pod.restartCount > 0
@@ -780,10 +1030,10 @@ export function ServicesView() {
                           </td>
 
                           <td
-                            className="py-2 pl-3 pr-4 text-right"
+                            className="py-2 pl-3 pr-4"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                            <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -859,6 +1109,13 @@ export function ServicesView() {
           </div>
         )}
       </div>
+      <ContextMenu
+        open={menuState !== null}
+        x={menuState?.x ?? 0}
+        y={menuState?.y ?? 0}
+        items={menuState?.items ?? []}
+        onClose={() => setMenuState(null)}
+      />
     </div>
   );
 }

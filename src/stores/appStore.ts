@@ -4,6 +4,7 @@ import {
   cancelRolloutTracking,
   checkDeploymentRestartPermission,
   checkEnvironment,
+  checkPodDeletePermission,
   copyLogSelection,
   copyPlainText,
   getLogContextWindow,
@@ -15,6 +16,7 @@ import {
   listServices,
   listTargetEvents,
   openLocalForwardUrl,
+  restartPodDirect,
   saveExcludeTerms,
   saveLastSelection,
   setKubectlPath,
@@ -204,10 +206,31 @@ interface AppStoreState {
   servicesState: ResourceLoadState<K8sServiceItem[]> | null;
   portForwardPrefill: PortForwardPrefill | null;
 
-  // Deployment 滚动重启
+  // Deployment 滚动重启与直接重启 Pod
   restartPermission: RestartPermissionStatus | null;
   checkingRestartPermission: boolean;
   rolloutConfirmOpen: boolean;
+  pendingRolloutTarget: {
+    context: string;
+    namespace: string;
+    name: string;
+    uid?: string;
+    pods?: PodItem[];
+    relatedUids?: string[];
+    desiredReplicas?: number;
+    readyReplicas?: number;
+    permission: RestartPermissionStatus | null;
+    checkingPermission: boolean;
+  } | null;
+  pendingPodRestart: {
+    context: string;
+    namespace: string;
+    pods: PodItem[];
+    permission: RestartPermissionStatus | null;
+    checkingPermission: boolean;
+    executing: boolean;
+    error: string | null;
+  } | null;
   rolloutProgress: RolloutProgressEvent | null;
   rolloutTriggerError: string | null;
   forceShowLogSource: boolean;
@@ -292,8 +315,20 @@ interface AppStoreState {
   openForwardInBrowser: (port: number) => Promise<void>;
 
   setRolloutConfirmOpen: (open: boolean) => void;
+  requestDeploymentRolloutRestart: (target: {
+    name: string;
+    uid?: string;
+    pods?: PodItem[];
+    relatedUids?: string[];
+    desiredReplicas?: number;
+    readyReplicas?: number;
+  }) => void;
   executeDeploymentRestart: () => Promise<void>;
   dismissRolloutBanner: () => void;
+
+  requestPodDirectRestart: (pods: PodItem[]) => void;
+  closePodRestartDialog: () => void;
+  executePodDirectRestart: () => Promise<void>;
 }
 
 function saveCurrentTabIntoList(
@@ -413,6 +448,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   restartPermission: null,
   checkingRestartPermission: false,
   rolloutConfirmOpen: false,
+  pendingRolloutTarget: null,
+  pendingPodRestart: null,
   rolloutProgress: null,
   rolloutTriggerError: null,
   forceShowLogSource: false,
@@ -1582,40 +1619,139 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   setRolloutConfirmOpen: (open) =>
-    set({ rolloutConfirmOpen: open, rolloutTriggerError: null }),
+    set((s) => ({
+      rolloutConfirmOpen: open,
+      rolloutTriggerError: null,
+      pendingRolloutTarget: open ? s.pendingRolloutTarget : null,
+    })),
+
+  requestDeploymentRolloutRestart: (target) => {
+    const { selectedContext, selectedNamespace, selectedTarget, restartPermission } =
+      get();
+    if (!selectedContext || !selectedNamespace) return;
+
+    const sameCurrent =
+      selectedTarget?.kind === "Deployment" &&
+      selectedTarget.name === target.name;
+
+    set({
+      rolloutConfirmOpen: true,
+      rolloutTriggerError: null,
+      pendingRolloutTarget: {
+        context: selectedContext,
+        namespace: selectedNamespace,
+        name: target.name,
+        uid: target.uid,
+        pods: target.pods,
+        relatedUids: target.relatedUids,
+        desiredReplicas: target.desiredReplicas,
+        readyReplicas: target.readyReplicas,
+        permission: sameCurrent ? restartPermission : null,
+        checkingPermission: !sameCurrent || !restartPermission,
+      },
+    });
+
+    if (!sameCurrent || !restartPermission) {
+      void checkDeploymentRestartPermission(
+        selectedContext,
+        selectedNamespace,
+        target.name,
+      )
+        .then((perm) => {
+          const cur = get().pendingRolloutTarget;
+          if (cur && cur.name === target.name && cur.namespace === selectedNamespace) {
+            set({
+              pendingRolloutTarget: {
+                ...cur,
+                permission: perm,
+                checkingPermission: false,
+              },
+            });
+          }
+        })
+        .catch(() => {
+          const cur = get().pendingRolloutTarget;
+          if (cur && cur.name === target.name) {
+            set({
+              pendingRolloutTarget: {
+                ...cur,
+                permission: {
+                  allowed: false,
+                  reason: "无法确认重启权限（已禁用重启，不影响日志查看）",
+                  degraded: true,
+                },
+                checkingPermission: false,
+              },
+            });
+          }
+        });
+    }
+  },
 
   executeDeploymentRestart: async () => {
-    const { selectedContext, selectedNamespace, selectedTarget } = get();
-    if (
-      !selectedContext ||
-      !selectedNamespace ||
-      !selectedTarget ||
-      selectedTarget.kind !== "Deployment"
-    ) {
+    const state = get();
+    const pending = state.pendingRolloutTarget;
+    const context = pending?.context ?? state.selectedContext;
+    const namespace = pending?.namespace ?? state.selectedNamespace;
+    const deploymentName =
+      pending?.name ??
+      (state.selectedTarget?.kind === "Deployment"
+        ? state.selectedTarget.name
+        : null);
+
+    if (!context || !namespace || !deploymentName) {
       return;
     }
 
     set({
       rolloutConfirmOpen: false,
+      pendingRolloutTarget: null,
       rolloutTriggerError: null,
       forceShowLogSource: true,
     });
 
-    if (selectedTarget.previousMode) {
+    // 若从外部列表右键触发滚动重启：自动打开该 Deployment 的日志页以实时跟踪新副本
+    const curTarget = get().selectedTarget;
+    if (
+      (!curTarget ||
+        curTarget.kind !== "Deployment" ||
+        curTarget.name !== deploymentName ||
+        get().activeNav !== "session") &&
+      pending?.pods &&
+      pending.pods.length > 0 &&
+      pending.uid
+    ) {
+      await get().openTargetLogs({
+        uid: pending.uid,
+        kind: "Deployment",
+        name: deploymentName,
+        pods: pending.pods,
+        relatedUids: pending.relatedUids ?? [pending.uid],
+        desiredReplicas: pending.desiredReplicas,
+        readyReplicas: pending.readyReplicas,
+        initialTab: "logs",
+      });
+    }
+
+    const latestTarget = get().selectedTarget;
+    if (latestTarget?.previousMode) {
       await get().setPreviousMode(false);
     }
 
     const containerFilter =
-      selectedTarget.selectedContainerName === ALL_CONTAINERS_SCOPE
-        ? null
-        : selectedTarget.selectedContainerName;
+      latestTarget &&
+      latestTarget.kind === "Deployment" &&
+      latestTarget.name === deploymentName &&
+      latestTarget.selectedContainerName !== ALL_CONTAINERS_SCOPE
+        ? latestTarget.selectedContainerName
+        : null;
 
     let knownNewPods = 0;
     try {
       await triggerDeploymentRolloutRestart({
-        context: selectedContext,
-        namespace: selectedNamespace,
-        deploymentName: selectedTarget.name,
+        context,
+        namespace,
+        deploymentName,
         containerFilter,
         onProgress: (ev) => {
           set({ rolloutProgress: ev });
@@ -1636,6 +1772,107 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   dismissRolloutBanner: () => {
     void cancelRolloutTracking().catch(() => {});
     set({ rolloutProgress: null, rolloutTriggerError: null });
+  },
+
+  requestPodDirectRestart: (pods) => {
+    const { selectedContext, selectedNamespace } = get();
+    if (!selectedContext || !selectedNamespace || pods.length === 0) return;
+
+    const firstPodName = pods[0].name;
+    set({
+      pendingPodRestart: {
+        context: selectedContext,
+        namespace: selectedNamespace,
+        pods,
+        permission: null,
+        checkingPermission: true,
+        executing: false,
+        error: null,
+      },
+    });
+
+    void checkPodDeletePermission(
+      selectedContext,
+      selectedNamespace,
+      firstPodName,
+    )
+      .then((perm) => {
+        const cur = get().pendingPodRestart;
+        if (cur && cur.pods[0]?.name === firstPodName) {
+          set({
+            pendingPodRestart: {
+              ...cur,
+              permission: perm,
+              checkingPermission: false,
+            },
+          });
+        }
+      })
+      .catch(() => {
+        const cur = get().pendingPodRestart;
+        if (cur && cur.pods[0]?.name === firstPodName) {
+          set({
+            pendingPodRestart: {
+              ...cur,
+              permission: {
+                allowed: false,
+                reason: "无法确认删除 Pod 权限（已禁用重启）",
+                degraded: true,
+              },
+              checkingPermission: false,
+            },
+          });
+        }
+      });
+  },
+
+  closePodRestartDialog: () => set({ pendingPodRestart: null }),
+
+  executePodDirectRestart: async () => {
+    const pending = get().pendingPodRestart;
+    if (!pending || pending.executing) return;
+
+    set({
+      pendingPodRestart: { ...pending, executing: true, error: null },
+    });
+
+    try {
+      for (const pod of pending.pods) {
+        await restartPodDirect(pending.context, pending.namespace, pod.name);
+      }
+      const msg =
+        pending.pods.length === 1
+          ? `已触发重启 ${pending.pods[0].name}`
+          : `已触发重启 ${pending.pods.length} 个 Pod`;
+
+      set({
+        pendingPodRestart: null,
+        copyToast: msg,
+      });
+      setTimeout(() => {
+        if (get().copyToast === msg) {
+          set({ copyToast: null });
+        }
+      }, 2800);
+
+      void get().refreshResources();
+      setTimeout(() => {
+        void get().refreshResources();
+      }, 2500);
+    } catch (err) {
+      const kerr = asKubectlError(err);
+      const detail = "detail" in kerr ? kerr.detail : String(err);
+      const cur = get().pendingPodRestart;
+      if (cur) {
+        set({
+          pendingPodRestart: {
+            ...cur,
+            executing: false,
+            error: detail || kerr.kind,
+          },
+        });
+      }
+    }
   },
 }));
 

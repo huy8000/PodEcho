@@ -7,13 +7,13 @@ import {
   MoreHorizontal,
   PanelLeftOpen,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   Star,
 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import type { WorkloadItem } from "../../types/k8s";
-import { RolloutConfirmDialog } from "../Inspector/RolloutConfirmDialog";
 import { RolloutStatusBanner } from "../Inspector/RolloutStatusBanner";
 import { RuntimeConfigTab } from "../Inspector/RuntimeConfigTab";
 import { ContextWindowDialog } from "../LogViewer/ContextWindowDialog";
@@ -54,7 +54,8 @@ export function ServiceWorkbench() {
     openPortForwardForTarget,
     duplicateTab,
     refreshResources,
-    setRolloutConfirmOpen,
+    requestDeploymentRolloutRestart,
+    requestPodDirectRestart,
   } = useAppStore();
 
   const [moreOpen, setMoreOpen] = useState(false);
@@ -308,7 +309,14 @@ export function ServiceWorkbench() {
                       }
                       onClick={() => {
                         setMoreOpen(false);
-                        setRolloutConfirmOpen(true);
+                        requestDeploymentRolloutRestart({
+                          name: selectedTarget.name,
+                          uid: selectedTarget.uid,
+                          pods: selectedTarget.pods,
+                          relatedUids: selectedTarget.relatedUids,
+                          desiredReplicas: selectedTarget.desiredReplicas,
+                          readyReplicas: selectedTarget.readyReplicas,
+                        });
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--status-danger)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:hover:bg-transparent"
                     >
@@ -329,6 +337,25 @@ export function ServiceWorkbench() {
                       )}
                   </>
                 )}
+
+                {selectedTarget.pods.length > 0 && (
+                  <>
+                    {selectedTarget.kind !== "Deployment" && (
+                      <div className="my-1 border-t border-[var(--border-subtle)]" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        requestPodDirectRestart(selectedTarget.pods);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--status-danger)] transition hover:bg-[var(--bg-hover)]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t("ctxMenu.directRestartPod")}</span>
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -336,7 +363,6 @@ export function ServiceWorkbench() {
       </header>
 
       <RolloutStatusBanner />
-      <RolloutConfirmDialog />
       <ContextWindowDialog />
 
       {/* 详情与子视图画布 */}

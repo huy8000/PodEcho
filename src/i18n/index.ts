@@ -258,6 +258,28 @@ const zhCN = {
   "rollout.stats": "更新 {updated}/{desired} · 可用 {available} · 旧副本 {old}",
   "rollout.dismiss": "收起提示",
 
+  // Pod Direct Restart & Context Menu
+  "podRestart.title": "确认直接重启 Pod",
+  "podRestart.desc":
+    "将执行 kubectl delete pod（非阻塞），由所属控制器立即拉起新 Pod。",
+  "podRestart.multiPods": "{count} 个副本 Pod",
+  "podRestart.standaloneWarn":
+    "检测到包含独立 Pod（无控制器托管），删除后不会自动重建。",
+  "podRestart.checkingPerm": "正在校验权限...",
+  "podRestart.executing": "正在重启...",
+  "podRestart.confirmBtn": "确认重启 Pod",
+  "ctxMenu.viewDetails": "查看详情",
+  "ctxMenu.viewLogs": "查看实时日志",
+  "ctxMenu.previousLogs": "上次崩溃日志 (--previous)",
+  "ctxMenu.portForward": "本地端口转发",
+  "ctxMenu.copyName": "复制名称",
+  "ctxMenu.copiedName": "已复制 {name}",
+  "ctxMenu.rolloutRestart": "滚动重启 Deployment…",
+  "ctxMenu.directRestartPod": "直接重启 Pod（删除重建）…",
+  "ov.rolloutRestartBtn": "滚动重启",
+  "ov.directRestartPodBtn": "直接重启 Pod",
+  "ov.restartSinglePodBtn": "重启",
+
   // EnvBanner
   "env.checkFailed": "环境检查未通过，无法连接 Kubernetes",
   "env.searchedPaths": "已检测路径：",
@@ -548,6 +570,28 @@ const en: Record<MessageKey, string> = {
   "rollout.title": "Rolling restart: {name}",
   "rollout.stats": "Updated {updated}/{desired} · Available {available} · Old {old}",
   "rollout.dismiss": "Dismiss",
+
+  // Pod Direct Restart & Context Menu
+  "podRestart.title": "Confirm Direct Pod Restart",
+  "podRestart.desc":
+    "Runs kubectl delete pod (--wait=false) so the owning controller recreates a fresh Pod.",
+  "podRestart.multiPods": "{count} Pods",
+  "podRestart.standaloneWarn":
+    "Includes standalone Pod(s) without an owning controller; deleting them will NOT recreate them.",
+  "podRestart.checkingPerm": "Checking permission...",
+  "podRestart.executing": "Restarting...",
+  "podRestart.confirmBtn": "Restart Pod",
+  "ctxMenu.viewDetails": "View Overview",
+  "ctxMenu.viewLogs": "View Live Logs",
+  "ctxMenu.previousLogs": "Previous Logs (--previous)",
+  "ctxMenu.portForward": "Local Port Forward",
+  "ctxMenu.copyName": "Copy Name",
+  "ctxMenu.copiedName": "Copied {name}",
+  "ctxMenu.rolloutRestart": "Rolling Restart Deployment…",
+  "ctxMenu.directRestartPod": "Restart Pod Directly…",
+  "ov.rolloutRestartBtn": "Rolling Restart",
+  "ov.directRestartPodBtn": "Restart Pod",
+  "ov.restartSinglePodBtn": "Restart",
 
   // EnvBanner
   "env.checkFailed": "Environment check failed; cannot connect to Kubernetes",

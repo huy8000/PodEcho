@@ -10,6 +10,9 @@ export function RolloutConfirmDialog() {
     selectedNamespace,
     selectedTarget,
     rolloutConfirmOpen,
+    pendingRolloutTarget,
+    restartPermission,
+    checkingRestartPermission,
     setRolloutConfirmOpen,
     executeDeploymentRestart,
   } = useAppStore();
@@ -29,7 +32,21 @@ export function RolloutConfirmDialog() {
     }
   }, [rolloutConfirmOpen]);
 
-  if (!selectedTarget || selectedTarget.kind !== "Deployment") return null;
+  const targetName =
+    pendingRolloutTarget?.name ??
+    (selectedTarget?.kind === "Deployment" ? selectedTarget.name : null);
+  const targetContext = pendingRolloutTarget?.context ?? selectedContext;
+  const targetNamespace = pendingRolloutTarget?.namespace ?? selectedNamespace;
+
+  const perm = pendingRolloutTarget
+    ? pendingRolloutTarget.permission
+    : restartPermission;
+  const checkingPerm = pendingRolloutTarget
+    ? pendingRolloutTarget.checkingPermission
+    : checkingRestartPermission;
+  const blockedByPerm = Boolean(perm && !perm.allowed);
+
+  if (!targetName) return null;
 
   return (
     <dialog
@@ -52,31 +69,37 @@ export function RolloutConfirmDialog() {
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
               {t("rollout.confirmBody", {
-                ns: selectedNamespace,
-                name: selectedTarget.name,
+                ns: targetNamespace,
+                name: targetName,
               })}
             </p>
 
             <dl className="mt-3 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3 py-2.5 text-xs">
               <div className="flex justify-between gap-3">
-                <dt className="text-[var(--text-muted)]">集群 Context</dt>
+                <dt className="text-[var(--text-muted)]">Context</dt>
                 <dd className="font-mono-log font-medium text-[var(--text-primary)]">
-                  {selectedContext}
+                  {targetContext}
                 </dd>
               </div>
               <div className="flex justify-between gap-3">
-                <dt className="text-[var(--text-muted)]">命名空间</dt>
+                <dt className="text-[var(--text-muted)]">Namespace</dt>
                 <dd className="font-mono-log font-medium text-[var(--text-primary)]">
-                  {selectedNamespace}
+                  {targetNamespace}
                 </dd>
               </div>
               <div className="flex justify-between gap-3">
                 <dt className="text-[var(--text-muted)]">Deployment</dt>
                 <dd className="font-mono-log font-semibold text-[var(--status-danger)]">
-                  {selectedTarget.name}
+                  {targetName}
                 </dd>
               </div>
             </dl>
+
+            {blockedByPerm && perm?.reason && (
+              <p className="mt-3 text-[11px] text-[var(--status-danger)]">
+                {perm.reason}
+              </p>
+            )}
           </div>
         </div>
 
@@ -91,10 +114,13 @@ export function RolloutConfirmDialog() {
           </button>
           <button
             type="button"
+            disabled={checkingPerm || blockedByPerm}
             onClick={() => void executeDeploymentRestart()}
-            className="rounded-lg bg-[var(--status-danger)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+            className="rounded-lg bg-[var(--status-danger)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
           >
-            {t("rollout.confirmBtn")}
+            {checkingPerm
+              ? t("wb.checkingRestartPerm")
+              : t("rollout.confirmBtn")}
           </button>
         </div>
       </div>

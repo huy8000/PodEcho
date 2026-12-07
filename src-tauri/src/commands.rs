@@ -15,6 +15,8 @@ use podecho_core::k8s::port_forward::{
 };
 use podecho_core::k8s::rollout::{
     RolloutTracker, check_deployment_restart_permission as core_check_restart_permission,
+    check_pod_delete_permission as core_check_pod_delete_permission,
+    delete_pod_for_restart as core_delete_pod_for_restart,
 };
 use podecho_core::kubectl::error::KubectlError;
 use podecho_core::logging::coordinator::LogStreamManager;
@@ -349,6 +351,34 @@ pub async fn cancel_rollout_tracking(state: State<'_, AppState>) -> Result<(), S
     state.rollout_tracker.stop().await;
     state.stream_manager.set_rollout_guard(false).await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn check_pod_delete_permission(
+    state: State<'_, AppState>,
+    context: String,
+    namespace: String,
+    pod_name: String,
+) -> Result<RestartPermissionStatus, String> {
+    let custom_path = state.custom_kubectl_path().await;
+    Ok(core_check_pod_delete_permission(
+        custom_path.as_deref(),
+        &context,
+        &namespace,
+        &pod_name,
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn restart_pod_direct(
+    state: State<'_, AppState>,
+    context: String,
+    namespace: String,
+    pod_name: String,
+) -> Result<(), KubectlError> {
+    let custom_path = state.custom_kubectl_path().await;
+    core_delete_pod_for_restart(custom_path.as_deref(), &context, &namespace, &pod_name).await
 }
 
 #[tauri::command]

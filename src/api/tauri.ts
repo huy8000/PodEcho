@@ -169,6 +169,30 @@ export async function cancelRolloutTracking(): Promise<void> {
   return invoke("cancel_rollout_tracking");
 }
 
+export async function checkPodDeletePermission(
+  context: string,
+  namespace: string,
+  podName: string,
+): Promise<RestartPermissionStatus> {
+  return invoke<RestartPermissionStatus>("check_pod_delete_permission", {
+    context,
+    namespace,
+    podName,
+  });
+}
+
+export async function restartPodDirect(
+  context: string,
+  namespace: string,
+  podName: string,
+): Promise<void> {
+  return invoke("restart_pod_direct", {
+    context,
+    namespace,
+    podName,
+  });
+}
+
 export async function togglePinnedTarget(
   target: PinnedTarget,
 ): Promise<PinnedTarget[]> {

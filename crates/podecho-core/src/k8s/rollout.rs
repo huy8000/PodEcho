@@ -163,6 +163,96 @@ pub async fn check_deployment_restart_permission(
     }
 }
 
+/// 通过 `kubectl auth can-i delete pods/<name>` 校验直接重启 Pod 权限。
+pub async fn check_pod_delete_permission(
+    custom_kubectl_path: Option<&std::path::Path>,
+    context: &str,
+    namespace: &str,
+    pod_name: &str,
+) -> RestartPermissionStatus {
+    let env = match resolve_environment(custom_kubectl_path).await {
+        Ok(e) => e,
+        Err(err) => {
+            return RestartPermissionStatus {
+                allowed: false,
+                reason: Some(format!("环境未就绪，已禁用重启 Pod：{err}")),
+                degraded: true,
+            };
+        }
+    };
+
+    let target = KubectlTarget::namespaced(context, namespace);
+    let resource_arg = format!("pods/{pod_name}");
+    match run_command(
+        &env,
+        Some(&target),
+        &["auth", "can-i", "delete", &resource_arg],
+        Duration::from_secs(6),
+        &resource_arg,
+        "delete",
+    )
+    .await
+    {
+        Ok(out) => {
+            if out.trim().eq_ignore_ascii_case("yes") {
+                RestartPermissionStatus {
+                    allowed: true,
+                    reason: None,
+                    degraded: false,
+                }
+            } else {
+                RestartPermissionStatus {
+                    allowed: false,
+                    reason: Some("当前账号缺少 delete pods 权限，已禁用直接重启".to_string()),
+                    degraded: false,
+                }
+            }
+        }
+        Err(KubectlError::CommandFailed {
+            exit_code: Some(1),
+            detail,
+        }) if detail.trim().eq_ignore_ascii_case("no") || detail.trim().is_empty() => {
+            RestartPermissionStatus {
+                allowed: false,
+                reason: Some("当前账号缺少 delete pods 权限，已禁用直接重启".to_string()),
+                degraded: false,
+            }
+        }
+        Err(KubectlError::PermissionDenied { .. }) => RestartPermissionStatus {
+            allowed: false,
+            reason: Some("当前账号无权删除 Pod（403 Forbidden）".to_string()),
+            degraded: false,
+        },
+        Err(err) => RestartPermissionStatus {
+            allowed: false,
+            reason: Some(format!("无法确认删除 Pod 权限（已禁用重启，不影响日志查看）：{err}")),
+            degraded: true,
+        },
+    }
+}
+
+/// 通过 `kubectl delete pod <name> --wait=false` 触发控制器重建 Pod。
+pub async fn delete_pod_for_restart(
+    custom_kubectl_path: Option<&std::path::Path>,
+    context: &str,
+    namespace: &str,
+    pod_name: &str,
+) -> Result<(), KubectlError> {
+    let env = resolve_environment(custom_kubectl_path).await?;
+    let target = KubectlTarget::namespaced(context, namespace);
+    let resource_arg = format!("pods/{pod_name}");
+    run_command(
+        &env,
+        Some(&target),
+        &["delete", "pod", pod_name, "--wait=false"],
+        Duration::from_secs(12),
+        &resource_arg,
+        "delete",
+    )
+    .await?;
+    Ok(())
+}
+
 pub struct RolloutTracker {
     active_cancel: Mutex<Option<CancellationToken>>,
     active_task: Mutex<Option<JoinHandle<()>>>,

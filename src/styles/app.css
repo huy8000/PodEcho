@@ -165,7 +165,8 @@ body,
   }
 }
 
-.hover-tooltip[popover] {
+.hover-tooltip[popover],
+.context-menu[popover] {
   margin: 0;
   padding: 0;
   border: 0;

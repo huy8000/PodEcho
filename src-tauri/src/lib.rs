@@ -49,6 +49,8 @@ pub fn run() {
             commands::check_deployment_restart_permission,
             commands::trigger_deployment_rollout_restart,
             commands::cancel_rollout_tracking,
+            commands::check_pod_delete_permission,
+            commands::restart_pod_direct,
             commands::toggle_pinned_target,
             commands::list_services,
             commands::probe_local_port,
