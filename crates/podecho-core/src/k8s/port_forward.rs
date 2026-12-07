@@ -119,23 +119,48 @@ impl PortForwardManager {
         }
     }
 
-    pub async fn list_forwards(&self) -> Vec<PortForwardEntry> {
-        let mut list: Vec<PortForwardEntry> =
-            self.entries.lock().await.values().cloned().collect();
+    pub async fn list_forwards(&self, source_id: Option<u64>) -> Vec<PortForwardEntry> {
+        let mut list: Vec<PortForwardEntry> = self
+            .entries
+            .lock()
+            .await
+            .values()
+            .filter(|entry| entry.source_id == source_id)
+            .cloned()
+            .collect();
         list.sort_by_key(|e| e.id);
         list
     }
 
-    pub async fn stop_forward(&self, id: u64) {
+    pub async fn stop_forward(&self, source_id: Option<u64>, id: u64) {
+        {
+            let mut entries = self.entries.lock().await;
+            if !entries
+                .get(&id)
+                .is_some_and(|entry| entry.source_id == source_id)
+            {
+                return;
+            }
+            entries.remove(&id);
+        }
         if let Some(handle) = self.handles.lock().await.remove(&id) {
             handle.cancel.cancel();
             let _ = handle.task.await;
         }
-        if let Some(entry) = self.entries.lock().await.get_mut(&id) {
-            entry.status = PortForwardStatus::Stopped;
-            entry.message = Some("已停止".to_string());
+    }
+
+    pub async fn stop_source(&self, source_id: u64) {
+        let ids: Vec<u64> = self
+            .entries
+            .lock()
+            .await
+            .values()
+            .filter(|entry| entry.source_id == Some(source_id))
+            .map(|entry| entry.id)
+            .collect();
+        for id in ids {
+            self.stop_forward(Some(source_id), id).await;
         }
-        self.entries.lock().await.remove(&id);
     }
 
     pub async fn stop_all(&self) {
@@ -150,6 +175,7 @@ impl PortForwardManager {
 
     pub async fn start_forward<F>(
         &self,
+        source_id: Option<u64>,
         options: KubectlOptions,
         request: PortForwardRequest,
         emit: F,
@@ -160,6 +186,7 @@ impl PortForwardManager {
         let id = self.counter.fetch_add(1, Ordering::SeqCst);
         let initial = PortForwardEntry {
             id,
+            source_id,
             context: request.context.clone(),
             namespace: request.namespace.clone(),
             target_kind: request.target_kind,
@@ -366,6 +393,38 @@ async fn update_and_emit<F>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn keeps_forwards_isolated_per_connection() {
+        let manager = PortForwardManager::new();
+        let test_forward = |id, source_id| PortForwardEntry {
+            id,
+            source_id,
+            context: "shared".into(),
+            namespace: "default".into(),
+            target_kind: PortForwardTargetKind::Service,
+            target_name: "api".into(),
+            requested_local_port: 8000,
+            bound_local_port: Some(8000),
+            remote_port: 8080,
+            status: PortForwardStatus::Active,
+            message: None,
+            auto_reconnect: false,
+        };
+        manager.entries.lock().await.extend([
+            (1, test_forward(1, None)),
+            (2, test_forward(2, Some(34))),
+            (3, test_forward(3, Some(42))),
+        ]);
+
+        assert_eq!(manager.list_forwards(Some(34)).await[0].id, 2);
+        manager.stop_forward(Some(42), 2).await;
+        assert_eq!(manager.list_forwards(Some(34)).await[0].id, 2);
+        manager.stop_source(34).await;
+        assert!(manager.list_forwards(Some(34)).await.is_empty());
+        assert_eq!(manager.list_forwards(Some(42)).await[0].id, 3);
+        assert_eq!(manager.list_forwards(None).await[0].id, 1);
+    }
 
     #[test]
     fn builds_localhost_only_port_forward_args() {

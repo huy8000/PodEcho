@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRightLeft,
   CopyPlus,
@@ -17,24 +17,15 @@ import { useAppStore } from "../../stores/appStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { SelectMenu } from "../ui/SelectMenu";
 
-function requestCurrentScrollTop(): number {
-  let current = 0;
-  window.dispatchEvent(
-    new CustomEvent("podecho://get-scroll-top", {
-      detail: (val: number) => {
-        current = val;
-      },
-    }),
-  );
-  return current;
-}
+import { requestCurrentScrollTop } from "../Workbench/logScroll";
+import { ConnectionList } from "./ConnectionList";
 
 export function Sidebar() {
   const { t } = useI18n();
   const openSettings = useSettingsStore((s) => s.openSettings);
+  const sourceId = useAppStore((state) => state.preferences?.activeKubeconfigId);
   const {
     contexts,
-    preferences,
     selectedContext,
     namespaces,
     namespacesRestricted,
@@ -63,12 +54,12 @@ export function Sidebar() {
     togglePinTarget,
   } = useAppStore();
 
-  const sourceName = preferences?.kubeconfigs?.find(
-    (profile) => profile.id === preferences.activeKubeconfigId,
-  )?.name ?? t("kubeconfig.system");
-
   const [addingNamespace, setAddingNamespace] = useState(false);
   const [manualNs, setManualNs] = useState("");
+  useEffect(() => {
+    setAddingNamespace(false);
+    setManualNs("");
+  }, [sourceId]);
 
   const handleAddNamespace = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,17 +137,10 @@ export function Sidebar() {
         </button>
       </div>
 
+      <ConnectionList />
+
       {/* 集群与命名空间切换 */}
       <div className="min-w-0 space-y-1.5 overflow-visible px-2.5 pb-2.5">
-        <button
-          type="button"
-          onClick={() => openSettings("kubeconfig")}
-          aria-label={t("kubeconfig.openFromSidebar", { name: sourceName })}
-          title={sourceName}
-          className="block w-full truncate rounded-md px-1.5 py-1 text-left text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--text-accent)]"
-        >
-          {sourceName}
-        </button>
         <SelectMenu
           variant="compact"
           icon={<Server className="h-3.5 w-3.5" />}

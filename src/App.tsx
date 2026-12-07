@@ -13,17 +13,7 @@ import { useI18n } from "./i18n";
 import { useAppStore } from "./stores/appStore";
 import { applyThemeMode, useSettingsStore } from "./stores/settingsStore";
 
-function readScrollTop(): number {
-  let current = 0;
-  window.dispatchEvent(
-    new CustomEvent("podecho://get-scroll-top", {
-      detail: (val: number) => {
-        current = val;
-      },
-    }),
-  );
-  return current;
-}
+import { requestCurrentScrollTop } from "./components/Workbench/logScroll";
 
 export function App() {
   const { t, locale } = useI18n();
@@ -32,6 +22,8 @@ export function App() {
   const {
     envStatus,
     loadingContexts,
+    selectedContext,
+    preferences,
     sidebarCollapsed,
     activeNav,
     initialize,
@@ -62,7 +54,7 @@ export function App() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
+      if (!(e.metaKey || e.ctrlKey) || useAppStore.getState().switchingKubeconfig) return;
       const key = e.key.toLowerCase();
 
       if (key === "k" || key === "t") {
@@ -84,12 +76,12 @@ export function App() {
         const st = useAppStore.getState();
         if (st.activeNav === "session") {
           e.preventDefault();
-          goBackInWorkbench(readScrollTop());
+          goBackInWorkbench(requestCurrentScrollTop());
         }
       } else if (key >= "1" && key <= "9") {
         e.preventDefault();
         const idx = key === "9" ? 999 : Number(key) - 1;
-        void switchTabByIndex(idx, readScrollTop());
+        void switchTabByIndex(idx, requestCurrentScrollTop());
       } else if (key === "f") {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("podecho://focus-search"));
@@ -170,11 +162,19 @@ export function App() {
       ) : (
         <>
           {!sidebarCollapsed && <Sidebar />}
-          {activeNav === "services" && <ServicesView />}
-          {activeNav === "port_forwards" && <PortForwardsView />}
-          {activeNav === "session" && <ServiceWorkbench />}
-          <CommandPalette />
-          <RestartConfirmDialog />
+          {loadingContexts && !selectedContext ? (
+            <div role="status" className="flex flex-1 items-center justify-center text-xs text-[var(--text-secondary)]">
+              {t("kubeconfig.loadingWorkspace")}
+            </div>
+          ) : (
+            <>
+              {activeNav === "services" && <ServicesView key={preferences?.activeKubeconfigId ?? "system"} />}
+              {activeNav === "port_forwards" && <PortForwardsView />}
+              {activeNav === "session" && <ServiceWorkbench />}
+              <CommandPalette />
+              <RestartConfirmDialog />
+            </>
+          )}
           <HoverTooltip />
         </>
       )}

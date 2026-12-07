@@ -150,6 +150,7 @@ pub struct LogSourceTarget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogStreamRequest {
+    pub source_id: Option<u64>,
     pub context: String,
     pub namespace: String,
     pub targets: Vec<LogSourceTarget>,
@@ -326,6 +327,8 @@ pub struct PortForwardRequest {
 #[serde(rename_all = "camelCase")]
 pub struct PortForwardEntry {
     pub id: u64,
+    #[serde(skip)]
+    pub source_id: Option<u64>,
     pub context: String,
     pub namespace: String,
     pub target_kind: PortForwardTargetKind,

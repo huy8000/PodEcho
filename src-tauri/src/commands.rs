@@ -60,6 +60,14 @@ impl AppState {
         KubectlProvider::new(self.kubectl_options().await)
     }
 
+    async fn provider_for_source(
+        &self,
+        source_id: Option<u64>,
+    ) -> Result<KubectlProvider, KubectlError> {
+        let _source = self.source_guard(source_id).await?;
+        Ok(self.provider().await)
+    }
+
     async fn kubectl_options(&self) -> KubectlOptions {
         let prefs = self.prefs.lock().await;
         KubectlOptions {
@@ -187,8 +195,7 @@ pub async fn list_contexts(
     state: State<'_, AppState>,
     source_id: Option<u64>,
 ) -> Result<Vec<KubeContext>, KubectlError> {
-    let _source = state.source_guard(source_id).await?;
-    let provider = state.provider().await;
+    let provider = state.provider_for_source(source_id).await?;
     provider.list_contexts().await
 }
 
@@ -210,6 +217,7 @@ pub async fn list_namespaces(
         .cloned()
         .unwrap_or_default();
     let provider = state.provider().await;
+    drop(_source);
     provider
         .list_namespaces(&context, default_ns.as_deref(), &custom)
         .await
@@ -222,8 +230,7 @@ pub async fn list_resources(
     context: String,
     namespace: String,
 ) -> Result<NamespaceResourcesSnapshot, KubectlError> {
-    let _source = state.source_guard(source_id).await?;
-    let provider = state.provider().await;
+    let provider = state.provider_for_source(source_id).await?;
     provider.list_namespace_resources(&context, &namespace).await
 }
 
@@ -235,8 +242,7 @@ pub async fn list_target_events(
     namespace: String,
     involved_uids: Vec<String>,
 ) -> Result<ResourceLoadState<Vec<K8sEventItem>>, KubectlError> {
-    let _source = state.source_guard(source_id).await?;
-    let provider = state.provider().await;
+    let provider = state.provider_for_source(source_id).await?;
     provider
         .list_target_events(&context, &namespace, &involved_uids)
         .await
@@ -265,6 +271,7 @@ pub async fn start_log_stream(
     let default_tail = if is_previous { 2000 } else { 500 };
 
     let request = LogStreamRequest {
+        source_id,
         context,
         namespace,
         targets,
@@ -312,7 +319,14 @@ pub async fn copy_log_selection(
         .map_err(|error| error.to_string())?;
     let (text, result) = state
         .stream_manager
-        .extract_selection(buffer_id, start_id, end_id, &criteria, include_source)
+        .extract_selection(
+            source_id,
+            buffer_id,
+            start_id,
+            end_id,
+            &criteria,
+            include_source,
+        )
         .await
         .ok_or_else(|| "日志缓存已释放，请重新打开日志".to_string())?;
 
@@ -338,7 +352,7 @@ pub async fn get_log_context_window(
         .map_err(|error| error.to_string())?;
     Ok(state
         .stream_manager
-        .get_same_container_context(buffer_id, anchor_id, radius.unwrap_or(20))
+        .get_same_container_context(source_id, buffer_id, anchor_id, radius.unwrap_or(20))
         .await)
 }
 
@@ -384,6 +398,7 @@ pub async fn check_deployment_restart_permission(
         .await
         .map_err(|error| error.to_string())?;
     let options = state.kubectl_options().await;
+    drop(_source);
     Ok(core_check_restart_permission(&options, &context, &namespace, &deployment_name).await)
 }
 
@@ -444,6 +459,7 @@ pub async fn check_pod_delete_permission(
         .await
         .map_err(|error| error.to_string())?;
     let options = state.kubectl_options().await;
+    drop(_source);
     Ok(core_check_pod_delete_permission(&options, &context, &namespace, &pod_name).await)
 }
 
@@ -493,8 +509,7 @@ pub async fn list_services(
     context: String,
     namespace: String,
 ) -> Result<ResourceLoadState<Vec<K8sServiceItem>>, KubectlError> {
-    let _source = state.source_guard(source_id).await?;
-    let provider = state.provider().await;
+    let provider = state.provider_for_source(source_id).await?;
     provider.list_services(&context, &namespace).await
 }
 
@@ -512,7 +527,7 @@ pub async fn list_port_forwards(
         .source_guard(source_id)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(state.port_forward_manager.list_forwards().await)
+    Ok(state.port_forward_manager.list_forwards(source_id).await)
 }
 
 #[tauri::command]
@@ -555,7 +570,7 @@ pub async fn start_port_forward(
     let options = state.kubectl_options().await;
     let entry = state
         .port_forward_manager
-        .start_forward(options, request, move |ev| {
+        .start_forward(source_id, options, request, move |ev| {
             let _ = on_update.send(ev);
         })
         .await;
@@ -572,7 +587,7 @@ pub async fn stop_port_forward(
         .source_guard(source_id)
         .await
         .map_err(|error| error.to_string())?;
-    state.port_forward_manager.stop_forward(id).await;
+    state.port_forward_manager.stop_forward(source_id, id).await;
     Ok(())
 }
 

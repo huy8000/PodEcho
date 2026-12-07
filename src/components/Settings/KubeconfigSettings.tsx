@@ -1,7 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FolderOpen, Plus } from "lucide-react";
 import {
-  activateKubeconfig,
   addKubeconfig,
   chooseKubeconfigFile,
   removeKubeconfig,
@@ -9,6 +8,8 @@ import {
 } from "../../api/tauri";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
+import { useSettingsStore } from "../../stores/settingsStore";
+import { requestCurrentScrollTop } from "../Workbench/logScroll";
 import type { AppPreferences, KubeconfigProfile } from "../../types/k8s";
 
 const buttonClass =
@@ -20,28 +21,43 @@ interface Draft {
   id: number | null;
   name: string;
   path: string;
+  connectOnAdd?: boolean;
 }
 
 export function KubeconfigSettings() {
   const { t } = useI18n();
   const preferences = useAppStore((state) => state.preferences);
   const apply = useAppStore((state) => state.applyKubeconfigPreferences);
+  const switchKubeconfig = useAppStore((state) => state.switchKubeconfig);
+  const switching = useAppStore((state) => state.switchingKubeconfig);
+  const editorRequest = useSettingsStore(
+    (state) => state.kubeconfigEditorRequest,
+  );
+  const closeSettings = useSettingsStore((state) => state.closeSettings);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [removeId, setRemoveId] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [working, setWorking] = useState(false);
+  const busy = working || switching !== null;
   const [error, setError] = useState<string | null>(null);
   const activeId = preferences?.activeKubeconfigId ?? null;
   const profiles = preferences?.kubeconfigs ?? [];
 
+  useEffect(() => {
+    if (editorRequest === 0) return;
+    setDraft({ id: null, name: "", path: "", connectOnAdd: true });
+    setRemoveId(null);
+    setError(null);
+  }, [editorRequest]);
+
   const run = async (operation: () => Promise<void>) => {
-    setBusy(true);
+    setWorking(true);
     setError(null);
     try {
       await operation();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setBusy(false);
+      setWorking(false);
     }
   };
 
@@ -50,7 +66,8 @@ export function KubeconfigSettings() {
     onSuccess?: () => void,
   ) => {
     void run(async () => {
-      await apply(await operation());
+      const scrollTop = requestCurrentScrollTop();
+      apply(await operation(), scrollTop);
       onSuccess?.();
     });
   };
@@ -108,14 +125,27 @@ export function KubeconfigSettings() {
           onSubmit={(event) => {
             event.preventDefault();
             if (busy) return;
-            const { id, name, path } = draft;
-            mutate(
-              () =>
-                id === null
-                  ? addKubeconfig(name, path)
-                  : renameKubeconfig(id, name),
-              () => setDraft(null),
-            );
+            const { id, name, path, connectOnAdd } = draft;
+            if (id !== null) {
+              mutate(
+                () => renameKubeconfig(id, name),
+                () => setDraft(null),
+              );
+              return;
+            }
+            void run(async () => {
+              const scrollTop = requestCurrentScrollTop();
+              const updated = await addKubeconfig(name, path);
+              apply(updated, scrollTop);
+              setDraft(null);
+              if (connectOnAdd) {
+                const added = updated.kubeconfigs.find(
+                  (profile) => profile.path === path,
+                );
+                if (added) await switchKubeconfig(added.id, scrollTop);
+                closeSettings();
+              }
+            });
           }}
         >
           <div className="space-y-1">
@@ -192,7 +222,13 @@ export function KubeconfigSettings() {
               }
               className={`${buttonClass} bg-[var(--bg-selected)] text-[var(--text-accent)]`}
             >
-              {t(isAdding ? "kubeconfig.add" : "kubeconfig.save")}
+              {t(
+                draft.connectOnAdd
+                  ? "kubeconfig.addAndConnect"
+                  : isAdding
+                    ? "kubeconfig.add"
+                    : "kubeconfig.save",
+              )}
             </button>
           </div>
         </form>
@@ -231,7 +267,11 @@ export function KubeconfigSettings() {
               type="button"
               disabled={busy}
               className={buttonClass}
-              onClick={() => mutate(() => activateKubeconfig(null))}
+              onClick={() =>
+                void run(() =>
+                  switchKubeconfig(null, requestCurrentScrollTop()),
+                )
+              }
             >
               {t("kubeconfig.use")}
             </button>
@@ -267,7 +307,11 @@ export function KubeconfigSettings() {
                     aria-label={t("kubeconfig.useNamed", {
                       name: profile.name,
                     })}
-                    onClick={() => mutate(() => activateKubeconfig(profile.id))}
+                    onClick={() =>
+                      void run(() =>
+                        switchKubeconfig(profile.id, requestCurrentScrollTop()),
+                      )
+                    }
                   >
                     {t("kubeconfig.use")}
                   </button>

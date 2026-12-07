@@ -151,6 +151,7 @@ export function applyThemeMode(mode: ThemeMode) {
 interface SettingsStoreState extends PersistedSettings {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
+  kubeconfigEditorRequest: number;
 
   setThemeMode: (mode: ThemeMode) => void;
   setLanguage: (lang: LanguageMode) => void;
@@ -163,6 +164,7 @@ interface SettingsStoreState extends PersistedSettings {
   setLogShowTimestamp: (show: boolean) => void;
   resetLogStyle: () => void;
   openSettings: (tab?: SettingsTab) => void;
+  openKubeconfigEditor: () => void;
   closeSettings: () => void;
 }
 
@@ -186,6 +188,7 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   ...initial,
   settingsOpen: false,
   settingsTab: "general",
+  kubeconfigEditorRequest: 0,
 
   setThemeMode: (themeMode) => {
     set({ themeMode });
@@ -239,6 +242,12 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     set((s) => ({
       settingsOpen: true,
       settingsTab: tab ?? s.settingsTab,
+    })),
+  openKubeconfigEditor: () =>
+    set((state) => ({
+      settingsOpen: true,
+      settingsTab: "kubeconfig",
+      kubeconfigEditorRequest: state.kubeconfigEditorRequest + 1,
     })),
   closeSettings: () => set({ settingsOpen: false }),
 }));

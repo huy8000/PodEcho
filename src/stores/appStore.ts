@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  activateKubeconfig,
   addCustomNamespace,
   cancelRolloutTracking,
   checkDeploymentRestartPermission,
@@ -206,9 +207,19 @@ function updateTargetFromResources(
   return next;
 }
 
+interface ConnectionWorkspace {
+  tabs: LogTab[];
+  activeTabId: string | null;
+  activeNav: NavSection;
+  context: string;
+  namespace: string;
+}
+
 interface AppStoreState {
   envStatus: EnvironmentStatus | null;
   preferences: AppPreferences | null;
+  connectionWorkspaces: Map<number | null, ConnectionWorkspace>;
+  switchingKubeconfig: { id: number | null } | null;
   contexts: KubeContext[];
   selectedContext: string;
   namespaces: string[];
@@ -304,9 +315,10 @@ interface AppStoreState {
   forceShowLogSource: boolean;
 
   initialize: (preferences?: AppPreferences) => Promise<void>;
-  applyKubeconfigPreferences: (preferences: AppPreferences) => Promise<void>;
+  applyKubeconfigPreferences: (preferences: AppPreferences, currentScrollTop?: number) => void;
+  switchKubeconfig: (id: number | null, currentScrollTop?: number) => Promise<void>;
   updateKubectlPath: (path: string | null) => Promise<void>;
-  selectContext: (contextName: string) => Promise<void>;
+  selectContext: (contextName: string, preferredNamespace?: string) => Promise<void>;
   selectNamespace: (namespace: string) => Promise<void>;
   addManualNamespace: (namespace: string) => Promise<void>;
   refreshResources: () => Promise<void>;
@@ -440,6 +452,8 @@ function saveCurrentTabIntoList(
 export const useAppStore = create<AppStoreState>((set, get) => ({
   envStatus: null,
   preferences: null,
+  connectionWorkspaces: new Map(),
+  switchingKubeconfig: null,
   contexts: [],
   selectedContext: "",
   namespaces: [],
@@ -509,10 +523,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   initialize: async (preferences) => {
     const request = ++initializationRequest;
+    const workspace = preferences
+      ? get().connectionWorkspaces.get(preferences.activeKubeconfigId)
+      : undefined;
+    const previousEnv = get().envStatus;
     set({ loadingContexts: true, connectionError: null });
     try {
       const [envStatus, prefs] = await Promise.all([
-        checkEnvironment(),
+        preferences && previousEnv?.ok ? previousEnv : checkEnvironment(),
         preferences ?? getPreferences(),
       ]);
       if (request !== initializationRequest) return;
@@ -536,30 +554,77 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({ contexts, portForwards, loadingContexts: false });
       if (contexts.length === 0) return;
 
+      const restoredTab =
+        workspace?.activeNav === "session"
+          ? workspace.tabs.find((tab) => tab.id === workspace.activeTabId)
+          : undefined;
+      if (restoredTab && contexts.some((context) => context.name === restoredTab.context)) {
+        await get().switchTab(restoredTab.id);
+        return;
+      }
+
+      const remembered = workspace?.context || prefs.lastContext;
       const chosen =
-        (prefs.lastContext && contexts.some((c) => c.name === prefs.lastContext)
-          ? prefs.lastContext
-          : contexts.find((c) => c.isCurrent)?.name) ?? contexts[0].name;
-      await get().selectContext(chosen);
+        contexts.find((context) => context.name === remembered) ??
+        contexts.find((context) => context.isCurrent) ??
+        contexts[0];
+      if (workspace?.activeNav === "port_forwards") set({ activeNav: "port_forwards" });
+      await get().selectContext(
+        chosen.name,
+        workspace?.context === chosen.name ? workspace.namespace : undefined,
+      );
     } catch (err) {
       if (request !== initializationRequest) return;
       set({ loadingContexts: false, connectionError: asKubectlError(err) });
     }
   },
 
-  applyKubeconfigPreferences: async (preferences) => {
-    const currentId = get().preferences?.activeKubeconfigId ?? null;
-    if (currentId === preferences.activeKubeconfigId) {
-      set({ preferences });
+  switchKubeconfig: async (id, currentScrollTop) => {
+    const state = get();
+    if (state.switchingKubeconfig || state.preferences?.activeKubeconfigId === id) return;
+    set({ switchingKubeconfig: { id } });
+    try {
+      const preferences = await activateKubeconfig(id);
+      get().applyKubeconfigPreferences(preferences, currentScrollTop);
+    } finally {
+      set({ switchingKubeconfig: null });
+    }
+  },
+
+  applyKubeconfigPreferences: (preferences, currentScrollTop) => {
+    const state = get();
+    const currentId = state.preferences?.activeKubeconfigId ?? null;
+    const activeId = preferences.activeKubeconfigId;
+    const availableIds = new Set(preferences.kubeconfigs.map((profile) => profile.id));
+    const workspaces = new Map(
+      [...state.connectionWorkspaces].filter(
+        ([id]) => id === null || availableIds.has(id),
+      ),
+    );
+    if (currentId === activeId) {
+      set({ preferences, connectionWorkspaces: workspaces });
       return;
+    }
+    if (
+      (currentId === null || availableIds.has(currentId)) &&
+      state.selectedContext && state.selectedNamespace
+    ) {
+      workspaces.set(currentId, {
+        tabs: saveCurrentTabIntoList(state, currentScrollTop),
+        activeTabId: state.activeTabId,
+        activeNav: state.activeNav,
+        context: state.selectedContext,
+        namespace: state.selectedNamespace,
+      });
     }
     sourceRevision++;
     scopeSelection++;
     resourceRequest++;
     logRequest++;
-    setActiveKubeconfigSource(preferences.activeKubeconfigId);
+    setActiveKubeconfigSource(activeId);
     set({
       preferences,
+      connectionWorkspaces: workspaces,
       selectedContext: "",
       selectedNamespace: "",
       contexts: [],
@@ -570,7 +635,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       loadingResources: false,
       activeNav: "services",
       commandPaletteOpen: false,
-      tabs: [],
+      tabs: workspaces.get(activeId)?.tabs ?? [],
       activeTabId: null,
       activeStreamKey: null,
       selectedTarget: null,
@@ -599,7 +664,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       forceShowLogSource: false,
       copyToast: null,
     });
-    await get().initialize(preferences);
+    void get().initialize(preferences);
   },
 
   updateKubectlPath: async (path) => {
@@ -610,7 +675,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  selectContext: async (contextName) => {
+  selectContext: async (contextName, preferredNamespace) => {
     const selection = ++scopeSelection;
     resourceRequest++;
     const stopping = Promise.all([cancelRolloutTracking().catch(() => {}), stopLogStream()]);
@@ -650,7 +715,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const [nsResult] = await Promise.all([listNamespaces(contextName, defaultNs), stopping]);
       if (selection !== scopeSelection) return;
       const prefs = get().preferences;
-      const remembered = prefs?.lastNamespaceByContext?.[contextName];
+      const remembered = preferredNamespace || prefs?.lastNamespaceByContext?.[contextName];
       const chosenNs =
         (remembered && nsResult.namespaces.includes(remembered)
           ? remembered
@@ -866,6 +931,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   switchTab: async (tabId, currentScrollTop) => {
     const state = get();
+    const source = sourceRevision;
+    const isCurrent = () => source === sourceRevision && get().activeTabId === tabId;
     if (tabId === state.activeTabId) {
       set({ activeNav: "session" });
       return;
@@ -937,7 +1004,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const ctxObj = state.contexts.find((context) => context.name === targetTab.context);
       void listNamespaces(targetTab.context, ctxObj?.defaultNamespace ?? null)
         .then((result) => {
-          if (get().selectedContext !== targetTab.context) return;
+          if (source !== sourceRevision || get().selectedContext !== targetTab.context) return;
           set({
             namespaces: result.namespaces,
             namespacesRestricted: result.restricted,
@@ -952,11 +1019,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       void checkDeploymentRestartPermission(
         targetTab.context, targetTab.namespace, targetTab.selectedTarget.name,
       ).then((permission) => {
-        if (get().activeTabId === tabId) {
+        if (isCurrent()) {
           set({ restartPermission: permission, checkingRestartPermission: false });
         }
       }).catch(() => {
-        if (get().activeTabId === tabId) set({ checkingRestartPermission: false });
+        if (isCurrent()) set({ checkingRestartPermission: false });
       });
     }
 
@@ -967,7 +1034,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     await cancelRolloutTracking().catch(() => {});
-    if (get().activeTabId === tabId) await ensureActiveLogStream(get, set);
+    if (isCurrent()) await ensureActiveLogStream(get, set);
   },
 
   closeTab: async (tabId) => {
@@ -1627,9 +1694,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   createPortForward: async (req) => {
-    const selectedSource = sourceRevision;
+    const sourceId = get().preferences?.activeKubeconfigId ?? null;
+    const isActiveSource = () => (get().preferences?.activeKubeconfigId ?? null) === sourceId;
     const created = await startPortForward(req, (updated) => {
-      if (selectedSource !== sourceRevision) return;
+      if (!isActiveSource()) return;
       set((state) => {
         const idx = state.portForwards.findIndex((f) => f.id === updated.id);
         if (idx === -1) {
@@ -1640,7 +1708,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return { portForwards: next };
       });
     });
-    if (selectedSource !== sourceRevision) return;
+    if (!isActiveSource()) return;
     set((state) => ({
       portForwards: state.portForwards.some((f) => f.id === created.id)
         ? state.portForwards

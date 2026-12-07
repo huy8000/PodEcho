@@ -43,7 +43,7 @@ pub async fn add_kubeconfig(
     }
     validate_file(&next, Path::new(&path)).await?;
     next.add_kubeconfig(name, path)?;
-    commit(&state, next, false).await
+    commit(&state, next, None).await
 }
 
 #[tauri::command]
@@ -61,7 +61,7 @@ pub async fn rename_kubeconfig(
         .find(|profile| profile.id == id)
         .ok_or("找不到该 kubeconfig")?;
     profile.name = name;
-    commit(&state, next, false).await
+    commit(&state, next, None).await
 }
 
 #[tauri::command]
@@ -78,7 +78,7 @@ pub async fn activate_kubeconfig(
     if let Some(path) = next.active_kubeconfig_path() {
         validate_file(&next, &path).await?;
     }
-    commit(&state, next, true).await
+    commit(&state, next, None).await
 }
 
 #[tauri::command]
@@ -88,9 +88,8 @@ pub async fn remove_kubeconfig(
 ) -> Result<AppPreferences, String> {
     let _source = state.source_lock.write().await;
     let mut next = state.prefs.lock().await.clone();
-    let source_changed = next.active_kubeconfig_id == Some(id);
     next.remove_kubeconfig(id)?;
-    commit(&state, next, source_changed).await
+    commit(&state, next, Some(id)).await
 }
 
 fn profile_name(name: String) -> Result<String, String> {
@@ -122,15 +121,18 @@ async fn validate_file(prefs: &AppPreferences, path: &Path) -> Result<(), String
 async fn commit(
     state: &AppState,
     next: AppPreferences,
-    source_changed: bool,
+    removed_source: Option<u64>,
 ) -> Result<AppPreferences, String> {
-    // The caller holds the source write lock until all old workers have stopped.
+    // The caller holds the source write lock while foreground workers are stopped.
     let mut prefs = state.prefs.lock().await;
     state.persist(&next)?;
-    if source_changed {
+    if prefs.active_kubeconfig_id != next.active_kubeconfig_id {
         state.rollout_tracker.stop().await;
-        state.stream_manager.clear_sessions().await;
-        state.port_forward_manager.stop_all().await;
+        state.stream_manager.stop().await;
+    }
+    if let Some(id) = removed_source {
+        state.stream_manager.discard_source(id).await;
+        state.port_forward_manager.stop_source(id).await;
     }
     let view = next.frontend_view();
     *prefs = next;

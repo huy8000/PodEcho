@@ -44,6 +44,7 @@ enum SessionCommand {
 #[derive(Clone)]
 struct SessionBuffer {
     id: u64,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
     previous: bool,
@@ -84,10 +85,11 @@ impl LogStreamManager {
         self.stop_active().await;
     }
 
-    pub async fn clear_sessions(&self) {
-        let _lifecycle = self.lifecycle.lock().await;
-        self.stop_active().await;
-        self.buffers.lock().await.clear();
+    pub async fn discard_source(&self, source_id: u64) {
+        self.buffers
+            .lock()
+            .await
+            .retain(|buffer| buffer.source_id != Some(source_id));
     }
 
     async fn stop_active(&self) {
@@ -121,12 +123,12 @@ impl LogStreamManager {
         }
     }
 
-    async fn find_buffer(&self, id: u64) -> Option<Arc<Mutex<LogBuffer>>> {
+    async fn find_buffer(&self, source_id: Option<u64>, id: u64) -> Option<Arc<Mutex<LogBuffer>>> {
         self.buffers
             .lock()
             .await
             .iter()
-            .find(|buffer| buffer.id == id)
+            .find(|buffer| buffer.id == id && buffer.source_id == source_id)
             .map(|buffer| Arc::clone(&buffer.logs))
     }
 
@@ -136,6 +138,7 @@ impl LogStreamManager {
             .iter()
             .position(|buffer| {
                 Some(buffer.id) == request.resume_buffer_id
+                    && buffer.source_id == request.source_id
                     && buffer.context == request.context
                     && buffer.namespace == request.namespace
                     && !buffer.previous
@@ -145,6 +148,7 @@ impl LogStreamManager {
         let resumed = existing.is_some();
         let buffer = existing.unwrap_or_else(|| SessionBuffer {
             id: self.session_counter.fetch_add(1, Ordering::Relaxed),
+            source_id: request.source_id,
             context: request.context.clone(),
             namespace: request.namespace.clone(),
             previous: request.previous,
@@ -161,13 +165,14 @@ impl LogStreamManager {
 
     pub async fn extract_selection(
         &self,
+        source_id: Option<u64>,
         buffer_id: u64,
         start_id: u64,
         end_id: u64,
         criteria: &LogFilterCriteria,
         include_source: bool,
     ) -> Option<(String, CopySelectionResult)> {
-        let buffer = self.find_buffer(buffer_id).await?;
+        let buffer = self.find_buffer(source_id, buffer_id).await?;
         let result =
             buffer
                 .lock()
@@ -178,11 +183,12 @@ impl LogStreamManager {
 
     pub async fn get_same_container_context(
         &self,
+        source_id: Option<u64>,
         buffer_id: u64,
         anchor_id: u64,
         radius: usize,
     ) -> Option<ContextWindowResult> {
-        let buffer = self.find_buffer(buffer_id).await?;
+        let buffer = self.find_buffer(source_id, buffer_id).await?;
         let result = buffer
             .lock()
             .await
@@ -656,6 +662,7 @@ mod tests {
     async fn restores_log_selection_and_context_from_the_requested_buffer() {
         let manager = LogStreamManager::new();
         let mut request = LogStreamRequest {
+            source_id: Some(1),
             context: "cluster".into(),
             namespace: "test".into(),
             targets: Vec::new(),
@@ -667,7 +674,7 @@ mod tests {
         let first = manager
             .start_log_session(KubectlOptions::default(), request.clone(), |_| {})
             .await;
-        let buffer = manager.find_buffer(first).await.unwrap();
+        let buffer = manager.find_buffer(Some(1), first).await.unwrap();
         let first_entry = buffer.lock().await.push(
             None,
             "pod-a".into(),
@@ -678,7 +685,7 @@ mod tests {
         let second = manager
             .start_log_session(KubectlOptions::default(), request.clone(), |_| {})
             .await;
-        let buffer = manager.find_buffer(second).await.unwrap();
+        let buffer = manager.find_buffer(Some(1), second).await.unwrap();
         let other_entry = buffer.lock().await.push(
             None,
             "pod-b".into(),
@@ -689,7 +696,7 @@ mod tests {
         assert!(other_entry.id > first_entry.id);
         assert!(
             manager
-                .get_same_container_context(second, first_entry.id, 20)
+                .get_same_container_context(Some(1), second, first_entry.id, 20)
                 .await
                 .is_none()
         );
@@ -707,12 +714,13 @@ mod tests {
             if entries.len() == 1 && entries[0].id == first_entry.id)
         );
         let context = manager
-            .get_same_container_context(resumed, first_entry.id, 20)
+            .get_same_container_context(Some(1), resumed, first_entry.id, 20)
             .await
             .unwrap();
         assert_eq!(context.entries[0].message, "old line");
         let (text, _) = manager
             .extract_selection(
+                Some(1),
                 resumed,
                 first_entry.id,
                 other_entry.id,
@@ -723,6 +731,19 @@ mod tests {
             .unwrap();
         assert_eq!(text, "old line");
 
+        request.source_id = Some(2);
+        let other_source = manager
+            .start_log_session(KubectlOptions::default(), request.clone(), |_| {})
+            .await;
+        assert_ne!(other_source, first);
+        assert!(
+            manager
+                .get_same_container_context(Some(2), first, first_entry.id, 20)
+                .await
+                .is_none()
+        );
+
+        request.source_id = Some(1);
         request.namespace = "different".into();
         let different = manager
             .start_log_session(KubectlOptions::default(), request.clone(), |_| {})
@@ -734,7 +755,7 @@ mod tests {
                 .start_log_session(KubectlOptions::default(), request.clone(), |_| {})
                 .await;
         }
-        assert!(manager.find_buffer(first).await.is_none());
+        assert!(manager.find_buffer(Some(1), first).await.is_none());
     }
 
     #[test]
