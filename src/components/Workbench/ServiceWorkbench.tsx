@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ArrowLeft, ChevronRight, PanelLeftOpen, Star } from "lucide-react";
+import { ArrowLeft, ChevronRight, PanelLeftOpen, RefreshCw, Star } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import type { WorkloadItem } from "../../types/k8s";
@@ -33,10 +33,14 @@ export function ServiceWorkbench() {
     workbenchTab,
     sidebarCollapsed,
     pinnedTargets,
+    loadingResources,
+    loadingEvents,
     toggleSidebar,
     goBackInWorkbench,
     openTargetLogs,
     togglePinTarget,
+    refreshResources,
+    loadTargetEvents,
   } = useAppStore();
 
   const ownerWorkload = useMemo<WorkloadItem | null>(() => {
@@ -95,6 +99,8 @@ export function ServiceWorkbench() {
     selectedTarget.desiredReplicas ?? selectedTarget.pods.length;
   const readyCount = selectedTarget.readyReplicas ?? readyPodsCount;
   const hasHealthWarning = readyCount < desiredCount || totalRestarts > 0;
+  const isRefreshing =
+    loadingResources || (workbenchTab !== "logs" && loadingEvents);
 
   return (
     <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-window)]">
@@ -204,6 +210,25 @@ export function ServiceWorkbench() {
             <Star className={`h-3.5 w-3.5 ${isPinned ? "fill-current" : ""}`} />
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            void refreshResources().then(() => {
+              if (useAppStore.getState().workbenchTab !== "logs") {
+                void loadTargetEvents();
+              }
+            });
+          }}
+          disabled={isRefreshing}
+          className="flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          title={t("services.refreshTooltip")}
+        >
+          <RefreshCw
+            className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`}
+          />
+          <span>{t("common.refresh")}</span>
+        </button>
       </header>
 
       <RolloutStatusBanner />

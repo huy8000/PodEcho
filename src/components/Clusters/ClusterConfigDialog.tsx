@@ -371,7 +371,7 @@ export function ClusterConfigDialog() {
     clientKey: authType === "client_cert" ? clientKey : null,
     caCert: caCert.trim() || null,
     insecureSkipTlsVerify: insecureSkipTls,
-    defaultNamespace: defaultNs.trim() || null,
+    defaultNamespace: defaultNs.trim() || "default",
   });
 
   const handleTestConnection = async () => {

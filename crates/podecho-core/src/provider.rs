@@ -700,14 +700,13 @@ pub fn build_kubeconfig_yaml(
     yaml.push_str(&format!("  - name: {}\n    context:\n", q(safe_id)));
     yaml.push_str(&format!("      cluster: {}\n", q(safe_id)));
     yaml.push_str(&format!("      user: {}\n", q(&user_id)));
-    if let Some(ns) = config
+    let effective_ns = config
         .default_namespace
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        yaml.push_str(&format!("      namespace: {}\n", q(ns)));
-    }
+        .unwrap_or("default");
+    yaml.push_str(&format!("      namespace: {}\n", q(effective_ns)));
 
     yaml.push_str("users:\n");
     yaml.push_str(&format!("  - name: {}\n    user:\n", q(&user_id)));
@@ -975,6 +974,7 @@ mod tests {
         assert!(cert_yaml.contains("certificate-authority-data:"));
         assert!(cert_yaml.contains("client-certificate-data:"));
         assert!(cert_yaml.contains("client-key-data:"));
+        assert!(cert_yaml.contains("namespace: \"default\""));
         assert!(!cert_yaml.contains("-----BEGIN"));
     }
 

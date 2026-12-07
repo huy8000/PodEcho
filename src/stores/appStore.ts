@@ -58,7 +58,6 @@ import {
   type RestartPermissionStatus,
   type RolloutProgressEvent,
   type SelectedTarget,
-  type ServicesViewMode,
   type StreamStatus,
   type WorkbenchTab,
   type WorkloadKind,
@@ -240,7 +239,6 @@ interface AppStoreState {
 
   // OrbStack 风格主导航与工作台视图
   activeNav: NavSection;
-  servicesViewMode: ServicesViewMode;
   workbenchTab: WorkbenchTab;
 
   // 左侧垂直会话列表（无空白占位页）
@@ -336,7 +334,6 @@ interface AppStoreState {
 
   // 导航与会话操作
   navigateTo: (nav: Exclude<NavSection, "session">, currentScrollTop?: number) => void;
-  setServicesViewMode: (mode: ServicesViewMode) => void;
   goBackToOverview: (currentScrollTop?: number) => void;
   goBackInWorkbench: (currentScrollTop?: number) => void;
   setWorkbenchTab: (tab: WorkbenchTab) => void;
@@ -480,7 +477,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   commandPaletteOpen: false,
 
   activeNav: "services",
-  servicesViewMode: "workloads",
   workbenchTab: "overview",
 
   tabs: [],
@@ -851,7 +847,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
 
     const ctxObj = get().contexts.find((c) => c.name === contextName);
-    const defaultNs = ctxObj?.defaultNamespace ?? null;
+    const defaultNs = ctxObj?.defaultNamespace || "default";
 
     try {
       const [nsResult] = await Promise.all([listNamespaces(contextName, defaultNs), stopping]);
@@ -863,7 +859,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ? remembered
           : defaultNs && nsResult.namespaces.includes(defaultNs)
             ? defaultNs
-            : nsResult.namespaces[0]) ?? "default";
+            : nsResult.namespaces.includes("default")
+              ? "default"
+              : nsResult.namespaces[0]) ?? "default";
 
       set({
         namespaces: nsResult.namespaces,
@@ -1005,8 +1003,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  setServicesViewMode: (mode) => set({ servicesViewMode: mode }),
-
   goBackToOverview: (currentScrollTop) => {
     get().navigateTo("services", currentScrollTop);
   },
@@ -1144,7 +1140,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     if (targetTab.context !== state.selectedContext) {
       const ctxObj = state.contexts.find((context) => context.name === targetTab.context);
-      void listNamespaces(targetTab.context, ctxObj?.defaultNamespace ?? null)
+      void listNamespaces(targetTab.context, ctxObj?.defaultNamespace || "default")
         .then((result) => {
           if (source !== sourceRevision || get().selectedContext !== targetTab.context) return;
           set({

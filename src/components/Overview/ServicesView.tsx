@@ -4,13 +4,11 @@ import {
   ArrowRightLeft,
   Copy,
   FileText,
-  History,
   PanelLeftOpen,
   RefreshCw,
   RotateCw,
   ScrollText,
   Search,
-  ShieldAlert,
   Star,
   WifiOff,
   X,
@@ -52,13 +50,6 @@ function formatShortImage(image: string | undefined): string {
   if (!image) return "-";
   const slashIdx = image.lastIndexOf("/");
   return slashIdx !== -1 ? image.slice(slashIdx + 1) : image;
-}
-
-function shortDigest(imageId: string | null | undefined): string | null {
-  if (!imageId) return null;
-  const idx = imageId.indexOf("sha256:");
-  if (idx !== -1) return imageId.slice(idx, idx + 15);
-  return imageId.slice(0, 14);
 }
 
 function getAbnormalReason(pods: PodItem[]): string | null {
@@ -122,11 +113,9 @@ export function ServicesView() {
     loadingResources,
     connectionError,
     sidebarCollapsed,
-    servicesViewMode,
     pinnedTargets,
     copyToast,
     toggleSidebar,
-    setServicesViewMode,
     refreshResources,
     openTargetLogs,
     openPortForwardForTarget,
@@ -203,8 +192,6 @@ export function ServicesView() {
     return list;
   }, [resources]);
 
-  const pods = resources?.allPods ?? [];
-
   const filteredWorkloads = useMemo(() => {
     const q = query.trim().toLowerCase();
     return workloadRows.filter((r) => {
@@ -218,47 +205,8 @@ export function ServicesView() {
     });
   }, [workloadRows, query, onlyAbnormal]);
 
-  const filteredPods = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = pods.filter((p) => {
-      const abnormal =
-        p.readyContainers < p.totalContainers ||
-        p.restartCount > 0 ||
-        getAbnormalReason([p]) !== null;
-      if (onlyAbnormal && !abnormal) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        (p.ownerName?.toLowerCase().includes(q) ?? false) ||
-        p.containers.some((c) => c.image.toLowerCase().includes(q))
-      );
-    });
-
-    return [...list].sort((a, b) => {
-      const aBad =
-        a.readyContainers < a.totalContainers ||
-        a.restartCount > 0 ||
-        getAbnormalReason([a]) !== null;
-      const bBad =
-        b.readyContainers < b.totalContainers ||
-        b.restartCount > 0 ||
-        getAbnormalReason([b]) !== null;
-      if (aBad !== bBad) return aBad ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
-  }, [pods, query, onlyAbnormal]);
-
-  const totalCount =
-    servicesViewMode === "workloads" ? workloadRows.length : pods.length;
-  const abnormalCount =
-    servicesViewMode === "workloads"
-      ? workloadRows.filter((r) => r.isUnhealthy).length
-      : pods.filter(
-          (p) =>
-            p.readyContainers < p.totalContainers ||
-            p.restartCount > 0 ||
-            getAbnormalReason([p]) !== null,
-        ).length;
+  const totalCount = workloadRows.length;
+  const abnormalCount = workloadRows.filter((r) => r.isUnhealthy).length;
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-window)]">
@@ -291,32 +239,6 @@ export function ServicesView() {
               {selectedContext} / {selectedNamespace || "-"}
             </span>
           )}
-
-          {/* 按服务 / 全部 Pod 视角切换 */}
-          <div className="flex h-7 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => setServicesViewMode("workloads")}
-              className={`rounded-md px-2.5 py-0.5 transition ${
-                servicesViewMode === "workloads"
-                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {t("services.byService")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setServicesViewMode("pods")}
-              className={`rounded-md px-2.5 py-0.5 transition ${
-                servicesViewMode === "pods"
-                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {t("services.allPods", { count: pods.length })}
-            </button>
-          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -331,11 +253,7 @@ export function ServicesView() {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={
-                servicesViewMode === "workloads"
-                  ? t("services.searchService")
-                  : t("services.searchPod")
-              }
+              placeholder={t("services.searchService")}
               className="min-w-0 flex-1 bg-transparent px-1.5 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
             />
             {query && (
@@ -431,8 +349,7 @@ export function ServicesView() {
               <div className="py-20 text-center text-xs text-[var(--text-muted)]">
                 {t("services.loading")}
               </div>
-            ) : servicesViewMode === "workloads" ? (
-              filteredWorkloads.length === 0 ? (
+            ) : filteredWorkloads.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-16 text-center text-xs text-[var(--text-muted)]">
                   {workloadRows.length === 0
                     ? t("services.emptyWorkloads")
@@ -754,356 +671,6 @@ export function ServicesView() {
                     </tbody>
                   </table>
                 </div>
-              )
-            ) : resources?.podsState.status === "forbidden" ? (
-              <div className="flex items-start gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-xs text-[var(--status-warn)]">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                <div>
-                  <div className="font-medium">{t("services.podsForbidden")}</div>
-                  <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-                    {resources.podsState.data}
-                  </p>
-                </div>
-              </div>
-            ) : filteredPods.length === 0 ? (
-              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-16 text-center text-xs text-[var(--text-muted)]">
-                {pods.length === 0
-                  ? t("services.emptyPods")
-                  : t("services.emptyPodsFiltered")}
-              </div>
-            ) : (
-              <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-window)]/60 text-[11px] font-medium text-[var(--text-muted)]">
-                      <th className="py-2.5 pl-4 pr-3 font-medium">
-                        {t("services.col.podName")}
-                      </th>
-                      <th className="px-3 py-2.5 font-medium">
-                        {t("services.col.owner")}
-                      </th>
-                      <th className="w-36 px-3 py-2.5 font-medium">
-                        {t("services.col.status")}
-                      </th>
-                      <th className="w-16 px-3 py-2.5 font-medium">
-                        {t("services.col.restarts")}
-                      </th>
-                      <th className="px-3 py-2.5 font-medium">
-                        {t("services.col.imageAndVersion")}
-                      </th>
-                      <th className="w-[176px] py-2.5 pl-3 pr-4 font-medium">
-                        {t("services.col.actions")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-subtle)]">
-                    {filteredPods.map((pod) => {
-                      const reason = getAbnormalReason([pod]);
-                      const firstContainer = pod.containers[0];
-                      const digest = shortDigest(firstContainer?.imageId);
-                      const firstPort =
-                        pod.containers.flatMap((c) => c.ports)[0]
-                          ?.containerPort ?? null;
-                      const isPinned = pinnedTargets.some(
-                        (p) =>
-                          p.context === selectedContext &&
-                          p.namespace === selectedNamespace &&
-                          p.kind === "Pod" &&
-                          p.name === pod.name,
-                      );
-
-                      return (
-                        <tr
-                          key={pod.uid}
-                          onClick={() =>
-                            void openTargetLogs({
-                              uid: pod.uid,
-                              kind: "Pod",
-                              name: pod.name,
-                              pods: [pod],
-                              relatedUids: [pod.uid],
-                              desiredReplicas: pod.totalContainers,
-                              readyReplicas: pod.readyContainers,
-                              podName: pod.name,
-                            })
-                          }
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            const items: ContextMenuItem[] = [
-                              {
-                                key: "details",
-                                label: t("ctxMenu.viewDetails"),
-                                icon: <FileText className="h-3.5 w-3.5" />,
-                                onClick: () =>
-                                  void openTargetLogs({
-                                    uid: pod.uid,
-                                    kind: "Pod",
-                                    name: pod.name,
-                                    pods: [pod],
-                                    relatedUids: [pod.uid],
-                                    desiredReplicas: pod.totalContainers,
-                                    readyReplicas: pod.readyContainers,
-                                    podName: pod.name,
-                                  }),
-                              },
-                              {
-                                key: "logs",
-                                label: t("ctxMenu.viewLogs"),
-                                icon: <ScrollText className="h-3.5 w-3.5" />,
-                                onClick: () =>
-                                  void openTargetLogs({
-                                    uid: pod.uid,
-                                    kind: "Pod",
-                                    name: pod.name,
-                                    pods: [pod],
-                                    relatedUids: [pod.uid],
-                                    desiredReplicas: pod.totalContainers,
-                                    readyReplicas: pod.readyContainers,
-                                    podName: pod.name,
-                                    initialTab: "logs",
-                                  }),
-                              },
-                            ];
-
-                            if (pod.restartCount > 0) {
-                              items.push({
-                                key: "prev-logs",
-                                label: t("ctxMenu.previousLogs"),
-                                icon: <History className="h-3.5 w-3.5" />,
-                                onClick: () =>
-                                  void openTargetLogs({
-                                    uid: pod.uid,
-                                    kind: "Pod",
-                                    name: pod.name,
-                                    pods: [pod],
-                                    relatedUids: [pod.uid],
-                                    desiredReplicas: pod.totalContainers,
-                                    readyReplicas: pod.readyContainers,
-                                    podName: pod.name,
-                                    previousMode: true,
-                                    initialTab: "logs",
-                                  }),
-                              });
-                            }
-
-                            items.push(
-                              {
-                                key: "pf",
-                                label: t("ctxMenu.portForward"),
-                                icon: <ArrowRightLeft className="h-3.5 w-3.5" />,
-                                onClick: () =>
-                                  openPortForwardForTarget({
-                                    targetKind: "pod",
-                                    targetName: pod.name,
-                                    remotePort: firstPort,
-                                  }),
-                              },
-                              {
-                                key: "pin",
-                                label: isPinned
-                                  ? t("sidebar.unpin")
-                                  : t("services.pin"),
-                                icon: <Star className="h-3.5 w-3.5" />,
-                                onClick: () =>
-                                  void togglePinTarget({
-                                    context: selectedContext,
-                                    namespace: selectedNamespace,
-                                    kind: "Pod",
-                                    name: pod.name,
-                                  }),
-                              },
-                              {
-                                key: "copy",
-                                label: t("ctxMenu.copyName"),
-                                icon: <Copy className="h-3.5 w-3.5" />,
-                                onClick: () =>
-                                  void copyTextToClipboard(
-                                    pod.name,
-                                    t("ctxMenu.copiedName", { name: pod.name }),
-                                  ),
-                              },
-                              { type: "divider", key: "div-restart" },
-                              {
-                                key: "restart",
-                                label: t("restart.menu"),
-                                icon: <RotateCw className="h-3.5 w-3.5" />,
-                                danger: true,
-                                onClick: () =>
-                                  openRestartDialog({
-                                    context: selectedContext,
-                                    namespace: selectedNamespace,
-                                    kind: "Pod",
-                                    name: pod.name,
-                                    uid: pod.uid,
-                                    pods: [pod],
-                                  }),
-                              },
-                            );
-
-                            setMenuState({
-                              x: e.clientX,
-                              y: e.clientY,
-                              items,
-                            });
-                          }}
-                          className="group cursor-pointer transition hover:bg-[var(--bg-hover)]/65"
-                        >
-                          <td className="max-w-[280px] py-2.5 pl-4 pr-3">
-                            <div className="flex items-center gap-2.5">
-                              <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${
-                                  reason
-                                    ? "bg-[var(--status-danger)]"
-                                    : pod.readyContainers < pod.totalContainers
-                                      ? "bg-[var(--status-warn)]"
-                                      : "bg-[var(--status-ok)]"
-                                }`}
-                              />
-                              <span
-                                className="font-mono-log min-w-0 truncate font-medium text-[var(--text-primary)]"
-                                title={pod.name}
-                              >
-                                {pod.name}
-                              </span>
-                            </div>
-                          </td>
-
-                          <td className="max-w-[200px] px-3 py-2.5 text-[11px] text-[var(--text-secondary)]">
-                            <span
-                              className="block truncate"
-                              title={
-                                pod.ownerKind && pod.ownerName
-                                  ? `${pod.ownerKind}/${pod.ownerName}`
-                                  : t("services.standalonePod")
-                              }
-                            >
-                              {pod.ownerKind && pod.ownerName
-                                ? `${pod.ownerKind}/${pod.ownerName}`
-                                : t("services.standalonePod")}
-                            </span>
-                          </td>
-
-                          <td className="px-3 py-2.5">
-                            <div className="flex items-center gap-1.5 whitespace-nowrap">
-                              <span className="font-mono-log text-[11px] text-[var(--text-primary)]">
-                                {pod.phase} · {pod.readyContainers}/
-                                {pod.totalContainers}
-                              </span>
-                              {reason && (
-                                <span className="rounded bg-[var(--bg-log-error)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-danger)]">
-                                  {reason}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-
-                          <td className="px-3 py-2.5">
-                            <span
-                              className={`font-mono-log ${
-                                pod.restartCount > 0
-                                  ? "font-semibold text-[var(--status-warn)]"
-                                  : "text-[var(--text-muted)]"
-                              }`}
-                            >
-                              {pod.restartCount}
-                            </span>
-                          </td>
-
-                          <td className="max-w-[240px] px-3 py-2.5">
-                            <div className="flex items-center gap-1.5 truncate">
-                              <span
-                                className="font-mono-log truncate text-[11px] text-[var(--text-secondary)]"
-                                title={firstContainer?.image ?? "-"}
-                              >
-                                {formatShortImage(firstContainer?.image)}
-                              </span>
-                              {digest && (
-                                <span
-                                  className="font-mono-log shrink-0 rounded bg-[var(--bg-window)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]"
-                                  title={firstContainer?.imageId ?? undefined}
-                                >
-                                  {digest}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-
-                          <td
-                            className="py-2 pl-3 pr-4"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void openTargetLogs({
-                                    uid: pod.uid,
-                                    kind: "Pod",
-                                    name: pod.name,
-                                    pods: [pod],
-                                    relatedUids: [pod.uid],
-                                    desiredReplicas: pod.totalContainers,
-                                    readyReplicas: pod.readyContainers,
-                                    podName: pod.name,
-                                    initialTab: "logs",
-                                  })
-                                }
-                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
-                              >
-                                <ScrollText className="h-3 w-3 shrink-0" />
-                                <span>{t("services.logs")}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openPortForwardForTarget({
-                                    targetKind: "pod",
-                                    targetName: pod.name,
-                                    remotePort: firstPort,
-                                  })
-                                }
-                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                              >
-                                <ArrowRightLeft className="h-3 w-3 shrink-0" />
-                                <span>{t("services.forward")}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void togglePinTarget({
-                                    context: selectedContext,
-                                    namespace: selectedNamespace,
-                                    kind: "Pod",
-                                    name: pod.name,
-                                  })
-                                }
-                                className={`rounded-md p-1 transition ${
-                                  isPinned
-                                    ? "text-amber-500"
-                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-window)] hover:text-[var(--text-primary)]"
-                                }`}
-                                title={
-                                  isPinned
-                                    ? t("sidebar.unpin")
-                                    : t("services.pin")
-                                }
-                              >
-                                <Star
-                                  className={`h-3.5 w-3.5 ${
-                                    isPinned ? "fill-current" : ""
-                                  }`}
-                                />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
             )}
           </div>
         )}
