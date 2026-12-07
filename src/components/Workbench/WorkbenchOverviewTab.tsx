@@ -9,6 +9,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
+import type { WorkloadItem } from "../../types/k8s";
 
 function shortDigest(imageId: string | null): string | null {
   if (!imageId) return null;
@@ -22,8 +23,10 @@ export function WorkbenchOverviewTab() {
     selectedContext,
     selectedNamespace,
     selectedTarget,
+    resources,
     eventsState,
     setWorkbenchTab,
+    openTargetLogs,
     switchPodOrContainer,
     setPreviousMode,
     openPortForwardForTarget,
@@ -34,6 +37,39 @@ export function WorkbenchOverviewTab() {
     if (eventsState?.status !== "loaded") return 0;
     return eventsState.data.filter((e) => e.eventType === "Warning").length;
   }, [eventsState]);
+
+  const ownerWorkload = useMemo<WorkloadItem | null>(() => {
+    if (
+      !selectedTarget ||
+      selectedTarget.kind !== "Pod" ||
+      selectedTarget.pods.length !== 1 ||
+      !resources
+    ) {
+      return null;
+    }
+    const pod = selectedTarget.pods[0];
+    if (!pod.ownerKind || !pod.ownerName) return null;
+    if (
+      pod.ownerKind === "Deployment" &&
+      resources.deployments.status === "loaded"
+    ) {
+      return (
+        resources.deployments.data.find((d) => d.name === pod.ownerName) ?? null
+      );
+    }
+    if (
+      pod.ownerKind === "StatefulSet" &&
+      resources.statefulsets.status === "loaded"
+    ) {
+      return (
+        resources.statefulsets.data.find((s) => s.name === pod.ownerName) ?? null
+      );
+    }
+    if (pod.ownerKind === "Job" && resources.jobs.status === "loaded") {
+      return resources.jobs.data.find((j) => j.name === pod.ownerName) ?? null;
+    }
+    return null;
+  }, [selectedTarget, resources]);
 
   if (!selectedTarget) return null;
 
@@ -107,6 +143,21 @@ export function WorkbenchOverviewTab() {
                   ? `${singlePod.ownerKind}/${singlePod.ownerName}`
                   : "独立 Pod"
                 : `${selectedTarget.kind} · ${selectedTarget.pods.length} Pod`
+            }
+            onClick={
+              ownerWorkload
+                ? () =>
+                    void openTargetLogs({
+                      uid: ownerWorkload.uid,
+                      kind: ownerWorkload.kind,
+                      name: ownerWorkload.name,
+                      pods: ownerWorkload.pods,
+                      relatedUids: ownerWorkload.relatedUids,
+                      desiredReplicas: ownerWorkload.desiredReplicas,
+                      readyReplicas: ownerWorkload.readyReplicas,
+                      initialTab: "overview",
+                    })
+                : undefined
             }
           />
           <SummaryCard
@@ -232,17 +283,38 @@ export function WorkbenchOverviewTab() {
                         {pod.phase} · {pod.readyContainers}/{pod.totalContainers} 就绪
                       </span>
                       {selectedTarget.pods.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWorkbenchTab("logs");
-                            void switchPodOrContainer(pod.name);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
-                        >
-                          <ScrollText className="h-3 w-3" />
-                          <span>该副本日志</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void openTargetLogs({
+                                uid: pod.uid,
+                                kind: "Pod",
+                                name: pod.name,
+                                pods: [pod],
+                                relatedUids: [pod.uid],
+                                desiredReplicas: pod.totalContainers,
+                                readyReplicas: pod.readyContainers,
+                                podName: pod.name,
+                                initialTab: "overview",
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                          >
+                            <span>详情</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWorkbenchTab("logs");
+                              void switchPodOrContainer(pod.name);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
+                          >
+                            <ScrollText className="h-3 w-3" />
+                            <span>该副本日志</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -414,11 +486,13 @@ function SummaryCard({
   value,
   badge,
   tone = "neutral",
+  onClick,
 }: {
   label: string;
   value: string;
   badge?: string | null;
   tone?: "ok" | "warn" | "danger" | "neutral";
+  onClick?: () => void;
 }) {
   const dotClass =
     tone === "ok"
@@ -429,8 +503,12 @@ function SummaryCard({
           ? "bg-[var(--status-danger)]"
           : null;
 
-  return (
-    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+  const cls = `rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-left ${
+    onClick ? "cursor-pointer transition hover:border-[var(--border-strong)]" : ""
+  }`;
+
+  const inner = (
+    <>
       <div className="text-[11px] text-[var(--text-muted)]">{label}</div>
       <div className="mt-1 flex items-center gap-1.5">
         {dotClass && <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />}
@@ -443,6 +521,15 @@ function SummaryCard({
           {badge}
         </div>
       )}
-    </div>
+    </>
   );
+
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={cls}>
+        {inner}
+      </button>
+    );
+  }
+  return <div className={cls}>{inner}</div>;
 }

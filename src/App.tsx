@@ -2,9 +2,8 @@ import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { CommandPalette } from "./components/CommandPalette/CommandPalette";
 import { EnvBanner } from "./components/EnvBanner/EnvBanner";
-import { PodsView } from "./components/Overview/PodsView";
 import { PortForwardsView } from "./components/Overview/PortForwardsView";
-import { WorkloadsView } from "./components/Overview/WorkloadsView";
+import { ServicesView } from "./components/Overview/ServicesView";
 import { Sidebar } from "./components/Sidebar/Sidebar";
 import { ServiceWorkbench } from "./components/Workbench/ServiceWorkbench";
 import { useAppStore } from "./stores/appStore";
@@ -31,7 +30,7 @@ export function App() {
     updateKubectlPath,
     toggleSidebar,
     setCommandPaletteOpen,
-    goBackToOverview,
+    goBackInWorkbench,
     closeTab,
     switchTabByIndex,
   } = useAppStore();
@@ -61,7 +60,7 @@ export function App() {
         const st = useAppStore.getState();
         if (st.activeNav === "session") {
           e.preventDefault();
-          goBackToOverview(readScrollTop());
+          goBackInWorkbench(readScrollTop());
         }
       } else if (key >= "1" && key <= "9") {
         e.preventDefault();
@@ -103,7 +102,7 @@ export function App() {
   }, [
     setCommandPaletteOpen,
     toggleSidebar,
-    goBackToOverview,
+    goBackInWorkbench,
     closeTab,
     switchTabByIndex,
   ]);
@@ -126,8 +125,7 @@ export function App() {
       ) : (
         <>
           {!sidebarCollapsed && <Sidebar />}
-          {activeNav === "workloads" && <WorkloadsView />}
-          {activeNav === "pods" && <PodsView />}
+          {activeNav === "services" && <ServicesView />}
           {activeNav === "port_forwards" && <PortForwardsView />}
           {activeNav === "session" && <ServiceWorkbench />}
           <CommandPalette />

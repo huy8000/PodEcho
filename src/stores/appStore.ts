@@ -44,7 +44,6 @@ import {
   type LogTab,
   type NamespaceResourcesSnapshot,
   type NavSection,
-  type OverviewNavSection,
   type PinnedTarget,
   type PodItem,
   type PortForwardEntry,
@@ -54,6 +53,7 @@ import {
   type RestartPermissionStatus,
   type RolloutProgressEvent,
   type SelectedTarget,
+  type ServicesViewMode,
   type StreamStatus,
   type WorkbenchTab,
   type WorkloadKind,
@@ -155,7 +155,7 @@ interface AppStoreState {
 
   // OrbStack 风格主导航与工作台视图
   activeNav: NavSection;
-  lastOverviewNav: OverviewNavSection;
+  servicesViewMode: ServicesViewMode;
   workbenchTab: WorkbenchTab;
 
   // 左侧垂直会话列表（无空白占位页）
@@ -224,7 +224,9 @@ interface AppStoreState {
 
   // 导航与会话操作
   navigateTo: (nav: Exclude<NavSection, "session">, currentScrollTop?: number) => void;
+  setServicesViewMode: (mode: ServicesViewMode) => void;
   goBackToOverview: (currentScrollTop?: number) => void;
+  goBackInWorkbench: (currentScrollTop?: number) => void;
   setWorkbenchTab: (tab: WorkbenchTab) => void;
   duplicateTab: (tabId: string, currentScrollTop?: number) => Promise<void>;
   switchTab: (tabId: string, currentScrollTop?: number) => Promise<void>;
@@ -364,8 +366,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   sidebarCollapsed: false,
   commandPaletteOpen: false,
 
-  activeNav: "workloads",
-  lastOverviewNav: "workloads",
+  activeNav: "services",
+  servicesViewMode: "workloads",
   workbenchTab: "overview",
 
   tabs: [],
@@ -470,7 +472,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await cancelRolloutTracking().catch(() => {});
     await stopLogStream();
     const curNav = get().activeNav;
-    const nextNav = curNav === "session" ? get().lastOverviewNav : curNav;
+    const nextNav = curNav === "session" ? "services" : curNav;
     set({
       selectedContext: contextName,
       selectedNamespace: "",
@@ -532,7 +534,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await cancelRolloutTracking().catch(() => {});
     await stopLogStream();
     const curNav = get().activeNav;
-    const nextNav = curNav === "session" ? get().lastOverviewNav : curNav;
+    const nextNav = curNav === "session" ? "services" : curNav;
     set({
       selectedNamespace: namespace,
       selectedTarget: null,
@@ -617,16 +619,36 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       tabs: savedTabs,
       activeNav: nav,
-      lastOverviewNav:
-        nav === "workloads" || nav === "pods" ? nav : state.lastOverviewNav,
     });
     if (nav === "port_forwards") {
       void get().loadServices();
     }
   },
 
+  setServicesViewMode: (mode) => set({ servicesViewMode: mode }),
+
   goBackToOverview: (currentScrollTop) => {
-    get().navigateTo(get().lastOverviewNav, currentScrollTop);
+    get().navigateTo("services", currentScrollTop);
+  },
+
+  goBackInWorkbench: (currentScrollTop) => {
+    const state = get();
+    if (state.workbenchTab !== "overview") {
+      const savedTabs = state.activeTabId
+        ? saveCurrentTabIntoList(state, currentScrollTop)
+        : state.tabs;
+      set({
+        tabs: savedTabs.map((t) =>
+          t.id === state.activeTabId ? { ...t, workbenchTab: "overview" } : t,
+        ),
+        workbenchTab: "overview",
+      });
+      if (state.selectedTarget && !state.eventsState) {
+        void get().loadTargetEvents();
+      }
+      return;
+    }
+    get().goBackToOverview(currentScrollTop);
   },
 
   setWorkbenchTab: (tab) => {
@@ -848,7 +870,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         tabs: [],
         activeTabId: null,
         activeStreamKey: null,
-        activeNav: state.lastOverviewNav,
+        activeNav: "services",
         selectedTarget: null,
         logs: [],
         droppedCount: 0,

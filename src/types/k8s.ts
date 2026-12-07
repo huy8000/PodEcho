@@ -321,8 +321,8 @@ export interface SelectedTarget {
   previousMode: boolean;
 }
 
-export type NavSection = "workloads" | "pods" | "port_forwards" | "session";
-export type OverviewNavSection = "workloads" | "pods";
+export type NavSection = "services" | "port_forwards" | "session";
+export type ServicesViewMode = "workloads" | "pods";
 export type WorkbenchTab = "overview" | "logs" | "events" | "config";
 
 export interface PortForwardPrefill {

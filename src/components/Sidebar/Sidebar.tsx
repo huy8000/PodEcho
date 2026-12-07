@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   ArrowRightLeft,
-  Box,
   CopyPlus,
   Layers,
   PanelLeftClose,
@@ -99,8 +98,6 @@ export function Sidebar() {
       resources.jobs.status === "loaded" ? resources.jobs.data.length : 0;
     return deps + sts + jobs + resources.standalonePods.length;
   }, [resources]);
-
-  const podsCount = resources?.allPods.length ?? 0;
 
   const activeForwardsCount = useMemo(
     () =>
@@ -232,18 +229,11 @@ export function Sidebar() {
       <div className="scroller flex-1 overflow-y-auto px-2 pb-2">
         <nav className="space-y-0.5" aria-label="主导航">
           <NavRow
-            active={activeNav === "workloads"}
+            active={activeNav === "services"}
             icon={<Layers className="h-3.5 w-3.5" />}
-            label="工作负载"
+            label="服务"
             badge={resources ? String(workloadCount) : undefined}
-            onClick={() => navigateTo("workloads", requestCurrentScrollTop())}
-          />
-          <NavRow
-            active={activeNav === "pods"}
-            icon={<Box className="h-3.5 w-3.5" />}
-            label="Pods"
-            badge={resources ? String(podsCount) : undefined}
-            onClick={() => navigateTo("pods", requestCurrentScrollTop())}
+            onClick={() => navigateTo("services", requestCurrentScrollTop())}
           />
           <NavRow
             active={activeNav === "port_forwards"}

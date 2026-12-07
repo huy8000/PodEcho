@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRightLeft,
+  ChevronRight,
   CopyPlus,
   MoreHorizontal,
   PanelLeftOpen,
@@ -10,12 +11,12 @@ import {
   Star,
 } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
-import type { WorkbenchTab } from "../../types/k8s";
+import type { WorkbenchTab, WorkloadItem } from "../../types/k8s";
 import { RolloutConfirmDialog } from "../Inspector/RolloutConfirmDialog";
 import { RolloutStatusBanner } from "../Inspector/RolloutStatusBanner";
 import { RuntimeConfigTab } from "../Inspector/RuntimeConfigTab";
-import { WorkloadsView } from "../Overview/WorkloadsView";
 import { ContextWindowDialog } from "../LogViewer/ContextWindowDialog";
+import { ServicesView } from "../Overview/ServicesView";
 import { LogStreamView } from "./LogStreamView";
 import { WorkbenchEventsTab } from "./WorkbenchEventsTab";
 import { WorkbenchOverviewTab } from "./WorkbenchOverviewTab";
@@ -32,11 +33,18 @@ function readScrollTop(): number {
   return current;
 }
 
+const SUBVIEW_LABEL: Record<Exclude<WorkbenchTab, "overview">, string> = {
+  logs: "日志",
+  events: "事件",
+  config: "配置与镜像",
+};
+
 export function ServiceWorkbench() {
   const {
     selectedContext,
     selectedNamespace,
     selectedTarget,
+    resources,
     workbenchTab,
     sidebarCollapsed,
     activeTabId,
@@ -44,8 +52,8 @@ export function ServiceWorkbench() {
     restartPermission,
     checkingRestartPermission,
     toggleSidebar,
-    goBackToOverview,
-    setWorkbenchTab,
+    goBackInWorkbench,
+    openTargetLogs,
     togglePinTarget,
     openPortForwardForTarget,
     duplicateTab,
@@ -67,8 +75,41 @@ export function ServiceWorkbench() {
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [moreOpen]);
 
+  const ownerWorkload = useMemo<WorkloadItem | null>(() => {
+    if (
+      !selectedTarget ||
+      selectedTarget.kind !== "Pod" ||
+      selectedTarget.pods.length !== 1 ||
+      !resources
+    ) {
+      return null;
+    }
+    const pod = selectedTarget.pods[0];
+    if (!pod.ownerKind || !pod.ownerName) return null;
+    if (
+      pod.ownerKind === "Deployment" &&
+      resources.deployments.status === "loaded"
+    ) {
+      return (
+        resources.deployments.data.find((d) => d.name === pod.ownerName) ?? null
+      );
+    }
+    if (
+      pod.ownerKind === "StatefulSet" &&
+      resources.statefulsets.status === "loaded"
+    ) {
+      return (
+        resources.statefulsets.data.find((s) => s.name === pod.ownerName) ?? null
+      );
+    }
+    if (pod.ownerKind === "Job" && resources.jobs.status === "loaded") {
+      return resources.jobs.data.find((j) => j.name === pod.ownerName) ?? null;
+    }
+    return null;
+  }, [selectedTarget, resources]);
+
   if (!selectedTarget) {
-    return <WorkloadsView />;
+    return <ServicesView />;
   }
 
   const isPinned = pinnedTargets.some(
@@ -97,14 +138,13 @@ export function ServiceWorkbench() {
 
   return (
     <div className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
-      {/* 单层极简工作台顶栏 */}
+      {/* 单层极简顶栏（无冗余页签切换） */}
       <header
         data-tauri-drag-region
         className={`flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 ${
           sidebarCollapsed ? "pl-[76px]" : "pl-3"
         }`}
       >
-        {/* 左侧：返回 + 服务身份 + 星标 */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {sidebarCollapsed && (
             <button
@@ -119,15 +159,44 @@ export function ServiceWorkbench() {
 
           <button
             type="button"
-            onClick={() => goBackToOverview(readScrollTop())}
+            onClick={() => goBackInWorkbench(readScrollTop())}
             className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            title="返回概览列表 (⌘[)"
+            title={
+              workbenchTab === "overview"
+                ? "返回服务列表 (⌘[)"
+                : "返回对象详情 (⌘[)"
+            }
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>返回</span>
+            <span>{workbenchTab === "overview" ? "返回" : "详情"}</span>
           </button>
 
           <span className="h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+
+          {ownerWorkload && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  void openTargetLogs({
+                    uid: ownerWorkload.uid,
+                    kind: ownerWorkload.kind,
+                    name: ownerWorkload.name,
+                    pods: ownerWorkload.pods,
+                    relatedUids: ownerWorkload.relatedUids,
+                    desiredReplicas: ownerWorkload.desiredReplicas,
+                    readyReplicas: ownerWorkload.readyReplicas,
+                    initialTab: "overview",
+                  })
+                }
+                className="ml-1 shrink-0 truncate rounded-md px-1.5 py-0.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                title={`跳到所属 ${ownerWorkload.kind}: ${ownerWorkload.name}`}
+              >
+                {ownerWorkload.name}
+              </button>
+              <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+            </>
+          )}
 
           <span
             className={`ml-1 h-2 w-2 shrink-0 rounded-full ${
@@ -142,6 +211,11 @@ export function ServiceWorkbench() {
           <span className="shrink-0 rounded-md bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
             {selectedTarget.kind}
           </span>
+          {workbenchTab !== "overview" && (
+            <span className="shrink-0 rounded-md bg-[var(--bg-selected)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-accent)]">
+              {SUBVIEW_LABEL[workbenchTab]}
+            </span>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -163,42 +237,8 @@ export function ServiceWorkbench() {
           </button>
         </div>
 
-        {/* 中央：清晰的分段菜单 */}
-        <div className="flex h-8 shrink-0 items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-xs">
-          {(
-            [
-              { id: "overview", label: "概览" },
-              { id: "logs", label: "日志" },
-              { id: "events", label: "事件", warn: hasHealthWarning },
-              { id: "config", label: "配置与镜像" },
-            ] as Array<{ id: WorkbenchTab; label: string; warn?: boolean }>
-          ).map((item) => {
-            const active = workbenchTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setWorkbenchTab(item.id)}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1 transition ${
-                  active
-                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <span>{item.label}</span>
-                {item.warn && (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full bg-[var(--status-warn)]"
-                    title={`${readyCount}/${desiredCount} 就绪 · ${totalRestarts} 次重启`}
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
-
         {/* 右侧：快捷端口转发 + 更多操作 */}
-        <div className="flex flex-1 items-center justify-end gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() =>
@@ -301,7 +341,7 @@ export function ServiceWorkbench() {
       <RolloutConfirmDialog />
       <ContextWindowDialog />
 
-      {/* 四选一主画布 */}
+      {/* 详情与子视图画布 */}
       {workbenchTab === "overview" ? (
         <WorkbenchOverviewTab />
       ) : workbenchTab === "logs" ? (
