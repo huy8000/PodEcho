@@ -8,10 +8,17 @@ use tokio::process::Command;
 
 use crate::kubectl::error::KubectlError;
 
+#[derive(Debug, Clone, Default)]
+pub struct KubectlOptions {
+    pub binary_path: Option<PathBuf>,
+    pub kubeconfig_path: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedEnv {
     pub kubectl_path: PathBuf,
+    pub kubeconfig_path: Option<PathBuf>,
     pub env_vars: HashMap<String, String>,
     pub searched_paths: Vec<String>,
     pub shell_env_loaded: bool,
@@ -29,11 +36,12 @@ pub struct EnvironmentStatus {
 }
 
 /// 探测用户登录 shell 环境变量与常见路径，解决 macOS GUI 应用默认不继承终端 PATH 的问题。
-pub async fn resolve_environment(
-    custom_kubectl_path: Option<&Path>,
-) -> Result<ResolvedEnv, KubectlError> {
+pub async fn resolve_environment(options: &KubectlOptions) -> Result<ResolvedEnv, KubectlError> {
     let mut env_vars: HashMap<String, String> = std::env::vars().collect();
+    #[cfg(unix)]
     let shell_env_loaded = merge_login_shell_env(&mut env_vars).await;
+    #[cfg(not(unix))]
+    let shell_env_loaded = false;
 
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     if let Some(path_val) = env_vars.get("PATH") {
@@ -59,10 +67,11 @@ pub async fn resolve_environment(
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
 
-    if let Some(custom) = custom_kubectl_path {
+    if let Some(custom) = &options.binary_path {
         if is_executable_file(custom) {
             return Ok(ResolvedEnv {
                 kubectl_path: custom.to_path_buf(),
+                kubeconfig_path: options.kubeconfig_path.clone(),
                 env_vars,
                 searched_paths,
                 shell_env_loaded,
@@ -72,10 +81,15 @@ pub async fn resolve_environment(
     }
 
     for dir in &search_dirs {
-        let candidate = dir.join("kubectl");
+        let candidate = dir.join(if cfg!(windows) {
+            "kubectl.exe"
+        } else {
+            "kubectl"
+        });
         if is_executable_file(&candidate) {
             return Ok(ResolvedEnv {
                 kubectl_path: candidate,
+                kubeconfig_path: options.kubeconfig_path.clone(),
                 env_vars,
                 searched_paths,
                 shell_env_loaded,
@@ -86,8 +100,8 @@ pub async fn resolve_environment(
     Err(KubectlError::KubectlNotFound { searched_paths })
 }
 
-pub async fn check_environment_status(custom_kubectl_path: Option<&Path>) -> EnvironmentStatus {
-    match resolve_environment(custom_kubectl_path).await {
+pub async fn check_environment_status(options: &KubectlOptions) -> EnvironmentStatus {
+    match resolve_environment(options).await {
         Ok(env) => {
             let version = probe_kubectl_client_version(&env).await;
             EnvironmentStatus {
@@ -140,6 +154,7 @@ async fn probe_kubectl_client_version(env: &ResolvedEnv) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+#[cfg(unix)]
 async fn merge_login_shell_env(env_vars: &mut HashMap<String, String>) -> bool {
     let shell = env_vars
         .get("SHELL")

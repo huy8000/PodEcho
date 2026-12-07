@@ -577,6 +577,8 @@ export function ServicesView() {
                                     danger: true,
                                     onClick: () =>
                                       openRestartDialog({
+                                        context: selectedContext,
+                                        namespace: selectedNamespace,
                                         kind: row.kind,
                                         name: row.name,
                                         uid: row.uid,
@@ -928,6 +930,8 @@ export function ServicesView() {
                                 danger: true,
                                 onClick: () =>
                                   openRestartDialog({
+                                    context: selectedContext,
+                                    namespace: selectedNamespace,
                                     kind: "Pod",
                                     name: pod.name,
                                     uid: pod.uid,

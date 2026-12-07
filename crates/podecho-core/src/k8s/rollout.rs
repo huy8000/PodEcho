@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -8,7 +7,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::env::{ResolvedEnv, resolve_environment};
+use crate::env::{KubectlOptions, ResolvedEnv, resolve_environment};
 use crate::k8s::models::{
     K8sDeployment, K8sList, K8sPod, K8sReplicaSet, LogSourceTarget, RestartPermissionStatus,
     RolloutPhase, RolloutProgressEvent,
@@ -97,12 +96,12 @@ pub fn evaluate_rollout(
 
 /// 通过 `kubectl auth can-i patch deployments/<name>` 校验滚动重启权限。
 pub async fn check_deployment_restart_permission(
-    custom_kubectl_path: Option<&std::path::Path>,
+    options: &KubectlOptions,
     context: &str,
     namespace: &str,
     deployment_name: &str,
 ) -> RestartPermissionStatus {
-    let env = match resolve_environment(custom_kubectl_path).await {
+    let env = match resolve_environment(options).await {
         Ok(e) => e,
         Err(err) => {
             return RestartPermissionStatus {
@@ -165,12 +164,12 @@ pub async fn check_deployment_restart_permission(
 
 /// 通过 `kubectl auth can-i delete pods/<name>` 校验直接重启 Pod 权限。
 pub async fn check_pod_delete_permission(
-    custom_kubectl_path: Option<&std::path::Path>,
+    options: &KubectlOptions,
     context: &str,
     namespace: &str,
     pod_name: &str,
 ) -> RestartPermissionStatus {
-    let env = match resolve_environment(custom_kubectl_path).await {
+    let env = match resolve_environment(options).await {
         Ok(e) => e,
         Err(err) => {
             return RestartPermissionStatus {
@@ -233,12 +232,12 @@ pub async fn check_pod_delete_permission(
 
 /// 通过 `kubectl delete pod <name> --wait=false` 触发控制器重建 Pod。
 pub async fn delete_pod_for_restart(
-    custom_kubectl_path: Option<&std::path::Path>,
+    options: &KubectlOptions,
     context: &str,
     namespace: &str,
     pod_name: &str,
 ) -> Result<(), KubectlError> {
-    let env = resolve_environment(custom_kubectl_path).await?;
+    let env = resolve_environment(options).await?;
     let target = KubectlTarget::namespaced(context, namespace);
     let resource_arg = format!("pods/{pod_name}");
     run_command(
@@ -286,7 +285,7 @@ impl RolloutTracker {
     #[allow(clippy::too_many_arguments)]
     pub async fn trigger_and_track<F>(
         &self,
-        custom_kubectl_path: Option<PathBuf>,
+        options: KubectlOptions,
         context: String,
         namespace: String,
         deployment_name: String,
@@ -299,7 +298,7 @@ impl RolloutTracker {
     {
         self.stop().await;
 
-        let env = resolve_environment(custom_kubectl_path.as_deref()).await?;
+        let env = resolve_environment(&options).await?;
         let target = KubectlTarget::namespaced(&context, &namespace);
         let resource_hint = format!("deployment/{deployment_name}");
 

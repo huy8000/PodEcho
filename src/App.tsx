@@ -152,6 +152,11 @@ export function App() {
       <main className="flex h-full flex-col bg-[var(--bg-window)] p-6">
         <div data-tauri-drag-region className="h-8 shrink-0" />
         <EnvBanner status={envStatus} onSavePath={updateKubectlPath} />
+        <button type="button" onClick={() => openSettings("kubeconfig")}
+          className="mt-3 self-start rounded-md border border-[var(--border-strong)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+          {t("kubeconfig.manage")}
+        </button>
+        <SettingsDialog />
       </main>
     );
   }
@@ -169,11 +174,11 @@ export function App() {
           {activeNav === "port_forwards" && <PortForwardsView />}
           {activeNav === "session" && <ServiceWorkbench />}
           <CommandPalette />
-          <SettingsDialog />
           <RestartConfirmDialog />
           <HoverTooltip />
         </>
       )}
+      <SettingsDialog />
     </div>
   );
 }

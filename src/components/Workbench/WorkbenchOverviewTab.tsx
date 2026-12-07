@@ -262,6 +262,8 @@ export function WorkbenchOverviewTab() {
                 type="button"
                 onClick={() =>
                   openRestartDialog({
+                    context: selectedContext,
+                    namespace: selectedNamespace,
                     kind: selectedTarget.kind,
                     name: selectedTarget.name,
                     uid: selectedTarget.uid,
@@ -354,6 +356,8 @@ export function WorkbenchOverviewTab() {
                             type="button"
                             onClick={() =>
                               openRestartDialog({
+                                context: selectedContext,
+                                namespace: selectedNamespace,
                                 kind: "Pod",
                                 name: pod.name,
                                 uid: pod.uid,

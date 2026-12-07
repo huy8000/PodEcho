@@ -10,6 +10,7 @@ import {
   type ThemeMode,
 } from "../../stores/settingsStore";
 import { SelectMenu } from "../ui/SelectMenu";
+import { KubeconfigSettings } from "./KubeconfigSettings";
 
 export function SettingsDialog() {
   const { t } = useI18n();
@@ -100,7 +101,7 @@ export function SettingsDialog() {
       <div className="flex flex-col">
         {/* 顶栏 */}
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <h1
               id="settings-dialog-title"
               className="text-sm font-semibold text-[var(--text-primary)]"
@@ -111,6 +112,7 @@ export function SettingsDialog() {
               <button
                 type="button"
                 onClick={() => openSettings("general")}
+                aria-pressed={settingsTab === "general"}
                 className={`rounded-md px-2.5 py-0.5 transition ${
                   settingsTab === "general"
                     ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
@@ -122,6 +124,7 @@ export function SettingsDialog() {
               <button
                 type="button"
                 onClick={() => openSettings("log_style")}
+                aria-pressed={settingsTab === "log_style"}
                 className={`rounded-md px-2.5 py-0.5 transition ${
                   settingsTab === "log_style"
                     ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
@@ -129,6 +132,18 @@ export function SettingsDialog() {
                 }`}
               >
                 {t("settings.tab.logStyle")}
+              </button>
+              <button
+                type="button"
+                onClick={() => openSettings("kubeconfig")}
+                aria-pressed={settingsTab === "kubeconfig"}
+                className={`rounded-md px-2.5 py-0.5 transition ${
+                  settingsTab === "kubeconfig"
+                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {t("settings.tab.kubeconfig")}
               </button>
             </div>
           </div>
@@ -189,7 +204,7 @@ export function SettingsDialog() {
                 </p>
               </div>
             </div>
-          ) : (
+          ) : settingsTab === "log_style" ? (
             <div className="space-y-4">
               {/* 日志画布配色 */}
               <SettingRow title={t("settings.logTheme")}>
@@ -375,7 +390,10 @@ export function SettingsDialog() {
                 </button>
               </div>
             </div>
-          )}
+          ) : null}
+          <div hidden={settingsTab !== "kubeconfig"}>
+            <KubeconfigSettings />
+          </div>
         </div>
       </div>
     </dialog>

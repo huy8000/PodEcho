@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::env::{EnvironmentStatus, check_environment_status, resolve_environment};
+use crate::env::{
+    EnvironmentStatus, KubectlOptions, check_environment_status, resolve_environment,
+};
 use crate::k8s::models::{
     K8sDeployment, K8sEventItem, K8sJob, K8sList, K8sPod, K8sRawEvent, K8sRawService,
     K8sReplicaSet, K8sServiceItem, K8sStatefulSet, KubeContext, NamespaceListResult,
@@ -48,25 +50,23 @@ pub trait ClusterProvider: Send + Sync {
 
 #[derive(Debug, Clone, Default)]
 pub struct KubectlProvider {
-    pub custom_kubectl_path: Option<std::path::PathBuf>,
+    options: KubectlOptions,
 }
 
 impl KubectlProvider {
-    pub fn new(custom_kubectl_path: Option<std::path::PathBuf>) -> Self {
-        Self {
-            custom_kubectl_path,
-        }
+    pub fn new(options: KubectlOptions) -> Self {
+        Self { options }
     }
 }
 
 impl ClusterProvider for KubectlProvider {
     fn check_environment<'a>(&'a self) -> BoxFuture<'a, EnvironmentStatus> {
-        Box::pin(async move { check_environment_status(self.custom_kubectl_path.as_deref()).await })
+        Box::pin(async move { check_environment_status(&self.options).await })
     }
 
     fn list_contexts<'a>(&'a self) -> BoxFuture<'a, Result<Vec<KubeContext>, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(self.custom_kubectl_path.as_deref()).await?;
+            let env = resolve_environment(&self.options).await?;
             let raw = run_command(
                 &env,
                 None,
@@ -87,7 +87,7 @@ impl ClusterProvider for KubectlProvider {
         custom_namespaces: &'a [String],
     ) -> BoxFuture<'a, Result<NamespaceListResult, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(self.custom_kubectl_path.as_deref()).await?;
+            let env = resolve_environment(&self.options).await?;
             let target = KubectlTarget::cluster_scoped(context);
             match run_command(
                 &env,
@@ -153,7 +153,7 @@ impl ClusterProvider for KubectlProvider {
         namespace: &'a str,
     ) -> BoxFuture<'a, Result<NamespaceResourcesSnapshot, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(self.custom_kubectl_path.as_deref()).await?;
+            let env = resolve_environment(&self.options).await?;
             let target = KubectlTarget::namespaced(context, namespace);
             let timeout = Duration::from_secs(15);
 
@@ -178,7 +178,7 @@ impl ClusterProvider for KubectlProvider {
         involved_uids: &'a [String],
     ) -> BoxFuture<'a, Result<ResourceLoadState<Vec<K8sEventItem>>, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(self.custom_kubectl_path.as_deref()).await?;
+            let env = resolve_environment(&self.options).await?;
             let target = KubectlTarget::namespaced(context, namespace);
             match run_command(
                 &env,
@@ -208,7 +208,7 @@ impl ClusterProvider for KubectlProvider {
         namespace: &'a str,
     ) -> BoxFuture<'a, Result<ResourceLoadState<Vec<K8sServiceItem>>, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(self.custom_kubectl_path.as_deref()).await?;
+            let env = resolve_environment(&self.options).await?;
             let target = KubectlTarget::namespaced(context, namespace);
             match run_command(
                 &env,

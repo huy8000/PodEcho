@@ -19,10 +19,11 @@ import {
   restartPodDirect,
   saveExcludeTerms,
   saveLastSelection,
+  setActiveKubeconfigSource,
   setKubectlPath,
   startLogStream,
   startPortForward,
-  stopLogStream,
+  stopLogStream as stopBackendLogStream,
   stopPortForward,
   togglePinnedTarget,
   triggerDeploymentRolloutRestart,
@@ -62,7 +63,26 @@ import {
 } from "../types/k8s";
 
 const MAX_CLIENT_LINES = 50_000;
-const MAX_BACKGROUND_CACHED_TABS = 4;
+let resourceRequest = 0;
+let scopeSelection = 0;
+let sourceRevision = 0;
+let initializationRequest = 0;
+let restartDialogId = 0;
+let logRequest = 0;
+let pendingLogOperation = Promise.resolve();
+
+function queueLogOperation(operation: () => Promise<void>) {
+  const next = pendingLogOperation.then(operation);
+  pendingLogOperation = next.catch(() => {});
+  return next;
+}
+
+function stopLogStream() {
+  const request = ++logRequest;
+  return queueLogOperation(async () => {
+    if (request === logRequest) await stopBackendLogStream();
+  });
+}
 
 let tabSeq = 0;
 function nextTabId(): string {
@@ -96,8 +116,7 @@ function createEmptyTab(
     workbenchTab,
     selectionAnchorId: null,
     selectionFocusId: null,
-    cachedLogs: [],
-    cachedDroppedCount: 0,
+    logBufferId: null,
   };
 }
 
@@ -136,6 +155,57 @@ export function computeStreamKey(
   return `${context}|${namespace}|${target.previousMode ? "prev" : "live"}|${resolved}`;
 }
 
+function matchesScope(state: AppStoreState, context: string, namespace: string) {
+  return state.selectedContext === context && state.selectedNamespace === namespace;
+}
+
+function updateTargetFromResources(
+  target: SelectedTarget,
+  snapshot: NamespaceResourcesSnapshot,
+): SelectedTarget {
+  if (target.kind === "Pod") {
+    const pod = snapshot.allPods.find((item) => item.uid === target.uid);
+    return pod
+      ? {
+          ...target,
+          pods: [pod],
+          desiredReplicas: pod.totalContainers,
+          readyReplicas: pod.readyContainers,
+        }
+      : target;
+  }
+
+  const workloads = target.kind === "Deployment"
+    ? snapshot.deployments
+    : target.kind === "StatefulSet" ? snapshot.statefulsets : snapshot.jobs;
+  const workload = workloads.status === "loaded"
+    ? workloads.data.find((item) => item.uid === target.uid)
+    : undefined;
+  if (!workload || target.previousMode) return target;
+
+  const next = {
+    ...target,
+    pods: workload.pods,
+    relatedUids: workload.relatedUids,
+    desiredReplicas: workload.desiredReplicas,
+    readyReplicas: workload.readyReplicas,
+  };
+
+  if (workload.pods.length === 0) return next;
+  if (
+    target.selectedPodName !== ALL_PODS_SCOPE &&
+    !workload.pods.some((pod) => pod.name === target.selectedPodName)
+  ) {
+    next.selectedPodName = workload.pods.length === 1
+      ? workload.pods[0].name
+      : ALL_PODS_SCOPE;
+  }
+  if (resolveLogTargets(next).length === 0) {
+    next.selectedContainerName = ALL_CONTAINERS_SCOPE;
+  }
+  return next;
+}
+
 interface AppStoreState {
   envStatus: EnvironmentStatus | null;
   preferences: AppPreferences | null;
@@ -167,7 +237,7 @@ interface AppStoreState {
   tabRestoreScrollNonce: number;
 
   selectedTarget: SelectedTarget | null;
-  activeSessionId: number;
+  logBufferId: number | null;
   logs: LogEntry[];
   droppedCount: number;
   following: boolean;
@@ -210,6 +280,8 @@ interface AppStoreState {
   restartPermission: RestartPermissionStatus | null;
   checkingRestartPermission: boolean;
   pendingRestart: {
+    id: number;
+    completedPods: number;
     context: string;
     namespace: string;
     kind: WorkloadKind;
@@ -231,7 +303,8 @@ interface AppStoreState {
   rolloutTriggerError: string | null;
   forceShowLogSource: boolean;
 
-  initialize: () => Promise<void>;
+  initialize: (preferences?: AppPreferences) => Promise<void>;
+  applyKubeconfigPreferences: (preferences: AppPreferences) => Promise<void>;
   updateKubectlPath: (path: string | null) => Promise<void>;
   selectContext: (contextName: string) => Promise<void>;
   selectNamespace: (namespace: string) => Promise<void>;
@@ -311,6 +384,8 @@ interface AppStoreState {
   openForwardInBrowser: (port: number) => Promise<void>;
 
   openRestartDialog: (params: {
+    context: string;
+    namespace: string;
     kind: WorkloadKind;
     name: string;
     uid?: string;
@@ -330,7 +405,7 @@ function saveCurrentTabIntoList(
   currentScrollTop?: number,
 ): LogTab[] {
   if (!state.activeTabId) return state.tabs;
-  const updated = state.tabs.map((tab) => {
+  return state.tabs.map((tab) => {
     if (tab.id !== state.activeTabId) return tab;
     const streamKey = computeStreamKey(
       state.selectedContext,
@@ -357,23 +432,9 @@ function saveCurrentTabIntoList(
       workbenchTab: state.workbenchTab,
       selectionAnchorId: state.selectionAnchorId,
       selectionFocusId: state.selectionFocusId,
-      cachedLogs: state.logs,
-      cachedDroppedCount: state.droppedCount,
+      logBufferId: state.logBufferId,
     };
   });
-
-  // 限制后台非活跃异目标 Tab 快照数量，防止多 Tab 内存膨胀
-  let kept = 0;
-  for (let i = updated.length - 1; i >= 0; i--) {
-    if (updated[i].id === state.activeTabId) continue;
-    if (updated[i].cachedLogs.length > 0) {
-      kept++;
-      if (kept > MAX_BACKGROUND_CACHED_TABS) {
-        updated[i] = { ...updated[i], cachedLogs: [], cachedDroppedCount: 0 };
-      }
-    }
-  }
-  return updated;
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -405,7 +466,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   tabRestoreScrollNonce: 0,
 
   selectedTarget: null,
-  activeSessionId: 0,
+  logBufferId: null,
   logs: [],
   droppedCount: 0,
   following: true,
@@ -446,19 +507,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   rolloutTriggerError: null,
   forceShowLogSource: false,
 
-  initialize: async () => {
+  initialize: async (preferences) => {
+    const request = ++initializationRequest;
     set({ loadingContexts: true, connectionError: null });
     try {
-      const [envStatus, prefs, activeForwards] = await Promise.all([
+      const [envStatus, prefs] = await Promise.all([
         checkEnvironment(),
-        getPreferences(),
-        listPortForwards().catch(() => [] as PortForwardEntry[]),
+        preferences ?? getPreferences(),
       ]);
+      if (request !== initializationRequest) return;
+      setActiveKubeconfigSource(prefs.activeKubeconfigId ?? null);
       set({
         envStatus,
         preferences: prefs,
         pinnedTargets: prefs.pinnedTargets ?? [],
-        portForwards: activeForwards,
       });
 
       if (!envStatus.ok) {
@@ -466,27 +528,78 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return;
       }
 
-      const contexts = await listContexts();
-      set({ contexts });
-
-      if (contexts.length === 0) {
-        set({ loadingContexts: false });
-        return;
-      }
+      const [contexts, portForwards] = await Promise.all([
+        listContexts(),
+        listPortForwards().catch(() => [] as PortForwardEntry[]),
+      ]);
+      if (request !== initializationRequest) return;
+      set({ contexts, portForwards, loadingContexts: false });
+      if (contexts.length === 0) return;
 
       const chosen =
         (prefs.lastContext && contexts.some((c) => c.name === prefs.lastContext)
           ? prefs.lastContext
           : contexts.find((c) => c.isCurrent)?.name) ?? contexts[0].name;
-
-      set({ loadingContexts: false });
       await get().selectContext(chosen);
     } catch (err) {
-      set({
-        loadingContexts: false,
-        connectionError: asKubectlError(err),
-      });
+      if (request !== initializationRequest) return;
+      set({ loadingContexts: false, connectionError: asKubectlError(err) });
     }
+  },
+
+  applyKubeconfigPreferences: async (preferences) => {
+    const currentId = get().preferences?.activeKubeconfigId ?? null;
+    if (currentId === preferences.activeKubeconfigId) {
+      set({ preferences });
+      return;
+    }
+    sourceRevision++;
+    scopeSelection++;
+    resourceRequest++;
+    logRequest++;
+    setActiveKubeconfigSource(preferences.activeKubeconfigId);
+    set({
+      preferences,
+      selectedContext: "",
+      selectedNamespace: "",
+      contexts: [],
+      namespaces: [],
+      namespacesRestricted: false,
+      namespaceWarning: null,
+      resources: null,
+      loadingResources: false,
+      activeNav: "services",
+      commandPaletteOpen: false,
+      tabs: [],
+      activeTabId: null,
+      activeStreamKey: null,
+      selectedTarget: null,
+      logBufferId: null,
+      logs: [],
+      droppedCount: 0,
+      unreadWhilePaused: 0,
+      streamStatus: "stopped",
+      streamStatusReason: null,
+      streamError: null,
+      eventsState: null,
+      loadingEvents: false,
+      selectionAnchorId: null,
+      selectionFocusId: null,
+      inspectedLogEntry: null,
+      contextWindow: null,
+      pinnedTargets: preferences.pinnedTargets,
+      portForwards: [],
+      servicesState: null,
+      portForwardPrefill: null,
+      restartPermission: null,
+      checkingRestartPermission: false,
+      pendingRestart: null,
+      rolloutProgress: null,
+      rolloutTriggerError: null,
+      forceShowLogSource: false,
+      copyToast: null,
+    });
+    await get().initialize(preferences);
   },
 
   updateKubectlPath: async (path) => {
@@ -498,8 +611,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   selectContext: async (contextName) => {
-    await cancelRolloutTracking().catch(() => {});
-    await stopLogStream();
+    const selection = ++scopeSelection;
+    resourceRequest++;
+    const stopping = Promise.all([cancelRolloutTracking().catch(() => {}), stopLogStream()]);
     const curNav = get().activeNav;
     const nextNav = curNav === "session" ? "services" : curNav;
     set({
@@ -510,7 +624,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       servicesState: null,
       selectedTarget: null,
       activeTabId: null,
+      tabs: saveCurrentTabIntoList(get()),
       activeStreamKey: null,
+      logBufferId: null,
       activeNav: nextNav,
       logs: [],
       droppedCount: 0,
@@ -531,7 +647,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const defaultNs = ctxObj?.defaultNamespace ?? null;
 
     try {
-      const nsResult = await listNamespaces(contextName, defaultNs);
+      const [nsResult] = await Promise.all([listNamespaces(contextName, defaultNs), stopping]);
+      if (selection !== scopeSelection) return;
       const prefs = get().preferences;
       const remembered = prefs?.lastNamespaceByContext?.[contextName];
       const chosenNs =
@@ -549,6 +666,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       await get().selectNamespace(chosenNs);
     } catch (err) {
+      if (selection !== scopeSelection) return;
       set({
         loadingResources: false,
         connectionError: asKubectlError(err),
@@ -560,16 +678,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const context = get().selectedContext;
     if (!context || !namespace) return;
 
-    await cancelRolloutTracking().catch(() => {});
-    await stopLogStream();
+    const selection = ++scopeSelection;
+    resourceRequest++;
+    const stopping = Promise.all([cancelRolloutTracking().catch(() => {}), stopLogStream()]);
     const curNav = get().activeNav;
     const nextNav = curNav === "session" ? "services" : curNav;
     set({
       selectedNamespace: namespace,
+      resources: null,
       selectedTarget: null,
       servicesState: null,
       activeTabId: null,
+      tabs: saveCurrentTabIntoList(get()),
       activeStreamKey: null,
+      logBufferId: null,
       activeNav: nextNav,
       logs: [],
       droppedCount: 0,
@@ -586,7 +708,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       loadingResources: true,
     });
 
+    await stopping.catch(() => {});
+    if (selection !== scopeSelection) return;
     await saveLastSelection(context, namespace).catch(() => {});
+    if (selection !== scopeSelection) return;
     const prefs = get().preferences;
     if (prefs) {
       set({
@@ -611,7 +736,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const context = get().selectedContext;
     const trimmed = namespace.trim();
     if (!context || !trimmed) return;
+    const selectedSource = sourceRevision;
     await addCustomNamespace(context, trimmed);
+    if (selectedSource !== sourceRevision || get().selectedContext !== context) return;
     const cur = get().namespaces;
     if (!cur.includes(trimmed)) {
       set({ namespaces: [...cur, trimmed].sort() });
@@ -623,93 +750,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const { selectedContext, selectedNamespace } = get();
     if (!selectedContext || !selectedNamespace) return;
 
+    const request = ++resourceRequest;
+    const current = () => request === resourceRequest &&
+      matchesScope(get(), selectedContext, selectedNamespace);
     set({ loadingResources: true, connectionError: null });
     try {
       const snapshot = await listResources(selectedContext, selectedNamespace);
-      const curTarget = get().selectedTarget;
-      let nextTarget = curTarget;
+      if (!current()) return;
+      const { selectedTarget, activeTabId, tabs } = get();
+      const nextTarget = selectedTarget
+        ? updateTargetFromResources(selectedTarget, snapshot)
+        : null;
 
-      if (curTarget) {
-        if (
-          curTarget.kind === "Deployment" &&
-          snapshot.deployments.status === "loaded"
-        ) {
-          const found = snapshot.deployments.data.find(
-            (d) => d.name === curTarget.name,
-          );
-          if (found) {
-            nextTarget = {
-              ...curTarget,
-              pods: found.pods,
-              relatedUids: found.relatedUids,
-              desiredReplicas: found.desiredReplicas,
-              readyReplicas: found.readyReplicas,
-            };
-          }
-        } else if (
-          curTarget.kind === "StatefulSet" &&
-          snapshot.statefulsets.status === "loaded"
-        ) {
-          const found = snapshot.statefulsets.data.find(
-            (s) => s.name === curTarget.name,
-          );
-          if (found) {
-            nextTarget = {
-              ...curTarget,
-              pods: found.pods,
-              relatedUids: found.relatedUids,
-              desiredReplicas: found.desiredReplicas,
-              readyReplicas: found.readyReplicas,
-            };
-          }
-        } else if (
-          curTarget.kind === "Job" &&
-          snapshot.jobs.status === "loaded"
-        ) {
-          const found = snapshot.jobs.data.find(
-            (j) => j.name === curTarget.name,
-          );
-          if (found) {
-            nextTarget = {
-              ...curTarget,
-              pods: found.pods,
-              relatedUids: found.relatedUids,
-              desiredReplicas: found.desiredReplicas,
-              readyReplicas: found.readyReplicas,
-            };
-          }
-        } else if (curTarget.kind === "Pod") {
-          const found = snapshot.allPods.find((p) => p.name === curTarget.name);
-          if (found) {
-            nextTarget = {
-              ...curTarget,
-              pods: [found],
-              relatedUids: [found.uid],
-              desiredReplicas: found.totalContainers,
-              readyReplicas: found.readyContainers,
-            };
-          }
-        }
-      }
-
-      set((state) => ({
+      set({
         resources: snapshot,
         loadingResources: false,
         selectedTarget: nextTarget,
-        tabs:
-          nextTarget && nextTarget !== curTarget && state.activeTabId
-            ? state.tabs.map((tab) =>
-                tab.id === state.activeTabId
-                  ? { ...tab, selectedTarget: nextTarget }
-                  : tab,
-              )
-            : state.tabs,
-      }));
-    } catch (err) {
-      set({
-        loadingResources: false,
-        connectionError: asKubectlError(err),
+        tabs: nextTarget && nextTarget !== selectedTarget
+          ? tabs.map((tab) => tab.id === activeTabId
+            ? { ...tab, selectedTarget: nextTarget }
+            : tab)
+          : tabs,
       });
+    } catch (err) {
+      if (current()) {
+        set({ loadingResources: false, connectionError: asKubectlError(err) });
+      }
     }
   },
 
@@ -806,26 +872,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     const savedTabs = saveCurrentTabIntoList(state, currentScrollTop);
-    const targetTab = savedTabs.find((t) => t.id === tabId);
+    const targetTab = savedTabs.find((tab) => tab.id === tabId);
     if (!targetTab) return;
 
-    const canReuseStream =
-      targetTab.streamKey !== null &&
-      targetTab.streamKey === state.activeStreamKey;
-
-    if (!canReuseStream) {
-      await cancelRolloutTracking().catch(() => {});
+    const scopeChanged = !matchesScope(state, targetTab.context, targetTab.namespace);
+    const canReuseStream = Boolean(
+      targetTab.streamKey && targetTab.streamKey === state.activeStreamKey,
+    );
+    if (scopeChanged) {
+      scopeSelection++;
+      resourceRequest++;
     }
-
-    const needContextSync =
-      targetTab.context && targetTab.context !== state.selectedContext;
-    const needNamespaceSync =
-      targetTab.namespace && targetTab.namespace !== state.selectedNamespace;
+    if (!canReuseStream) logRequest++;
 
     set({
       tabs: savedTabs,
       activeTabId: tabId,
       activeNav: "session",
+      selectedContext: targetTab.context,
+      selectedNamespace: targetTab.namespace,
+      ...(scopeChanged && { resources: null, servicesState: null, connectionError: null }),
+      ...(targetTab.context !== state.selectedContext && {
+        namespaces: [], namespacesRestricted: false, namespaceWarning: null,
+      }),
       selectedTarget: targetTab.selectedTarget,
       searchQuery: targetTab.searchQuery,
       searchCaseSensitive: targetTab.searchCaseSensitive,
@@ -838,125 +907,67 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       wrapLines: targetTab.wrapLines,
       structuredJsonMode: targetTab.structuredJsonMode,
       workbenchTab: targetTab.workbenchTab,
-      selectionAnchorId: targetTab.selectionAnchorId,
-      selectionFocusId: targetTab.selectionFocusId,
+      selectionAnchorId: !canReuseStream || state.logBufferId === targetTab.logBufferId
+        ? targetTab.selectionAnchorId : null,
+      selectionFocusId: !canReuseStream || state.logBufferId === targetTab.logBufferId
+        ? targetTab.selectionFocusId : null,
       inspectedLogEntry: null,
       contextWindow: null,
       eventsState: null,
+      pendingRestart: null,
       rolloutProgress: null,
       rolloutTriggerError: null,
       forceShowLogSource: false,
+      restartPermission: null,
+      checkingRestartPermission: targetTab.selectedTarget?.kind === "Deployment",
       tabRestoreScrollNonce: state.tabRestoreScrollNonce + 1,
-    });
-
-    if (needContextSync) {
-      set({ selectedContext: targetTab.context });
-      const ctxObj = get().contexts.find((c) => c.name === targetTab.context);
-      const nsRes = await listNamespaces(
-        targetTab.context,
-        ctxObj?.defaultNamespace ?? null,
-      ).catch(() => null);
-      if (nsRes) {
-        set({
-          namespaces: nsRes.namespaces,
-          namespacesRestricted: nsRes.restricted,
-          namespaceWarning: nsRes.warning,
-        });
-      }
-    }
-    if (needContextSync || needNamespaceSync) {
-      if (targetTab.namespace) {
-        set({ selectedNamespace: targetTab.namespace });
-        void get().refreshResources();
-      }
-    }
-
-    if (targetTab.workbenchTab === "events" || targetTab.workbenchTab === "overview") {
-      void get().loadTargetEvents();
-    }
-
-    if (canReuseStream) {
-      if (
-        targetTab.selectedTarget?.kind === "Deployment" &&
-        targetTab.context &&
-        targetTab.namespace
-      ) {
-        void checkDeploymentRestartPermission(
-          targetTab.context,
-          targetTab.namespace,
-          targetTab.selectedTarget.name,
-        ).then((perm) => set({ restartPermission: perm }));
-      }
-      return;
-    }
-
-    if (!targetTab.selectedTarget || !targetTab.context || !targetTab.namespace) {
-      await stopLogStream();
-      set({
+      ...(!canReuseStream && {
+        logBufferId: targetTab.logBufferId,
         activeStreamKey: null,
         logs: [],
         droppedCount: 0,
+        unreadWhilePaused: 0,
         streamStatus: "stopped",
         streamStatusReason: null,
         streamError: null,
-      });
-      return;
-    }
-
-    const cached = targetTab.cachedLogs;
-    const hasCachedLive = cached.length > 0 && !targetTab.selectedTarget.previousMode;
-
-    set({
-      logs: hasCachedLive ? cached : [],
-      droppedCount: hasCachedLive ? targetTab.cachedDroppedCount : 0,
-      unreadWhilePaused: 0,
-      streamError: null,
-      streamStatusReason: null,
-      restartPermission: null,
-      checkingRestartPermission:
-        targetTab.selectedTarget.kind === "Deployment",
+      }),
     });
 
-    if (targetTab.selectedTarget.kind === "Deployment") {
+    if (targetTab.context !== state.selectedContext) {
+      const ctxObj = state.contexts.find((context) => context.name === targetTab.context);
+      void listNamespaces(targetTab.context, ctxObj?.defaultNamespace ?? null)
+        .then((result) => {
+          if (get().selectedContext !== targetTab.context) return;
+          set({
+            namespaces: result.namespaces,
+            namespacesRestricted: result.restricted,
+            namespaceWarning: result.warning,
+          });
+        })
+        .catch(() => {});
+    }
+    if (scopeChanged) void get().refreshResources();
+    if (targetTab.workbenchTab !== "logs") void get().loadTargetEvents();
+    if (targetTab.selectedTarget?.kind === "Deployment") {
       void checkDeploymentRestartPermission(
-        targetTab.context,
-        targetTab.namespace,
-        targetTab.selectedTarget.name,
-      )
-        .then((perm) => set({ restartPermission: perm, checkingRestartPermission: false }))
-        .catch(() => set({ checkingRestartPermission: false }));
+        targetTab.context, targetTab.namespace, targetTab.selectedTarget.name,
+      ).then((permission) => {
+        if (get().activeTabId === tabId) {
+          set({ restartPermission: permission, checkingRestartPermission: false });
+        }
+      }).catch(() => {
+        if (get().activeTabId === tabId) set({ checkingRestartPermission: false });
+      });
     }
 
+    if (canReuseStream) return;
     if (targetTab.workbenchTab !== "logs") {
-      await stopLogStream();
-      set({
-        activeStreamKey: null,
-        streamStatus: "stopped",
-      });
+      await Promise.all([cancelRolloutTracking().catch(() => {}), stopLogStream()]);
       return;
     }
 
-    const resolved = resolveLogTargets(targetTab.selectedTarget);
-    if (resolved.length === 0) return;
-
-    const sinceTime = hasCachedLive
-      ? ([...cached]
-          .reverse()
-          .find((l) => l.kind === "stdout" && l.timestamp)?.timestamp ?? null)
-      : null;
-
-    set({ activeStreamKey: targetTab.streamKey });
-
-    await launchStream(
-      targetTab.context,
-      targetTab.namespace,
-      resolved,
-      targetTab.selectedTarget.previousMode,
-      hasCachedLive,
-      sinceTime,
-      set,
-      get,
-    );
+    await cancelRolloutTracking().catch(() => {});
+    if (get().activeTabId === tabId) await ensureActiveLogStream(get, set);
   },
 
   closeTab: async (tabId) => {
@@ -977,6 +988,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         tabs: [],
         activeTabId: null,
         activeStreamKey: null,
+        logBufferId: null,
         activeNav: "services",
         selectedTarget: null,
         logs: [],
@@ -1023,6 +1035,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     forceNewTab = false,
   }) => {
     const state = get();
+    const selectedSource = sourceRevision;
     const { selectedContext, selectedNamespace, tabs } = state;
     if (!selectedContext || !selectedNamespace || pods.length === 0) return;
 
@@ -1032,11 +1045,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         (t) =>
           t.context === selectedContext &&
           t.namespace === selectedNamespace &&
-          t.selectedTarget?.kind === kind &&
-          t.selectedTarget?.name === name,
+          t.selectedTarget?.uid === uid,
       );
       if (existing) {
         await get().switchTab(existing.id);
+        if (selectedSource !== sourceRevision || get().activeTabId !== existing.id) return;
         get().setWorkbenchTab(initialTab);
         if (
           podName &&
@@ -1091,7 +1104,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const savedExcludes =
       state.preferences?.excludeTermsByTarget?.[targetKey] ?? [];
 
+    logRequest++;
     await cancelRolloutTracking().catch(() => {});
+    if (selectedSource !== sourceRevision || !matchesScope(get(), selectedContext, selectedNamespace) ||
+        get().activeTabId !== state.activeTabId) return;
 
     const savedTabs =
       state.activeNav === "session" && state.activeTabId
@@ -1109,6 +1125,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     if (initialTab !== "logs") {
       await stopLogStream();
+      if (selectedSource !== sourceRevision || !matchesScope(get(), selectedContext, selectedNamespace) ||
+          get().activeTabId !== state.activeTabId) return;
     }
 
     set({
@@ -1116,7 +1134,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       activeTabId: newId,
       activeNav: "session",
       workbenchTab: initialTab,
-      activeStreamKey: initialTab === "logs" ? streamKey : null,
+      activeStreamKey: null,
+      logBufferId: null,
       streamStatus: initialTab === "logs" ? "connecting" : "stopped",
       selectedTarget: nextTarget,
       following: !previousMode,
@@ -1149,11 +1168,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       void checkDeploymentRestartPermission(selectedContext, selectedNamespace, name)
         .then((perm) => {
           const cur = get().selectedTarget;
-          if (cur?.kind === "Deployment" && cur.name === name) {
+          if (get().activeTabId === newId && cur?.uid === uid) {
             set({ restartPermission: perm, checkingRestartPermission: false });
           }
         })
         .catch(() => {
+          if (get().activeTabId !== newId) return;
           set({
             restartPermission: {
               allowed: false,
@@ -1169,18 +1189,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       void get().loadTargetEvents();
     }
 
-    if (initialTab === "logs") {
-      await launchStream(
-        selectedContext,
-        selectedNamespace,
-        resolved,
-        previousMode,
-        false,
-        null,
-        set,
-        get,
-      );
-    }
+    if (initialTab === "logs") await ensureActiveLogStream(get, set);
   },
 
   switchPodOrContainer: async (podName, containerName) => {
@@ -1220,10 +1229,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       tabs: tabs.map((t) =>
         t.id === activeTabId
-          ? { ...t, selectedTarget: nextTarget, streamKey }
+          ? { ...t, selectedTarget: nextTarget, streamKey, logBufferId: null }
           : t,
       ),
-      activeStreamKey: streamKey,
+      activeStreamKey: null,
+      logBufferId: null,
       selectedTarget: nextTarget,
       following: !nextTarget.previousMode,
       unreadWhilePaused: 0,
@@ -1231,21 +1241,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       droppedCount: 0,
       selectionAnchorId: null,
       selectionFocusId: null,
+      inspectedLogEntry: null,
+      contextWindow: null,
       activeMatchIndex: 0,
       streamError: null,
       streamStatusReason: null,
     });
 
-    await launchStream(
-      selectedContext,
-      selectedNamespace,
-      resolved,
-      nextTarget.previousMode,
-      false,
-      null,
-      set,
-      get,
-    );
+    await ensureActiveLogStream(get, set);
   },
 
   setPreviousMode: async (previous, podName, containerName) => {
@@ -1253,12 +1256,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get();
     if (!selectedTarget || !selectedContext || !selectedNamespace) return;
 
-    const nextTarget: SelectedTarget = {
+    let nextTarget: SelectedTarget = {
       ...selectedTarget,
       selectedPodName: podName ?? selectedTarget.selectedPodName,
       selectedContainerName: containerName ?? selectedTarget.selectedContainerName,
       previousMode: previous,
     };
+    const resources = get().resources;
+    if (!previous && resources) nextTarget = updateTargetFromResources(nextTarget, resources);
     const resolved = resolveLogTargets(nextTarget);
     if (resolved.length === 0) return;
 
@@ -1271,10 +1276,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       tabs: tabs.map((t) =>
         t.id === activeTabId
-          ? { ...t, selectedTarget: nextTarget, streamKey }
+          ? { ...t, selectedTarget: nextTarget, streamKey, logBufferId: null }
           : t,
       ),
-      activeStreamKey: streamKey,
+      activeStreamKey: null,
+      logBufferId: null,
       selectedTarget: nextTarget,
       following: !previous,
       unreadWhilePaused: 0,
@@ -1282,47 +1288,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       droppedCount: 0,
       selectionAnchorId: null,
       selectionFocusId: null,
+      inspectedLogEntry: null,
+      contextWindow: null,
       activeMatchIndex: 0,
       streamError: null,
       streamStatusReason: null,
     });
 
-    await launchStream(
-      selectedContext,
-      selectedNamespace,
-      resolved,
-      previous,
-      false,
-      null,
-      set,
-      get,
-    );
+    await ensureActiveLogStream(get, set);
   },
 
   reconnectStream: async () => {
-    const { selectedTarget, selectedContext, selectedNamespace, logs } = get();
-    if (!selectedTarget || !selectedContext || !selectedNamespace) return;
-
-    const resolved = resolveLogTargets(selectedTarget);
-    if (resolved.length === 0) return;
-
-    const lastTs =
-      !selectedTarget.previousMode
-        ? ([...logs]
-            .reverse()
-            .find((l) => l.kind === "stdout" && l.timestamp)?.timestamp ?? null)
-        : null;
-
-    await launchStream(
-      selectedContext,
-      selectedNamespace,
-      resolved,
-      selectedTarget.previousMode,
-      !selectedTarget.previousMode,
-      lastTs,
-      set,
-      get,
-    );
+    await ensureActiveLogStream(get, set, true);
   },
 
   setFollowing: (following) =>
@@ -1353,7 +1330,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   addExcludeTerm: async (term) => {
     const cleaned = term.trim();
-    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget, preferences } =
+    const selectedSource = sourceRevision;
+    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget } =
       get();
     if (!cleaned || excludeTerms.includes(cleaned)) return;
     const next = [...excludeTerms, cleaned];
@@ -1361,6 +1339,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (selectedContext && selectedNamespace && selectedTarget) {
       const targetKey = `${selectedContext}/${selectedNamespace}/${selectedTarget.kind}/${selectedTarget.name}`;
       await saveExcludeTerms(targetKey, next).catch(() => {});
+      const { preferences } = get();
+      if (selectedSource !== sourceRevision) return;
       if (preferences) {
         set({
           preferences: {
@@ -1376,13 +1356,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   removeExcludeTerm: async (term) => {
-    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget, preferences } =
+    const selectedSource = sourceRevision;
+    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget } =
       get();
     const next = excludeTerms.filter((t) => t !== term);
     set({ excludeTerms: next, activeMatchIndex: 0 });
     if (selectedContext && selectedNamespace && selectedTarget) {
       const targetKey = `${selectedContext}/${selectedNamespace}/${selectedTarget.kind}/${selectedTarget.name}`;
       await saveExcludeTerms(targetKey, next).catch(() => {});
+      const { preferences } = get();
+      if (selectedSource !== sourceRevision) return;
       if (preferences) {
         set({
           preferences: {
@@ -1404,9 +1387,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   openJsonInspector: (entry) => set({ inspectedLogEntry: entry }),
 
   openContextWindow: async (anchorId) => {
+    const { logBufferId, activeTabId } = get();
+    if (logBufferId === null) return;
     try {
-      const res = await getLogContextWindow(anchorId, 20);
-      if (res) {
+      const res = await getLogContextWindow(logBufferId, anchorId, 20);
+      if (res && get().logBufferId === logBufferId && get().activeTabId === activeTabId) {
         set({ contextWindow: res });
       }
     } catch {
@@ -1461,9 +1446,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       fieldFilter,
       selectedTarget,
       forceShowLogSource,
+      logBufferId,
     } = get();
 
-    if (selectionAnchorId === null || selectionFocusId === null || !selectedTarget) {
+    if (logBufferId === null || selectionAnchorId === null || selectionFocusId === null || !selectedTarget) {
       return;
     }
 
@@ -1479,6 +1465,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
     try {
       const res = await copyLogSelection({
+        bufferId: logBufferId,
         startId: selectionAnchorId,
         endId: selectionFocusId,
         criteria,
@@ -1523,6 +1510,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   loadTargetEvents: async () => {
     const { selectedContext, selectedNamespace, selectedTarget } = get();
     if (!selectedContext || !selectedNamespace || !selectedTarget) return;
+    const selectedSource = sourceRevision;
+    const current = () => selectedSource === sourceRevision && matchesScope(get(), selectedContext, selectedNamespace) &&
+      get().selectedTarget?.uid === selectedTarget.uid;
 
     set({ loadingEvents: true });
     try {
@@ -1531,8 +1521,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         selectedNamespace,
         selectedTarget.relatedUids,
       );
-      set({ eventsState: state, loadingEvents: false });
+      if (current()) set({ eventsState: state, loadingEvents: false });
     } catch (err) {
+      if (!current()) return;
       set({
         eventsState: { status: "error", data: asKubectlError(err) },
         loadingEvents: false,
@@ -1541,23 +1532,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   togglePinTarget: async (target) => {
+    const selectedSource = sourceRevision;
     try {
       const updated = await togglePinnedTarget(target);
-      set({ pinnedTargets: updated });
+      if (selectedSource === sourceRevision) set({ pinnedTargets: updated });
     } catch {
       // 忽略
     }
   },
 
   openPinnedTarget: async (pin) => {
+    const selectedSource = sourceRevision;
     if (get().selectedContext !== pin.context) {
       await get().selectContext(pin.context);
     }
+    if (selectedSource !== sourceRevision) return;
     if (get().selectedNamespace !== pin.namespace) {
       await get().selectNamespace(pin.namespace);
     }
     const snap = get().resources;
-    if (!snap) return;
+    if (selectedSource !== sourceRevision || !snap) return;
 
     if (pin.kind === "Deployment" && snap.deployments.status === "loaded") {
       const dep = snap.deployments.data.find((d) => d.name === pin.name);
@@ -1620,16 +1614,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   loadServices: async () => {
     const { selectedContext, selectedNamespace } = get();
     if (!selectedContext || !selectedNamespace) return;
+    const selectedSource = sourceRevision;
+    const current = () => selectedSource === sourceRevision && matchesScope(get(), selectedContext, selectedNamespace);
     try {
       const res = await listServices(selectedContext, selectedNamespace);
-      set({ servicesState: res });
+      if (current()) set({ servicesState: res });
     } catch (err) {
-      set({ servicesState: { status: "error", data: asKubectlError(err) } });
+      if (current()) {
+        set({ servicesState: { status: "error", data: asKubectlError(err) } });
+      }
     }
   },
 
   createPortForward: async (req) => {
+    const selectedSource = sourceRevision;
     const created = await startPortForward(req, (updated) => {
+      if (selectedSource !== sourceRevision) return;
       set((state) => {
         const idx = state.portForwards.findIndex((f) => f.id === updated.id);
         if (idx === -1) {
@@ -1640,6 +1640,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return { portForwards: next };
       });
     });
+    if (selectedSource !== sourceRevision) return;
     set((state) => ({
       portForwards: state.portForwards.some((f) => f.id === created.id)
         ? state.portForwards
@@ -1689,131 +1690,54 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   openRestartDialog: (params) => {
-    const { selectedContext, selectedNamespace, selectedTarget, restartPermission } =
-      get();
-    if (!selectedContext || !selectedNamespace) return;
+    const { context, namespace } = params;
+    const state = get();
+    if (!context || !namespace || !matchesScope(state, context, namespace) ||
+        state.pendingRestart?.executing) return;
 
+    const id = ++restartDialogId;
     const isDeployment = params.kind === "Deployment";
-    const defaultMode: "rollout" | "direct" = isDeployment ? "rollout" : "direct";
-    const sameCurrentDeployment =
-      isDeployment &&
-      selectedTarget?.kind === "Deployment" &&
-      selectedTarget.name === params.name;
-
-    const firstPodName = params.pods[0]?.name;
-    const needRolloutCheck =
-      isDeployment && (!sameCurrentDeployment || !restartPermission);
-    const needPodDeleteCheck = Boolean(firstPodName);
-
     set({
       rolloutTriggerError: null,
       pendingRestart: {
-        context: selectedContext,
-        namespace: selectedNamespace,
-        kind: params.kind,
-        name: params.name,
-        uid: params.uid,
-        pods: params.pods,
-        relatedUids: params.relatedUids,
-        desiredReplicas: params.desiredReplicas,
-        readyReplicas: params.readyReplicas,
-        mode: defaultMode,
-        rolloutPermission: isDeployment
-          ? sameCurrentDeployment
-            ? restartPermission
-            : null
-          : null,
-        checkingRolloutPerm: needRolloutCheck,
-        podDeletePermission: needPodDeleteCheck
-          ? null
-          : {
-              allowed: false,
-              reason: "当前无可重启的 Pod",
-              degraded: false,
-            },
-        checkingPodDeletePerm: needPodDeleteCheck,
+        ...params,
+        id,
+        completedPods: 0,
+        mode: isDeployment ? "rollout" : "direct",
+        rolloutPermission: null,
+        checkingRolloutPerm: isDeployment,
+        podDeletePermission: null,
+        checkingPodDeletePerm: params.pods.length > 0,
         executing: false,
         error: null,
       },
     });
 
-    if (needRolloutCheck) {
-      void checkDeploymentRestartPermission(
-        selectedContext,
-        selectedNamespace,
-        params.name,
-      )
-        .then((perm) => {
-          const cur = get().pendingRestart;
-          if (
-            cur &&
-            cur.kind === params.kind &&
-            cur.name === params.name &&
-            cur.namespace === selectedNamespace
-          ) {
-            set({
-              pendingRestart: {
-                ...cur,
-                rolloutPermission: perm,
-                checkingRolloutPerm: false,
-              },
-            });
-          }
-        })
-        .catch(() => {
-          const cur = get().pendingRestart;
-          if (cur && cur.kind === params.kind && cur.name === params.name) {
-            set({
-              pendingRestart: {
-                ...cur,
-                rolloutPermission: {
-                  allowed: false,
-                  reason: "无法确认重启权限（已禁用重启，不影响日志查看）",
-                  degraded: true,
-                },
-                checkingRolloutPerm: false,
-              },
-            });
+    if (isDeployment) {
+      void checkDeploymentRestartPermission(context, namespace, params.name)
+        .catch(() => ({
+          allowed: false,
+          reason: "无法确认重启权限（已禁用重启，不影响日志查看）",
+          degraded: true,
+        }))
+        .then((permission) => {
+          const pending = get().pendingRestart;
+          if (pending?.id === id) {
+            set({ pendingRestart: {
+              ...pending, rolloutPermission: permission, checkingRolloutPerm: false,
+            } });
           }
         });
     }
 
-    if (needPodDeleteCheck && firstPodName) {
-      void checkPodDeletePermission(
-        selectedContext,
-        selectedNamespace,
-        firstPodName,
-      )
-        .then((perm) => {
-          const cur = get().pendingRestart;
-          if (
-            cur &&
-            cur.pods[0]?.name === firstPodName &&
-            cur.namespace === selectedNamespace
-          ) {
-            set({
-              pendingRestart: {
-                ...cur,
-                podDeletePermission: perm,
-                checkingPodDeletePerm: false,
-              },
-            });
-          }
-        })
-        .catch(() => {
-          const cur = get().pendingRestart;
-          if (cur && cur.pods[0]?.name === firstPodName) {
-            set({
-              pendingRestart: {
-                ...cur,
-                podDeletePermission: {
-                  allowed: false,
-                  reason: "无法确认删除 Pod 权限（已禁用重启）",
-                  degraded: true,
-                },
-                checkingPodDeletePerm: false,
-              },
-            });
+    if (params.pods.length > 0) {
+      void checkDirectRestartPermissions(context, namespace, params.pods)
+        .then((permission) => {
+          const pending = get().pendingRestart;
+          if (pending?.id === id) {
+            set({ pendingRestart: {
+              ...pending, podDeletePermission: permission, checkingPodDeletePerm: false,
+            } });
           }
         });
     }
@@ -1821,7 +1745,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setPendingRestartMode: (mode) =>
     set((s) =>
-      s.pendingRestart
+      s.pendingRestart && !s.pendingRestart.executing && s.pendingRestart.completedPods === 0
         ? {
             pendingRestart: {
               ...s.pendingRestart,
@@ -1832,13 +1756,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         : {},
     ),
 
-  closeRestartDialog: () => set({ pendingRestart: null }),
+  closeRestartDialog: () => {
+    if (!get().pendingRestart?.executing) set({ pendingRestart: null });
+  },
 
   confirmRestart: async () => {
     const pending = get().pendingRestart;
-    if (!pending || pending.executing) return;
+    const selectedSource = sourceRevision;
+    if (!pending || pending.executing || !matchesScope(get(), pending.context, pending.namespace)) return;
 
     if (pending.mode === "rollout" && pending.kind === "Deployment") {
+      if (!pending.rolloutPermission?.allowed) return;
       const { context, namespace, name: deploymentName } = pending;
       set({
         pendingRestart: null,
@@ -1868,6 +1796,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
       }
 
+      if (selectedSource !== sourceRevision || !matchesScope(get(), context, namespace)) return;
       const latestTarget = get().selectedTarget;
       if (latestTarget?.previousMode) {
         await get().setPreviousMode(false);
@@ -1881,6 +1810,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ? latestTarget.selectedContainerName
           : null;
 
+      if (selectedSource !== sourceRevision || !matchesScope(get(), context, namespace)) return;
+      const rolloutTabId = get().activeTabId;
+      const isCurrent = () => selectedSource === sourceRevision && matchesScope(get(), context, namespace) &&
+        get().activeTabId === rolloutTabId;
       let knownNewPods = 0;
       try {
         await triggerDeploymentRolloutRestart({
@@ -1889,6 +1822,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           deploymentName,
           containerFilter,
           onProgress: (ev) => {
+            if (!isCurrent()) return;
             set({ rolloutProgress: ev });
             if (ev.newPodNames.length > knownNewPods || ev.finished) {
               knownNewPods = ev.newPodNames.length;
@@ -1897,6 +1831,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           },
         });
       } catch (err) {
+        if (!isCurrent()) return;
         const kerr = asKubectlError(err);
         set({
           rolloutTriggerError: `${kerr.kind}: ${"detail" in kerr ? kerr.detail : ""}`,
@@ -1905,49 +1840,56 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
-    // 直接重启 Pod（delete pod，由控制器拉起新 Pod）
-    if (pending.pods.length === 0) return;
-    set({
-      pendingRestart: { ...pending, executing: true, error: null },
-    });
+    if (!pending.podDeletePermission?.allowed || pending.pods.length === 0) return;
+    set({ pendingRestart: { ...pending, executing: true, error: null } });
 
-    try {
-      for (const pod of pending.pods) {
+    for (const pod of pending.pods) {
+      if (get().pendingRestart?.id !== pending.id) return;
+      try {
         await restartPodDirect(pending.context, pending.namespace, pod.name);
-      }
-      const msg =
-        pending.pods.length === 1
-          ? `已触发重启 ${pending.pods[0].name}`
-          : `已触发重启 ${pending.pods.length} 个 Pod`;
-
-      set({
-        pendingRestart: null,
-        copyToast: msg,
-      });
-      setTimeout(() => {
-        if (get().copyToast === msg) {
-          set({ copyToast: null });
+      } catch (err) {
+        const current = get().pendingRestart;
+        if (current?.id === pending.id) {
+          const error = asKubectlError(err);
+          const detail = "detail" in error ? error.detail : error.kind;
+          set({
+            pendingRestart: {
+              ...current,
+              executing: false,
+              error: `已提交 ${current.completedPods} 个 Pod 的重启请求，${pod.name} 失败：${detail}`,
+            },
+          });
+          if (current.completedPods > 0) void get().refreshResources();
         }
-      }, 2800);
-
-      void get().refreshResources();
-      setTimeout(() => {
-        void get().refreshResources();
-      }, 2500);
-    } catch (err) {
-      const kerr = asKubectlError(err);
-      const detail = "detail" in kerr ? kerr.detail : String(err);
-      const cur = get().pendingRestart;
-      if (cur) {
-        set({
-          pendingRestart: {
-            ...cur,
-            executing: false,
-            error: detail || kerr.kind,
-          },
-        });
+        return;
       }
+
+      const current = get().pendingRestart;
+      if (current?.id !== pending.id) return;
+      set({
+        pendingRestart: {
+          ...current,
+          pods: current.pods.slice(1),
+          completedPods: current.completedPods + 1,
+        },
+      });
     }
+
+    const count = pending.completedPods + pending.pods.length;
+    const msg = count === 1
+      ? `已触发重启 ${pending.pods[0].name}`
+      : `已触发重启 ${count} 个 Pod`;
+    set({ pendingRestart: null, copyToast: msg });
+    setTimeout(() => {
+      if (get().copyToast === msg) set({ copyToast: null });
+    }, 2800);
+
+    void get().refreshResources();
+    setTimeout(() => {
+      if (selectedSource === sourceRevision && matchesScope(get(), pending.context, pending.namespace)) {
+        void get().refreshResources();
+      }
+    }, 2500);
   },
 
   dismissRolloutBanner: () => {
@@ -1956,6 +1898,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 }));
 
+async function checkDirectRestartPermissions(
+  context: string,
+  namespace: string,
+  pods: PodItem[],
+): Promise<RestartPermissionStatus> {
+  // Bound simultaneous kubectl processes for large workloads.
+  for (let index = 0; index < pods.length; index += 6) {
+    const permissions = await Promise.all(
+      pods.slice(index, index + 6).map(async (pod) => {
+        const permission = await checkPodDeletePermission(context, namespace, pod.name)
+          .catch(() => ({ allowed: false, reason: "无法确认删除权限", degraded: true }));
+        return { pod, permission };
+      }),
+    );
+    const denied = permissions.find(({ permission }) => !permission.allowed);
+    if (denied) {
+      return {
+        ...denied.permission,
+        reason: `${denied.pod.name}：${denied.permission.reason ?? "无权删除 Pod"}`,
+      };
+    }
+  }
+  return { allowed: true, reason: null, degraded: false };
+}
+
 async function ensureActiveLogStream(
   get: () => AppStoreState,
   set: (
@@ -1963,109 +1930,96 @@ async function ensureActiveLogStream(
       | Partial<AppStoreState>
       | ((state: AppStoreState) => Partial<AppStoreState>),
   ) => void,
+  reconnect = false,
 ) {
   const state = get();
-  const { selectedContext, selectedNamespace, selectedTarget, activeStreamKey, streamStatus, logs } =
-    state;
+  const { selectedContext, selectedNamespace, selectedTarget } = state;
   if (!selectedContext || !selectedNamespace || !selectedTarget) return;
 
-  const targetKey = computeStreamKey(selectedContext, selectedNamespace, selectedTarget);
-  if (!targetKey) return;
+  const targets = resolveLogTargets(selectedTarget);
+  if (targets.length === 0) return;
+
+  const streamKey = computeStreamKey(selectedContext, selectedNamespace, selectedTarget);
   if (
-    activeStreamKey === targetKey &&
-    (streamStatus === "streaming" || streamStatus === "connecting" || streamStatus === "completed")
-  ) {
-    return;
-  }
+    !reconnect && state.activeStreamKey === streamKey &&
+    (state.streamStatus === "streaming" || state.streamStatus === "connecting" ||
+      state.streamStatus === "completed")
+  ) return;
 
-  const resolved = resolveLogTargets(selectedTarget);
-  if (resolved.length === 0) return;
-
-  const hasCachedLive = logs.length > 0 && !selectedTarget.previousMode;
-  const sinceTime = hasCachedLive
-    ? ([...logs]
-        .reverse()
-        .find((l) => l.kind === "stdout" && l.timestamp)?.timestamp ?? null)
-    : null;
-
-  set({ activeStreamKey: targetKey });
-  await launchStream(
-    selectedContext,
-    selectedNamespace,
-    resolved,
-    selectedTarget.previousMode,
-    hasCachedLive,
-    sinceTime,
-    set,
-    get,
-  );
-}
-
-async function launchStream(
-  context: string,
-  namespace: string,
-  targets: LogSourceTarget[],
-  previous: boolean,
-  preserveExisting: boolean,
-  sinceTime: string | null,
-  set: (
-    partial:
-      | Partial<AppStoreState>
-      | ((state: AppStoreState) => Partial<AppStoreState>),
-  ) => void,
-  get: () => AppStoreState,
-) {
-  const sessionId = await startLogStream({
-    context,
-    namespace,
-    targets,
-    tailLines: previous ? 2000 : 500,
-    previous,
-    sinceTime,
-    preserveExisting,
-    onEvent: (ev: LogStreamEvent) => {
-      const current = get().activeSessionId;
-      if (ev.sessionId !== current) return;
-
-      if (ev.type === "reset") {
-        set({ logs: [], droppedCount: 0 });
-        return;
-      }
-
-      if (ev.type === "statusChanged") {
-        set({
-          streamStatus: ev.status,
-          streamStatusReason: ev.reason,
-          streamError: ev.error,
-        });
-        return;
-      }
-
-      if (ev.type === "batch") {
-        set((state) => {
-          const merged =
-            state.logs.length + ev.entries.length > MAX_CLIENT_LINES
-              ? [
-                  ...state.logs.slice(
-                    state.logs.length + ev.entries.length - MAX_CLIENT_LINES,
-                  ),
-                  ...ev.entries,
-                ]
-              : [...state.logs, ...ev.entries];
-
-          return {
-            logs: merged,
-            droppedCount: ev.droppedCount,
-            unreadWhilePaused: state.following
-              ? 0
-              : state.unreadWhilePaused + ev.entries.length,
-          };
-        });
-      }
-    },
+  const previous = selectedTarget.previousMode;
+  const request = ++logRequest;
+  const resumeBufferId = previous ? null : state.logBufferId;
+  const afterLogId = resumeBufferId === null ? null : (state.logs.at(-1)?.id ?? null);
+  set({
+    activeStreamKey: streamKey,
+    streamStatus: "connecting",
+    streamStatusReason: null,
+    streamError: null,
   });
 
-  set({ activeSessionId: sessionId });
+  const onEvent = (event: LogStreamEvent) => {
+    // Each invoke owns its channel. It can deliver events before the invoke returns.
+    if (request !== logRequest) return;
+
+    if (event.type === "reset") {
+      set({
+        logBufferId: event.sessionId,
+        logs: [],
+        droppedCount: 0,
+        selectionAnchorId: null,
+        selectionFocusId: null,
+        inspectedLogEntry: null,
+        contextWindow: null,
+      });
+    } else if (event.type === "statusChanged") {
+      const restored = event.status === "connecting" && afterLogId === null &&
+        event.sessionId === resumeBufferId;
+      set((current) => ({
+        logBufferId: event.sessionId,
+        streamStatus: event.status,
+        streamStatusReason: event.reason,
+        streamError: event.error,
+        tabRestoreScrollNonce: current.tabRestoreScrollNonce + Number(restored),
+      }));
+    } else {
+      set((current) => {
+        const firstId = event.firstRetainedId;
+        const retainedIndex = firstId === null ? -1 : current.logs.findIndex((entry) => entry.id >= firstId);
+        const retained = retainedIndex <= 0
+          ? (retainedIndex === 0 ? current.logs : [])
+          : current.logs.slice(retainedIndex);
+        const merged = [...retained, ...event.entries];
+        return {
+          logBufferId: event.sessionId,
+          logs: merged.length > MAX_CLIENT_LINES ? merged.slice(-MAX_CLIENT_LINES) : merged,
+          droppedCount: event.droppedCount,
+          unreadWhilePaused: current.following || current.streamStatus === "connecting"
+            ? 0
+            : current.unreadWhilePaused + event.entries.length,
+        };
+      });
+    }
+  };
+
+  await queueLogOperation(async () => {
+    if (request !== logRequest) return;
+    try {
+      await startLogStream({
+        context: selectedContext,
+        namespace: selectedNamespace,
+        targets,
+        previous,
+        resumeBufferId,
+        afterLogId,
+        onEvent,
+      });
+    } catch (err) {
+      if (request === logRequest) {
+        const error = asKubectlError(err);
+        set({ streamStatus: "disconnected", streamError: error });
+      }
+    }
+  });
 }
 
 function asKubectlError(err: unknown): KubectlError {

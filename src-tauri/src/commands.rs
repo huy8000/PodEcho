@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 
-use podecho_core::env::EnvironmentStatus;
+use podecho_core::env::{EnvironmentStatus, KubectlOptions};
 use podecho_core::k8s::models::{
     ContextWindowResult, CopySelectionResult, K8sEventItem, K8sServiceItem, KubeContext,
     LogFilterCriteria, LogSourceTarget, LogStreamEvent, LogStreamRequest, NamespaceListResult,
@@ -28,10 +28,11 @@ use tauri::State;
 use tauri::ipc::Channel;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 
 pub struct AppState {
     pub prefs: Mutex<AppPreferences>,
+    pub(crate) source_lock: RwLock<()>,
     pub prefs_path: Option<PathBuf>,
     pub stream_manager: Arc<LogStreamManager>,
     pub rollout_tracker: Arc<RolloutTracker>,
@@ -47,6 +48,7 @@ impl AppState {
             .unwrap_or_default();
         Self {
             prefs: Mutex::new(prefs),
+            source_lock: RwLock::new(()),
             prefs_path,
             stream_manager: Arc::new(LogStreamManager::new()),
             rollout_tracker: Arc::new(RolloutTracker::new()),
@@ -55,29 +57,41 @@ impl AppState {
     }
 
     async fn provider(&self) -> KubectlProvider {
-        let path = self
-            .prefs
-            .lock()
-            .await
-            .custom_kubectl_path
-            .as_ref()
-            .map(PathBuf::from);
-        KubectlProvider::new(path)
+        KubectlProvider::new(self.kubectl_options().await)
     }
 
-    async fn custom_kubectl_path(&self) -> Option<PathBuf> {
-        self.prefs
-            .lock()
-            .await
-            .custom_kubectl_path
-            .as_ref()
-            .map(PathBuf::from)
-    }
-
-    fn persist(&self, prefs: &AppPreferences) {
-        if let Some(path) = &self.prefs_path {
-            let _ = save_preferences(path, prefs);
+    async fn kubectl_options(&self) -> KubectlOptions {
+        let prefs = self.prefs.lock().await;
+        KubectlOptions {
+            binary_path: prefs.custom_kubectl_path.as_ref().map(PathBuf::from),
+            kubeconfig_path: prefs.active_kubeconfig_path(),
         }
+    }
+
+    async fn source_guard(
+        &self,
+        source_id: Option<u64>,
+    ) -> Result<RwLockReadGuard<'_, ()>, KubectlError> {
+        let guard = self.source_lock.read().await;
+        let prefs = self.prefs.lock().await;
+        if prefs.active_kubeconfig_id != source_id {
+            return Err(KubectlError::CommandFailed {
+                exit_code: None,
+                detail: "kubeconfig 已切换，请从当前配置重试".into(),
+            });
+        }
+        if source_id.is_some() && prefs.active_kubeconfig_path().is_none() {
+            return Err(KubectlError::CommandFailed {
+                exit_code: None,
+                detail: "找不到正在使用的 kubeconfig，请在设置中选择配置".into(),
+            });
+        }
+        Ok(guard)
+    }
+
+    pub(crate) fn persist(&self, prefs: &AppPreferences) -> Result<(), String> {
+        let path = self.prefs_path.as_ref().ok_or("无法定位应用配置目录")?;
+        save_preferences(path, prefs)
     }
 }
 
@@ -98,11 +112,14 @@ pub async fn set_kubectl_path(
     state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<EnvironmentStatus, String> {
+    let _source = state.source_lock.read().await;
     let cleaned = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
     {
         let mut prefs = state.prefs.lock().await;
-        prefs.custom_kubectl_path = cleaned;
-        state.persist(&prefs);
+        let mut next = prefs.clone();
+        next.custom_kubectl_path = cleaned;
+        state.persist(&next)?;
+        *prefs = next;
     }
     let provider = state.provider().await;
     Ok(provider.check_environment().await)
@@ -110,38 +127,49 @@ pub async fn set_kubectl_path(
 
 #[tauri::command]
 pub async fn get_preferences(state: State<'_, AppState>) -> Result<AppPreferences, String> {
-    Ok(state.prefs.lock().await.clone())
+    Ok(state.prefs.lock().await.frontend_view())
 }
 
 #[tauri::command]
 pub async fn save_last_selection(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: Option<String>,
 ) -> Result<(), String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut prefs = state.prefs.lock().await;
-    prefs.last_context = Some(context.clone());
+    prefs.cluster.last_context = Some(context.clone());
     if let Some(ns) = namespace
         && !ns.is_empty()
     {
-        prefs.last_namespace_by_context.insert(context, ns);
+        prefs.cluster.last_namespace_by_context.insert(context, ns);
     }
-    state.persist(&prefs);
+    state.persist(&prefs)?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn add_custom_namespace(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
 ) -> Result<Vec<String>, String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let ns = namespace.trim().to_string();
     if ns.is_empty() {
         return Err("命名空间名称不能为空".to_string());
     }
     let mut prefs = state.prefs.lock().await;
     let list = prefs
+        .cluster
         .custom_namespaces_by_context
         .entry(context)
         .or_default();
@@ -150,14 +178,16 @@ pub async fn add_custom_namespace(
         list.sort();
     }
     let result = list.clone();
-    state.persist(&prefs);
+    state.persist(&prefs)?;
     Ok(result)
 }
 
 #[tauri::command]
 pub async fn list_contexts(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
 ) -> Result<Vec<KubeContext>, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
     let provider = state.provider().await;
     provider.list_contexts().await
 }
@@ -165,13 +195,16 @@ pub async fn list_contexts(
 #[tauri::command]
 pub async fn list_namespaces(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     default_ns: Option<String>,
 ) -> Result<NamespaceListResult, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
     let custom = state
         .prefs
         .lock()
         .await
+        .cluster
         .custom_namespaces_by_context
         .get(&context)
         .cloned()
@@ -185,9 +218,11 @@ pub async fn list_namespaces(
 #[tauri::command]
 pub async fn list_resources(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
 ) -> Result<NamespaceResourcesSnapshot, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
     let provider = state.provider().await;
     provider.list_namespace_resources(&context, &namespace).await
 }
@@ -195,10 +230,12 @@ pub async fn list_resources(
 #[tauri::command]
 pub async fn list_target_events(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
     involved_uids: Vec<String>,
 ) -> Result<ResourceLoadState<Vec<K8sEventItem>>, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
     let provider = state.provider().await;
     provider
         .list_target_events(&context, &namespace, &involved_uids)
@@ -209,16 +246,21 @@ pub async fn list_target_events(
 #[tauri::command]
 pub async fn start_log_stream(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
     targets: Vec<LogSourceTarget>,
     tail_lines: Option<u32>,
     previous: Option<bool>,
-    since_time: Option<String>,
-    preserve_existing: Option<bool>,
+    resume_buffer_id: Option<u64>,
+    after_log_id: Option<u64>,
     on_event: Channel<LogStreamEvent>,
 ) -> Result<u64, String> {
-    let custom_path = state.custom_kubectl_path().await;
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let options = state.kubectl_options().await;
     let is_previous = previous.unwrap_or(false);
     let default_tail = if is_previous { 2000 } else { 500 };
 
@@ -228,13 +270,13 @@ pub async fn start_log_stream(
         targets,
         tail_lines: tail_lines.unwrap_or(default_tail),
         previous: is_previous,
-        since_time,
-        preserve_existing: preserve_existing.unwrap_or(false),
+        resume_buffer_id,
+        after_log_id,
     };
 
     let session_id = state
         .stream_manager
-        .start_log_session(custom_path, request, move |event| {
+        .start_log_session(options, request, move |event| {
             let _ = on_event.send(event);
         })
         .await;
@@ -242,7 +284,14 @@ pub async fn start_log_stream(
 }
 
 #[tauri::command]
-pub async fn stop_log_stream(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn stop_log_stream(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+) -> Result<(), String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     state.stream_manager.stop().await;
     Ok(())
 }
@@ -250,15 +299,22 @@ pub async fn stop_log_stream(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub async fn copy_log_selection(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
+    buffer_id: u64,
     start_id: u64,
     end_id: u64,
     criteria: LogFilterCriteria,
     include_source: bool,
 ) -> Result<CopySelectionResult, String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let (text, result) = state
         .stream_manager
-        .extract_selection(start_id, end_id, &criteria, include_source)
-        .await;
+        .extract_selection(buffer_id, start_id, end_id, &criteria, include_source)
+        .await
+        .ok_or_else(|| "日志缓存已释放，请重新打开日志".to_string())?;
 
     if result.line_count == 0 {
         return Ok(result);
@@ -271,28 +327,42 @@ pub async fn copy_log_selection(
 #[tauri::command]
 pub async fn get_log_context_window(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
+    buffer_id: u64,
     anchor_id: u64,
     radius: Option<usize>,
 ) -> Result<Option<ContextWindowResult>, String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(state
         .stream_manager
-        .get_same_container_context(anchor_id, radius.unwrap_or(20))
+        .get_same_container_context(buffer_id, anchor_id, radius.unwrap_or(20))
         .await)
 }
 
 #[tauri::command]
 pub async fn save_exclude_terms(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     target_key: String,
     terms: Vec<String>,
 ) -> Result<(), String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut prefs = state.prefs.lock().await;
     if terms.is_empty() {
-        prefs.exclude_terms_by_target.remove(&target_key);
+        prefs.cluster.exclude_terms_by_target.remove(&target_key);
     } else {
-        prefs.exclude_terms_by_target.insert(target_key, terms);
+        prefs
+            .cluster
+            .exclude_terms_by_target
+            .insert(target_key, terms);
     }
-    state.persist(&prefs);
+    state.persist(&prefs)?;
     Ok(())
 }
 
@@ -304,36 +374,37 @@ pub async fn copy_plain_text(text: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn check_deployment_restart_permission(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
     deployment_name: String,
 ) -> Result<RestartPermissionStatus, String> {
-    let custom_path = state.custom_kubectl_path().await;
-    Ok(core_check_restart_permission(
-        custom_path.as_deref(),
-        &context,
-        &namespace,
-        &deployment_name,
-    )
-    .await)
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let options = state.kubectl_options().await;
+    Ok(core_check_restart_permission(&options, &context, &namespace, &deployment_name).await)
 }
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn trigger_deployment_rollout_restart(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
     deployment_name: String,
     container_filter: Option<String>,
     on_progress: Channel<RolloutProgressEvent>,
 ) -> Result<u64, KubectlError> {
-    let custom_path = state.custom_kubectl_path().await;
+    let _source = state.source_guard(source_id).await?;
+    let options = state.kubectl_options().await;
     let stream_manager = Arc::clone(&state.stream_manager);
     state
         .rollout_tracker
         .trigger_and_track(
-            custom_path,
+            options,
             context,
             namespace,
             deployment_name,
@@ -347,7 +418,14 @@ pub async fn trigger_deployment_rollout_restart(
 }
 
 #[tauri::command]
-pub async fn cancel_rollout_tracking(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn cancel_rollout_tracking(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+) -> Result<(), String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     state.rollout_tracker.stop().await;
     state.stream_manager.set_rollout_guard(false).await;
     Ok(())
@@ -356,53 +434,66 @@ pub async fn cancel_rollout_tracking(state: State<'_, AppState>) -> Result<(), S
 #[tauri::command]
 pub async fn check_pod_delete_permission(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
     pod_name: String,
 ) -> Result<RestartPermissionStatus, String> {
-    let custom_path = state.custom_kubectl_path().await;
-    Ok(core_check_pod_delete_permission(
-        custom_path.as_deref(),
-        &context,
-        &namespace,
-        &pod_name,
-    )
-    .await)
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let options = state.kubectl_options().await;
+    Ok(core_check_pod_delete_permission(&options, &context, &namespace, &pod_name).await)
 }
 
 #[tauri::command]
 pub async fn restart_pod_direct(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
     pod_name: String,
 ) -> Result<(), KubectlError> {
-    let custom_path = state.custom_kubectl_path().await;
-    core_delete_pod_for_restart(custom_path.as_deref(), &context, &namespace, &pod_name).await
+    let _source = state.source_guard(source_id).await?;
+    let options = state.kubectl_options().await;
+    core_delete_pod_for_restart(&options, &context, &namespace, &pod_name).await
 }
 
 #[tauri::command]
 pub async fn toggle_pinned_target(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     target: PinnedTarget,
 ) -> Result<Vec<PinnedTarget>, String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut prefs = state.prefs.lock().await;
-    if let Some(pos) = prefs.pinned_targets.iter().position(|p| p == &target) {
-        prefs.pinned_targets.remove(pos);
+    if let Some(pos) = prefs
+        .cluster
+        .pinned_targets
+        .iter()
+        .position(|p| p == &target)
+    {
+        prefs.cluster.pinned_targets.remove(pos);
     } else {
-        prefs.pinned_targets.push(target);
+        prefs.cluster.pinned_targets.push(target);
     }
-    let result = prefs.pinned_targets.clone();
-    state.persist(&prefs);
+    let result = prefs.cluster.pinned_targets.clone();
+    state.persist(&prefs)?;
     Ok(result)
 }
 
 #[tauri::command]
 pub async fn list_services(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     context: String,
     namespace: String,
 ) -> Result<ResourceLoadState<Vec<K8sServiceItem>>, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
     let provider = state.provider().await;
     provider.list_services(&context, &namespace).await
 }
@@ -415,16 +506,26 @@ pub async fn probe_local_port(port: u16) -> Result<PortProbeResult, String> {
 #[tauri::command]
 pub async fn list_port_forwards(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
 ) -> Result<Vec<PortForwardEntry>, String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(state.port_forward_manager.list_forwards().await)
 }
 
 #[tauri::command]
 pub async fn start_port_forward(
     state: State<'_, AppState>,
+    source_id: Option<u64>,
     request: PortForwardRequest,
     on_update: Channel<PortForwardEntry>,
 ) -> Result<PortForwardEntry, String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     if request.local_port == 0 || request.remote_port == 0 {
         return Err("本地端口与远程端口均须大于 0".to_string());
     }
@@ -439,18 +540,22 @@ pub async fn start_port_forward(
             remote_port: request.remote_port,
         };
         let mut prefs = state.prefs.lock().await;
-        let list = prefs.saved_port_forwards_by_target.entry(key).or_default();
+        let list = prefs
+            .cluster
+            .saved_port_forwards_by_target
+            .entry(key)
+            .or_default();
         if !list.contains(&rule) {
             list.insert(0, rule);
             list.truncate(8);
-            state.persist(&prefs);
+            state.persist(&prefs)?;
         }
     }
 
-    let custom_path = state.custom_kubectl_path().await;
+    let options = state.kubectl_options().await;
     let entry = state
         .port_forward_manager
-        .start_forward(custom_path, request, move |ev| {
+        .start_forward(options, request, move |ev| {
             let _ = on_update.send(ev);
         })
         .await;
@@ -458,7 +563,15 @@ pub async fn start_port_forward(
 }
 
 #[tauri::command]
-pub async fn stop_port_forward(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+pub async fn stop_port_forward(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    id: u64,
+) -> Result<(), String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
     state.port_forward_manager.stop_forward(id).await;
     Ok(())
 }

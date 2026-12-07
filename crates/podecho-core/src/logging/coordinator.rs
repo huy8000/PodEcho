@@ -1,5 +1,4 @@
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -8,7 +7,7 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use crate::env::{ResolvedEnv, resolve_environment};
+use crate::env::{KubectlOptions, ResolvedEnv, resolve_environment};
 use crate::k8s::models::{
     ContextWindowResult, CopySelectionResult, LogEntry, LogEntryKind, LogFilterCriteria,
     LogSourceTarget, LogStreamEvent, LogStreamRequest, StreamStatus,
@@ -21,6 +20,7 @@ const BATCH_MAX_LINES: usize = 200;
 const BATCH_INTERVAL_MS: u64 = 40;
 const MAX_CONTAINER_START_RETRIES: usize = 60;
 const CONTAINER_RETRY_DELAY_MS: u64 = 800;
+const MAX_LOG_BUFFERS: usize = 5;
 
 enum MergedStreamMsg {
     Line {
@@ -41,11 +41,22 @@ enum SessionCommand {
     SetRolloutGuard(bool),
 }
 
+#[derive(Clone)]
+struct SessionBuffer {
+    id: u64,
+    context: String,
+    namespace: String,
+    previous: bool,
+    logs: Arc<Mutex<LogBuffer>>,
+}
+
 pub struct LogStreamManager {
+    lifecycle: Mutex<()>,
     active_cancel: Mutex<Option<CancellationToken>>,
     active_task: Mutex<Option<JoinHandle<()>>>,
     active_cmd_tx: Mutex<Option<mpsc::UnboundedSender<SessionCommand>>>,
-    buffer: Arc<Mutex<LogBuffer>>,
+    buffers: Mutex<VecDeque<SessionBuffer>>,
+    line_ids: Arc<AtomicU64>,
     session_counter: AtomicU64,
 }
 
@@ -58,15 +69,28 @@ impl Default for LogStreamManager {
 impl LogStreamManager {
     pub fn new() -> Self {
         Self {
+            lifecycle: Mutex::new(()),
             active_cancel: Mutex::new(None),
             active_task: Mutex::new(None),
             active_cmd_tx: Mutex::new(None),
-            buffer: Arc::new(Mutex::new(LogBuffer::default())),
+            buffers: Mutex::new(VecDeque::new()),
+            line_ids: Arc::new(AtomicU64::new(1)),
             session_counter: AtomicU64::new(1),
         }
     }
 
     pub async fn stop(&self) {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_active().await;
+    }
+
+    pub async fn clear_sessions(&self) {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_active().await;
+        self.buffers.lock().await.clear();
+    }
+
+    async fn stop_active(&self) {
         *self.active_cmd_tx.lock().await = None;
         if let Some(cancel) = self.active_cancel.lock().await.take() {
             cancel.cancel();
@@ -97,48 +121,116 @@ impl LogStreamManager {
         }
     }
 
+    async fn find_buffer(&self, id: u64) -> Option<Arc<Mutex<LogBuffer>>> {
+        self.buffers
+            .lock()
+            .await
+            .iter()
+            .find(|buffer| buffer.id == id)
+            .map(|buffer| Arc::clone(&buffer.logs))
+    }
+
+    async fn open_buffer(&self, request: &LogStreamRequest) -> (SessionBuffer, bool) {
+        let mut buffers = self.buffers.lock().await;
+        let existing = buffers
+            .iter()
+            .position(|buffer| {
+                Some(buffer.id) == request.resume_buffer_id
+                    && buffer.context == request.context
+                    && buffer.namespace == request.namespace
+                    && !buffer.previous
+                    && !request.previous
+            })
+            .and_then(|index| buffers.remove(index));
+        let resumed = existing.is_some();
+        let buffer = existing.unwrap_or_else(|| SessionBuffer {
+            id: self.session_counter.fetch_add(1, Ordering::Relaxed),
+            context: request.context.clone(),
+            namespace: request.namespace.clone(),
+            previous: request.previous,
+            logs: Arc::new(Mutex::new(LogBuffer::with_line_ids(Arc::clone(
+                &self.line_ids,
+            )))),
+        });
+        buffers.push_back(buffer.clone());
+        if buffers.len() > MAX_LOG_BUFFERS {
+            buffers.pop_front();
+        }
+        (buffer, resumed)
+    }
+
     pub async fn extract_selection(
         &self,
+        buffer_id: u64,
         start_id: u64,
         end_id: u64,
         criteria: &LogFilterCriteria,
         include_source: bool,
-    ) -> (String, CopySelectionResult) {
-        self.buffer
-            .lock()
-            .await
-            .extract_selection(start_id, end_id, criteria, include_source)
+    ) -> Option<(String, CopySelectionResult)> {
+        let buffer = self.find_buffer(buffer_id).await?;
+        let result =
+            buffer
+                .lock()
+                .await
+                .extract_selection(start_id, end_id, criteria, include_source);
+        Some(result)
     }
 
     pub async fn get_same_container_context(
         &self,
+        buffer_id: u64,
         anchor_id: u64,
         radius: usize,
     ) -> Option<ContextWindowResult> {
-        self.buffer
+        let buffer = self.find_buffer(buffer_id).await?;
+        let result = buffer
             .lock()
             .await
-            .get_same_container_context(anchor_id, radius)
+            .get_same_container_context(anchor_id, radius);
+        result
     }
 
     /// 启动单路或多路（多副本 / 多容器）并发日志会话，或加载 `--previous` 上次运行日志。
     pub async fn start_log_session<F>(
         &self,
-        custom_kubectl_path: Option<PathBuf>,
+        options: KubectlOptions,
         request: LogStreamRequest,
         emit: F,
     ) -> u64
     where
         F: Fn(LogStreamEvent) + Send + Sync + 'static,
     {
-        self.stop().await;
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_active().await;
 
-        let session_id = self.session_counter.fetch_add(1, Ordering::SeqCst);
+        let (session, resumed) = self.open_buffer(&request).await;
+        let session_id = session.id;
+        let buffer = session.logs;
         let cancel = CancellationToken::new();
         *self.active_cancel.lock().await = Some(cancel.clone());
 
-        if !request.preserve_existing {
-            self.buffer.lock().await.clear();
+        let mut last_timestamps = HashMap::new();
+        if resumed {
+            let logs = buffer.lock().await;
+            let mut entries = Vec::with_capacity(BATCH_MAX_LINES);
+            for entry in logs.entries() {
+                if entry.kind == LogEntryKind::Stdout
+                    && let Some(timestamp) = &entry.timestamp
+                {
+                    last_timestamps.insert(
+                        (entry.pod_name.clone(), entry.container_name.clone()),
+                        timestamp.clone(),
+                    );
+                }
+                if entry.id > request.after_log_id.unwrap_or(0) {
+                    entries.push(entry.clone());
+                    if entries.len() == BATCH_MAX_LINES {
+                        emit(log_batch(session_id, &logs, std::mem::take(&mut entries)));
+                    }
+                }
+            }
+            emit(log_batch(session_id, &logs, entries));
+        } else {
             emit(LogStreamEvent::Reset { session_id });
         }
 
@@ -155,7 +247,6 @@ impl LogStreamManager {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
         *self.active_cmd_tx.lock().await = Some(cmd_tx);
 
-        let buffer = Arc::clone(&self.buffer);
         let handle = tokio::spawn(async move {
             emit(LogStreamEvent::StatusChanged {
                 session_id,
@@ -164,7 +255,7 @@ impl LogStreamManager {
                 error: None,
             });
 
-            let env = match resolve_environment(custom_kubectl_path.as_deref()).await {
+            let env = match resolve_environment(&options).await {
                 Ok(e) => e,
                 Err(err) => {
                     emit(LogStreamEvent::StatusChanged {
@@ -189,7 +280,7 @@ impl LogStreamManager {
 
             for src in &request.targets {
                 let key = (src.pod_name.clone(), src.container_name.clone());
-                if active_keys.insert(key) {
+                if active_keys.insert(key.clone()) {
                     remaining_streams += 1;
                     spawn_target_stream(
                         &mut join_set,
@@ -199,7 +290,7 @@ impl LogStreamManager {
                         src.container_name.clone(),
                         request.tail_lines,
                         request.previous,
-                        request.since_time.clone(),
+                        last_timestamps.remove(&key),
                         false,
                         cancel.clone(),
                         tx.clone(),
@@ -227,13 +318,8 @@ impl LogStreamManager {
                         match cmd {
                             SessionCommand::InsertBoundary { text } => {
                                 if !pending.is_empty() {
-                                    let dropped = buffer.lock().await.dropped_count();
-                                    let batch = std::mem::take(&mut pending);
-                                    emit(LogStreamEvent::Batch {
-                                        session_id,
-                                        entries: batch,
-                                        dropped_count: dropped,
-                                    });
+                                    let logs = buffer.lock().await;
+                                    emit(log_batch(session_id, &logs, std::mem::take(&mut pending)));
                                 }
                                 let entry = buffer.lock().await.push(
                                     None,
@@ -242,12 +328,8 @@ impl LogStreamManager {
                                     text,
                                     LogEntryKind::RestartBoundary,
                                 );
-                                let dropped = buffer.lock().await.dropped_count();
-                                emit(LogStreamEvent::Batch {
-                                    session_id,
-                                    entries: vec![entry],
-                                    dropped_count: dropped,
-                                });
+                                let logs = buffer.lock().await;
+                                emit(log_batch(session_id, &logs, vec![entry]));
                             }
                             SessionCommand::AttachTargets { targets } => {
                                 if request.previous {
@@ -301,13 +383,8 @@ impl LogStreamManager {
                     }
                     _ = tick.tick() => {
                         if !pending.is_empty() {
-                            let dropped = buffer.lock().await.dropped_count();
-                            let batch = std::mem::take(&mut pending);
-                            emit(LogStreamEvent::Batch {
-                                session_id,
-                                entries: batch,
-                                dropped_count: dropped,
-                            });
+                            let logs = buffer.lock().await;
+                            emit(log_batch(session_id, &logs, std::mem::take(&mut pending)));
                         }
                     }
                     msg = rx.recv() => {
@@ -323,26 +400,16 @@ impl LogStreamManager {
                                 );
                                 pending.push(entry);
                                 if pending.len() >= BATCH_MAX_LINES {
-                                    let dropped = buffer.lock().await.dropped_count();
-                                    let batch = std::mem::take(&mut pending);
-                                    emit(LogStreamEvent::Batch {
-                                        session_id,
-                                        entries: batch,
-                                        dropped_count: dropped,
-                                    });
+                                    let logs = buffer.lock().await;
+                                    emit(log_batch(session_id, &logs, std::mem::take(&mut pending)));
                                 }
                             }
                             Some(MergedStreamMsg::StreamEnded { pod_name, container_name, result }) => {
                                 remaining_streams = remaining_streams.saturating_sub(1);
 
                                 if !pending.is_empty() {
-                                    let dropped = buffer.lock().await.dropped_count();
-                                    let batch = std::mem::take(&mut pending);
-                                    emit(LogStreamEvent::Batch {
-                                        session_id,
-                                        entries: batch,
-                                        dropped_count: dropped,
-                                    });
+                                    let logs = buffer.lock().await;
+                                    emit(log_batch(session_id, &logs, std::mem::take(&mut pending)));
                                 }
 
                                 if cancel.is_cancelled() {
@@ -360,12 +427,8 @@ impl LogStreamManager {
                                                 format!("── [{pod_name}/{container_name}] 日志流已结束 ──"),
                                                 LogEntryKind::SystemInfo,
                                             );
-                                            let dropped = buffer.lock().await.dropped_count();
-                                            emit(LogStreamEvent::Batch {
-                                                session_id,
-                                                entries: vec![info_entry],
-                                                dropped_count: dropped,
-                                            });
+                                            let logs = buffer.lock().await;
+                                            emit(log_batch(session_id, &logs, vec![info_entry]));
                                         }
                                     }
                                     Err(err) => {
@@ -385,12 +448,8 @@ impl LogStreamManager {
                                             format!("── [{pod_name}/{container_name}] {reason} ──"),
                                             kind,
                                         );
-                                        let dropped = buffer.lock().await.dropped_count();
-                                        emit(LogStreamEvent::Batch {
-                                            session_id,
-                                            entries: vec![entry],
-                                            dropped_count: dropped,
-                                        });
+                                        let logs = buffer.lock().await;
+                                        emit(log_batch(session_id, &logs, vec![entry]));
                                     }
                                 }
 
@@ -436,12 +495,24 @@ impl LogStreamManager {
                 }
             }
 
+            drop(rx);
             drop(tx);
             while join_set.join_next().await.is_some() {}
         });
 
         *self.active_task.lock().await = Some(handle);
         session_id
+    }
+}
+
+fn log_batch(session_id: u64, buffer: &LogBuffer, mut entries: Vec<LogEntry>) -> LogStreamEvent {
+    let first_retained_id = buffer.first_retained_id();
+    entries.retain(|entry| first_retained_id.is_some_and(|first| entry.id >= first));
+    LogStreamEvent::Batch {
+        session_id,
+        entries,
+        dropped_count: buffer.dropped_count(),
+        first_retained_id,
     }
 }
 
@@ -505,6 +576,7 @@ fn spawn_target_stream(
                             .await
                             .is_err()
                         {
+                            drop(sub_rx);
                             let _ = sub_task.await;
                             return;
                         }
@@ -579,6 +651,91 @@ fn looks_like_rfc3339(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn restores_log_selection_and_context_from_the_requested_buffer() {
+        let manager = LogStreamManager::new();
+        let mut request = LogStreamRequest {
+            context: "cluster".into(),
+            namespace: "test".into(),
+            targets: Vec::new(),
+            tail_lines: 500,
+            previous: false,
+            resume_buffer_id: None,
+            after_log_id: None,
+        };
+        let first = manager
+            .start_log_session(KubectlOptions::default(), request.clone(), |_| {})
+            .await;
+        let buffer = manager.find_buffer(first).await.unwrap();
+        let first_entry = buffer.lock().await.push(
+            None,
+            "pod-a".into(),
+            "app".into(),
+            "old line".into(),
+            LogEntryKind::Stdout,
+        );
+        let second = manager
+            .start_log_session(KubectlOptions::default(), request.clone(), |_| {})
+            .await;
+        let buffer = manager.find_buffer(second).await.unwrap();
+        let other_entry = buffer.lock().await.push(
+            None,
+            "pod-b".into(),
+            "app".into(),
+            "unrelated".into(),
+            LogEntryKind::Stdout,
+        );
+        assert!(other_entry.id > first_entry.id);
+        assert!(
+            manager
+                .get_same_container_context(second, first_entry.id, 20)
+                .await
+                .is_none()
+        );
+
+        request.resume_buffer_id = Some(first);
+        let (send, mut events) = mpsc::unbounded_channel();
+        let resumed = manager
+            .start_log_session(KubectlOptions::default(), request.clone(), move |event| {
+                send.send(event).unwrap();
+            })
+            .await;
+        assert_eq!(resumed, first);
+        assert!(
+            matches!(events.recv().await, Some(LogStreamEvent::Batch { entries, .. })
+            if entries.len() == 1 && entries[0].id == first_entry.id)
+        );
+        let context = manager
+            .get_same_container_context(resumed, first_entry.id, 20)
+            .await
+            .unwrap();
+        assert_eq!(context.entries[0].message, "old line");
+        let (text, _) = manager
+            .extract_selection(
+                resumed,
+                first_entry.id,
+                other_entry.id,
+                &LogFilterCriteria::default(),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(text, "old line");
+
+        request.namespace = "different".into();
+        let different = manager
+            .start_log_session(KubectlOptions::default(), request.clone(), |_| {})
+            .await;
+        assert_ne!(different, first);
+        request.resume_buffer_id = None;
+        for _ in 0..MAX_LOG_BUFFERS {
+            manager
+                .start_log_session(KubectlOptions::default(), request.clone(), |_| {})
+                .await;
+        }
+        assert!(manager.find_buffer(first).await.is_none());
+    }
 
     #[test]
     fn parses_k8s_rfc3339_timestamp_prefix() {

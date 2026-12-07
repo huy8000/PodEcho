@@ -49,6 +49,14 @@ pub fn build_args(target: Option<&KubectlTarget>, sub_args: &[&str]) -> Vec<Stri
     args
 }
 
+fn kubectl_command(env: &ResolvedEnv) -> Command {
+    let mut cmd = Command::new(&env.kubectl_path);
+    if let Some(path) = &env.kubeconfig_path {
+        cmd.arg("--kubeconfig").arg(path);
+    }
+    cmd
+}
+
 /// 执行一次性 kubectl 命令并返回标准输出。
 pub async fn run_command(
     env: &ResolvedEnv,
@@ -59,7 +67,7 @@ pub async fn run_command(
     verb_hint: &str,
 ) -> Result<String, KubectlError> {
     let args = build_args(target, sub_args);
-    let mut cmd = Command::new(&env.kubectl_path);
+    let mut cmd = kubectl_command(env);
     cmd.args(&args)
         .env_clear()
         .envs(&env.env_vars)
@@ -120,7 +128,7 @@ pub async fn stream_lines(
     tx: mpsc::Sender<StreamOutput>,
 ) {
     let args = build_args(Some(target), sub_args);
-    let mut cmd = Command::new(&env.kubectl_path);
+    let mut cmd = kubectl_command(env);
     cmd.args(&args)
         .env_clear()
         .envs(&env.env_vars)
@@ -269,6 +277,25 @@ async fn terminate_process_group(_pid: u32) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passes_managed_kubeconfig_as_one_argument_without_changing_the_system_default() {
+        let mut env = ResolvedEnv {
+            kubectl_path: "kubectl".into(),
+            kubeconfig_path: None,
+            env_vars: Default::default(),
+            searched_paths: Vec::new(),
+            shell_env_loaded: false,
+        };
+        assert_eq!(kubectl_command(&env).as_std().get_args().count(), 0);
+        let path = std::path::PathBuf::from("local files/kubeconfig.yaml");
+        env.kubeconfig_path = Some(path.clone());
+        let command = kubectl_command(&env);
+        assert_eq!(
+            command.as_std().get_args().collect::<Vec<_>>(),
+            vec![std::ffi::OsStr::new("--kubeconfig"), path.as_os_str()]
+        );
+    }
 
     #[test]
     fn builds_explicit_context_and_namespace_args() {

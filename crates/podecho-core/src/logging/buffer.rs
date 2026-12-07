@@ -1,4 +1,6 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::k8s::models::{
     ContextWindowResult, CopySelectionResult, LogEntry, LogEntryKind, LogFilterCriteria, LogLevel,
@@ -12,7 +14,7 @@ pub const DEFAULT_MAX_BYTES: usize = 50 * 1024 * 1024;
 #[derive(Debug)]
 pub struct LogBuffer {
     entries: VecDeque<LogEntry>,
-    next_id: u64,
+    next_id: Arc<AtomicU64>,
     total_bytes: usize,
     dropped_count: u64,
     max_lines: usize,
@@ -29,12 +31,27 @@ impl LogBuffer {
     pub fn new(max_lines: usize, max_bytes: usize) -> Self {
         Self {
             entries: VecDeque::new(),
-            next_id: 1,
+            next_id: Arc::new(AtomicU64::new(1)),
             total_bytes: 0,
             dropped_count: 0,
             max_lines: max_lines.max(1),
             max_bytes: max_bytes.max(1024),
         }
+    }
+
+    pub(super) fn with_line_ids(next_id: Arc<AtomicU64>) -> Self {
+        Self {
+            next_id,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn first_retained_id(&self) -> Option<u64> {
+        self.entries.front().map(|entry| entry.id)
+    }
+
+    pub(super) fn entries(&self) -> &VecDeque<LogEntry> {
+        &self.entries
     }
 
     pub fn push(
@@ -45,8 +62,7 @@ impl LogBuffer {
         message: String,
         kind: LogEntryKind,
     ) -> LogEntry {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
 
         let (level, is_json, json_summary) = if kind == LogEntryKind::Stdout {
             let meta = parse_log_meta(&message);

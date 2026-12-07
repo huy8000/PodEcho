@@ -23,9 +23,11 @@ function computeProgressPercent(
   }
   if (phase === "initiated") return 14;
   const target = Math.max(desired, 1);
+  // Deployment availability includes old replicas. Count only availability attributable to updated replicas.
+  const updatedAvailable = Math.min(updated, Math.max(0, available - oldReplicas));
   const ratio =
     (Math.min(updated, target) * 0.45 +
-      Math.min(available, target) * 0.45 +
+      Math.min(updatedAvailable, target) * 0.45 +
       (oldReplicas === 0 ? target * 0.1 : 0)) /
     target;
   return Math.round(Math.max(22, Math.min(94, 18 + ratio * 76)));

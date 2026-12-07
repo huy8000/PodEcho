@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -9,7 +8,7 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::env::resolve_environment;
+use crate::env::{KubectlOptions, resolve_environment};
 use crate::k8s::models::{
     PortForwardEntry, PortForwardRequest, PortForwardStatus, PortForwardTargetKind,
     PortProbeResult,
@@ -151,7 +150,7 @@ impl PortForwardManager {
 
     pub async fn start_forward<F>(
         &self,
-        custom_kubectl_path: Option<PathBuf>,
+        options: KubectlOptions,
         request: PortForwardRequest,
         emit: F,
     ) -> PortForwardEntry
@@ -181,7 +180,7 @@ impl PortForwardManager {
         let entries_ref = Arc::clone(&self.entries);
 
         let task = tokio::spawn(async move {
-            let env = match resolve_environment(custom_kubectl_path.as_deref()).await {
+            let env = match resolve_environment(&options).await {
                 Ok(e) => e,
                 Err(err) => {
                     update_and_emit(

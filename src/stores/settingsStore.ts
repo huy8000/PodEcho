@@ -10,7 +10,7 @@ export type LogFontPreset =
   | "fira"
   | "menlo"
   | "custom";
-export type SettingsTab = "general" | "log_style";
+export type SettingsTab = "general" | "log_style" | "kubeconfig";
 
 export interface PersistedSettings {
   themeMode: ThemeMode;

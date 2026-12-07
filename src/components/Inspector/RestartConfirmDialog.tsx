@@ -41,6 +41,7 @@ export function RestartConfirmDialog() {
     podDeletePermission,
     checkingPodDeletePerm,
     executing,
+    completedPods,
     error,
   } = pendingRestart;
 
@@ -51,7 +52,7 @@ export function RestartConfirmDialog() {
   const activePermission =
     activeMode === "rollout" ? rolloutPermission : podDeletePermission;
 
-  const blockedByPerm = Boolean(activePermission && !activePermission.allowed);
+  const blockedByPerm = !activeChecking && activePermission?.allowed !== true;
   const noPodsForDirect = activeMode === "direct" && pods.length === 0;
   const hasStandalone =
     activeMode === "direct" && pods.some((p) => !p.ownerKind);
@@ -130,7 +131,7 @@ export function RestartConfirmDialog() {
                 name="restart-mode"
                 value="rollout"
                 checked={activeMode === "rollout"}
-                disabled={executing}
+                disabled={executing || completedPods > 0}
                 onChange={() => setPendingRestartMode("rollout")}
                 className="h-3.5 w-3.5 shrink-0 accent-[var(--text-accent)]"
               />
@@ -151,7 +152,7 @@ export function RestartConfirmDialog() {
                 name="restart-mode"
                 value="direct"
                 checked={activeMode === "direct"}
-                disabled={executing}
+                disabled={executing || completedPods > 0}
                 onChange={() => setPendingRestartMode("direct")}
                 className="h-3.5 w-3.5 shrink-0 accent-[var(--text-accent)]"
               />

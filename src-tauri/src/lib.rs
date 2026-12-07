@@ -1,4 +1,5 @@
 mod commands;
+mod kubeconfig;
 mod menu;
 
 use commands::AppState;
@@ -7,6 +8,7 @@ use tauri::{Emitter, Manager, RunEvent};
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
         .setup(|app| {
             let app_menu = menu::build_app_menu(app.handle())?;
@@ -34,6 +36,11 @@ pub fn run() {
             commands::check_environment,
             commands::set_kubectl_path,
             commands::get_preferences,
+            kubeconfig::choose_kubeconfig_file,
+            kubeconfig::add_kubeconfig,
+            kubeconfig::rename_kubeconfig,
+            kubeconfig::activate_kubeconfig,
+            kubeconfig::remove_kubeconfig,
             commands::save_last_selection,
             commands::add_custom_namespace,
             commands::list_contexts,

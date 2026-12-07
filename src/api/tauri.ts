@@ -21,6 +21,16 @@ import type {
   RolloutProgressEvent,
 } from "../types/k8s";
 
+let activeSourceId: number | null = null;
+
+export function setActiveKubeconfigSource(id: number | null) {
+  activeSourceId = id;
+}
+
+function invokeScoped<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  return invoke<T>(command, { ...args, sourceId: activeSourceId });
+}
+
 export async function checkEnvironment(): Promise<EnvironmentStatus> {
   return invoke<EnvironmentStatus>("check_environment");
 }
@@ -33,36 +43,56 @@ export async function getPreferences(): Promise<AppPreferences> {
   return invoke<AppPreferences>("get_preferences");
 }
 
+export function chooseKubeconfigFile(): Promise<string | null> {
+  return invoke("choose_kubeconfig_file");
+}
+
+export function addKubeconfig(name: string, path: string): Promise<AppPreferences> {
+  return invoke("add_kubeconfig", { name, path });
+}
+
+export function renameKubeconfig(id: number, name: string): Promise<AppPreferences> {
+  return invoke("rename_kubeconfig", { id, name });
+}
+
+export function activateKubeconfig(id: number | null): Promise<AppPreferences> {
+  return invoke("activate_kubeconfig", { id });
+}
+
+export function removeKubeconfig(id: number): Promise<AppPreferences> {
+  return invoke("remove_kubeconfig", { id });
+}
+
 export async function saveLastSelection(
   context: string,
   namespace: string | null,
 ): Promise<void> {
-  return invoke("save_last_selection", { context, namespace });
+  return invokeScoped("save_last_selection", { context, namespace });
 }
 
 export async function addCustomNamespace(
   context: string,
   namespace: string,
 ): Promise<string[]> {
-  return invoke<string[]>("add_custom_namespace", { context, namespace });
+  return invokeScoped<string[]>("add_custom_namespace", { context, namespace });
 }
 
 export async function listContexts(): Promise<KubeContext[]> {
-  return invoke<KubeContext[]>("list_contexts");
+  return invokeScoped<KubeContext[]>("list_contexts");
 }
 
 export async function listNamespaces(
   context: string,
   defaultNs: string | null,
 ): Promise<NamespaceListResult> {
-  return invoke<NamespaceListResult>("list_namespaces", { context, defaultNs });
+  return invokeScoped<NamespaceListResult>("list_namespaces", { context, defaultNs });
 }
 
 export async function listResources(
   context: string,
   namespace: string,
 ): Promise<NamespaceResourcesSnapshot> {
-  return invoke<NamespaceResourcesSnapshot>("list_resources", { context, namespace });
+  return invokeScoped<NamespaceResourcesSnapshot>("list_resources", { context, namespace });
 }
 
 export async function listTargetEvents(
@@ -70,7 +100,7 @@ export async function listTargetEvents(
   namespace: string,
   involvedUids: string[],
 ): Promise<ResourceLoadState<K8sEventItem[]>> {
-  return invoke<ResourceLoadState<K8sEventItem[]>>("list_target_events", {
+  return invokeScoped<ResourceLoadState<K8sEventItem[]>>("list_target_events", {
     context,
     namespace,
     involvedUids,
@@ -83,42 +113,45 @@ export async function startLogStream(params: {
   targets: LogSourceTarget[];
   tailLines?: number;
   previous?: boolean;
-  sinceTime?: string | null;
-  preserveExisting?: boolean;
+  resumeBufferId: number | null;
+  afterLogId: number | null;
   onEvent: (event: LogStreamEvent) => void;
 }): Promise<number> {
   const channel = new Channel<LogStreamEvent>();
   channel.onmessage = params.onEvent;
-  return invoke<number>("start_log_stream", {
+  return invokeScoped<number>("start_log_stream", {
     context: params.context,
     namespace: params.namespace,
     targets: params.targets,
     tailLines: params.tailLines ?? (params.previous ? 2000 : 500),
     previous: params.previous ?? false,
-    sinceTime: params.sinceTime ?? null,
-    preserveExisting: params.preserveExisting ?? false,
+    resumeBufferId: params.resumeBufferId,
+    afterLogId: params.afterLogId,
     onEvent: channel,
   });
 }
 
 export async function stopLogStream(): Promise<void> {
-  return invoke("stop_log_stream");
+  return invokeScoped("stop_log_stream");
 }
 
 export async function copyLogSelection(params: {
+  bufferId: number;
   startId: number;
   endId: number;
   criteria: LogFilterCriteria;
   includeSource: boolean;
 }): Promise<CopySelectionResult> {
-  return invoke<CopySelectionResult>("copy_log_selection", params);
+  return invokeScoped<CopySelectionResult>("copy_log_selection", params);
 }
 
 export async function getLogContextWindow(
+  bufferId: number,
   anchorId: number,
   radius = 20,
 ): Promise<ContextWindowResult | null> {
-  return invoke<ContextWindowResult | null>("get_log_context_window", {
+  return invokeScoped<ContextWindowResult | null>("get_log_context_window", {
+    bufferId,
     anchorId,
     radius,
   });
@@ -128,7 +161,7 @@ export async function saveExcludeTerms(
   targetKey: string,
   terms: string[],
 ): Promise<void> {
-  return invoke("save_exclude_terms", { targetKey, terms });
+  return invokeScoped("save_exclude_terms", { targetKey, terms });
 }
 
 export async function copyPlainText(text: string): Promise<void> {
@@ -140,7 +173,7 @@ export async function checkDeploymentRestartPermission(
   namespace: string,
   deploymentName: string,
 ): Promise<RestartPermissionStatus> {
-  return invoke<RestartPermissionStatus>("check_deployment_restart_permission", {
+  return invokeScoped<RestartPermissionStatus>("check_deployment_restart_permission", {
     context,
     namespace,
     deploymentName,
@@ -156,7 +189,7 @@ export async function triggerDeploymentRolloutRestart(params: {
 }): Promise<number> {
   const channel = new Channel<RolloutProgressEvent>();
   channel.onmessage = params.onProgress;
-  return invoke<number>("trigger_deployment_rollout_restart", {
+  return invokeScoped<number>("trigger_deployment_rollout_restart", {
     context: params.context,
     namespace: params.namespace,
     deploymentName: params.deploymentName,
@@ -166,7 +199,7 @@ export async function triggerDeploymentRolloutRestart(params: {
 }
 
 export async function cancelRolloutTracking(): Promise<void> {
-  return invoke("cancel_rollout_tracking");
+  return invokeScoped("cancel_rollout_tracking");
 }
 
 export async function checkPodDeletePermission(
@@ -174,7 +207,7 @@ export async function checkPodDeletePermission(
   namespace: string,
   podName: string,
 ): Promise<RestartPermissionStatus> {
-  return invoke<RestartPermissionStatus>("check_pod_delete_permission", {
+  return invokeScoped<RestartPermissionStatus>("check_pod_delete_permission", {
     context,
     namespace,
     podName,
@@ -186,7 +219,7 @@ export async function restartPodDirect(
   namespace: string,
   podName: string,
 ): Promise<void> {
-  return invoke("restart_pod_direct", {
+  return invokeScoped("restart_pod_direct", {
     context,
     namespace,
     podName,
@@ -196,14 +229,14 @@ export async function restartPodDirect(
 export async function togglePinnedTarget(
   target: PinnedTarget,
 ): Promise<PinnedTarget[]> {
-  return invoke<PinnedTarget[]>("toggle_pinned_target", { target });
+  return invokeScoped<PinnedTarget[]>("toggle_pinned_target", { target });
 }
 
 export async function listServices(
   context: string,
   namespace: string,
 ): Promise<ResourceLoadState<K8sServiceItem[]>> {
-  return invoke<ResourceLoadState<K8sServiceItem[]>>("list_services", {
+  return invokeScoped<ResourceLoadState<K8sServiceItem[]>>("list_services", {
     context,
     namespace,
   });
@@ -214,7 +247,7 @@ export async function probeLocalPort(port: number): Promise<PortProbeResult> {
 }
 
 export async function listPortForwards(): Promise<PortForwardEntry[]> {
-  return invoke<PortForwardEntry[]>("list_port_forwards");
+  return invokeScoped<PortForwardEntry[]>("list_port_forwards");
 }
 
 export async function startPortForward(
@@ -223,14 +256,14 @@ export async function startPortForward(
 ): Promise<PortForwardEntry> {
   const channel = new Channel<PortForwardEntry>();
   channel.onmessage = onUpdate;
-  return invoke<PortForwardEntry>("start_port_forward", {
+  return invokeScoped<PortForwardEntry>("start_port_forward", {
     request,
     onUpdate: channel,
   });
 }
 
 export async function stopPortForward(id: number): Promise<void> {
-  return invoke("stop_port_forward", { id });
+  return invokeScoped("stop_port_forward", { id });
 }
 
 export async function openLocalForwardUrl(port: number): Promise<void> {

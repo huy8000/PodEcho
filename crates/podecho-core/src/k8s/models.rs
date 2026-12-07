@@ -155,8 +155,8 @@ pub struct LogStreamRequest {
     pub targets: Vec<LogSourceTarget>,
     pub tail_lines: u32,
     pub previous: bool,
-    pub since_time: Option<String>,
-    pub preserve_existing: bool,
+    pub resume_buffer_id: Option<u64>,
+    pub after_log_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,6 +261,8 @@ pub enum LogStreamEvent {
         entries: Vec<LogEntry>,
         #[serde(rename = "droppedCount")]
         dropped_count: u64,
+        #[serde(rename = "firstRetainedId")]
+        first_retained_id: Option<u64>,
     },
     StatusChanged {
         #[serde(rename = "sessionId")]

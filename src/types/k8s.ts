@@ -17,6 +17,12 @@ export interface EnvironmentStatus {
   error: KubectlError | null;
 }
 
+export interface KubeconfigProfile {
+  id: number;
+  name: string;
+  path: string;
+}
+
 export interface AppPreferences {
   lastContext: string | null;
   lastNamespaceByContext: Record<string, string>;
@@ -25,6 +31,8 @@ export interface AppPreferences {
   pinnedTargets: PinnedTarget[];
   savedPortForwardsByTarget: Record<string, SavedPortForwardRule[]>;
   customKubectlPath: string | null;
+  activeKubeconfigId: number | null;
+  kubeconfigs: KubeconfigProfile[];
 }
 
 export interface KubeContext {
@@ -296,7 +304,13 @@ export type StreamStatus =
 
 export type LogStreamEvent =
   | { type: "reset"; sessionId: number }
-  | { type: "batch"; sessionId: number; entries: LogEntry[]; droppedCount: number }
+  | {
+      type: "batch";
+      sessionId: number;
+      entries: LogEntry[];
+      droppedCount: number;
+      firstRetainedId: number | null;
+    }
   | {
       type: "statusChanged";
       sessionId: number;
@@ -351,8 +365,7 @@ export interface LogTab {
   workbenchTab: WorkbenchTab;
   selectionAnchorId: number | null;
   selectionFocusId: number | null;
-  cachedLogs: LogEntry[];
-  cachedDroppedCount: number;
+  logBufferId: number | null;
 }
 
 export function formatKubectlError(err: KubectlError): { title: string; detail: string } {
