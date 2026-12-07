@@ -92,9 +92,13 @@ export function SettingsDialog() {
     currentVersion,
     status: updateStatus,
     updateInfo,
+    downloadedBytes: updateDownloadedBytes,
+    totalBytes: updateTotalBytes,
     errorKind: updateErrorKind,
     errorMessage: updateErrorMessage,
     checkForUpdates,
+    downloadUpdate,
+    installAndRelaunch,
     openDialog: openUpdateDialog,
   } = useUpdaterStore();
 
@@ -1070,20 +1074,58 @@ export function SettingsDialog() {
                           {t("settings.about.upToDate")}
                         </span>
                       )}
-                      {(updateStatus === "available" ||
-                        updateStatus === "downloaded") &&
-                        updateInfo && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-selected)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-accent)]">
-                            <Download className="h-3 w-3" />
-                            {t("settings.about.available", {
-                              version: updateInfo.version,
-                            })}
-                          </span>
-                        )}
+                      {updateStatus === "available" && updateInfo && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-selected)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-accent)]">
+                          <Download className="h-3 w-3" />
+                          {t("settings.about.available", {
+                            version: updateInfo.version,
+                          })}
+                        </span>
+                      )}
+                      {updateStatus === "downloading" && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-selected)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-accent)]">
+                          {t("settings.about.downloading", {
+                            progress:
+                              updateTotalBytes && updateTotalBytes > 0
+                                ? `${Math.min(100, Math.round((updateDownloadedBytes / updateTotalBytes) * 100))}%`
+                                : `${(updateDownloadedBytes / (1024 * 1024)).toFixed(1)} MB`,
+                          })}
+                        </span>
+                      )}
+                      {updateStatus === "downloaded" && updateInfo && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-ok)]/15 px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-ok)]">
+                          <CheckCircle2 className="h-3 w-3" />
+                          {t("settings.about.readyToInstall", {
+                            version: updateInfo.version,
+                          })}
+                        </span>
+                      )}
                     </div>
                   </div>
 
                   <div className="mt-4 flex flex-wrap items-center gap-2">
+                    {updateStatus === "available" && (
+                      <button
+                        type="button"
+                        onClick={() => void downloadUpdate()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--text-accent)] px-3 text-xs font-medium text-white transition hover:brightness-110"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        {t("update.btn.updateNow")}
+                      </button>
+                    )}
+
+                    {updateStatus === "downloaded" && (
+                      <button
+                        type="button"
+                        onClick={() => void installAndRelaunch()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--text-accent)] px-3 text-xs font-medium text-white transition hover:brightness-110"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        {t("update.btn.installRestart")}
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={
@@ -1097,7 +1139,12 @@ export function SettingsDialog() {
                           openDialogOnResult: false,
                         })
                       }
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--text-accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition disabled:opacity-50 ${
+                        updateStatus === "available" ||
+                        updateStatus === "downloaded"
+                          ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          : "bg-[var(--text-accent)] text-white hover:brightness-110"
+                      }`}
                     >
                       <RefreshCw
                         className={`h-3.5 w-3.5 ${
@@ -1117,7 +1164,7 @@ export function SettingsDialog() {
                         onClick={openUpdateDialog}
                         className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
                       >
-                        {t("settings.about.viewUpdate")}
+                        {t("update.btn.viewDetails")}
                       </button>
                     )}
 

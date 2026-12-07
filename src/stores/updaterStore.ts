@@ -79,6 +79,7 @@ interface UpdaterStoreState {
   currentVersion: string;
   status: UpdateStatus;
   dialogOpen: boolean;
+  toastDismissed: boolean;
   updateInfo: UpdateInfo | null;
   downloadedBytes: number;
   totalBytes: number | null;
@@ -89,8 +90,10 @@ interface UpdaterStoreState {
   initAppVersion: () => Promise<void>;
   checkForUpdates: (options?: CheckUpdateOptions) => Promise<void>;
   downloadUpdate: () => Promise<void>;
+  retryUpdate: () => Promise<void>;
   installAndRelaunch: () => Promise<void>;
   ignoreCurrentUpdate: () => void;
+  dismissToast: () => void;
   openDialog: () => void;
   closeDialog: () => void;
   openReleasesPage: () => Promise<void>;
@@ -119,6 +122,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   currentVersion: "",
   status: "idle",
   dialogOpen: false,
+  toastDismissed: false,
   updateInfo: null,
   downloadedBytes: 0,
   totalBytes: null,
@@ -137,7 +141,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 
   checkForUpdates: async (options) => {
     const silent = options?.silent ?? false;
-    const openDialogOnResult = options?.openDialogOnResult ?? !silent;
+    const openDialogOnResult = !silent && (options?.openDialogOnResult ?? true);
     const currentStatus = get().status;
 
     if (
@@ -145,7 +149,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       currentStatus === "downloading" ||
       currentStatus === "installing"
     ) {
-      if (!silent && openDialogOnResult) {
+      if (openDialogOnResult) {
         set({ dialogOpen: true });
       }
       return;
@@ -192,15 +196,14 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
         settings.setIgnoredUpdateVersion(null);
       }
 
-      const shouldOpen = silent
-        ? settings.ignoredUpdateVersion !== update.version
-        : openDialogOnResult;
+      const isIgnored = silent && settings.ignoredUpdateVersion === update.version;
 
       set({
         status: "available",
         updateInfo: info,
         lastCheckedAt: now,
-        ...(shouldOpen ? { dialogOpen: true } : {}),
+        toastDismissed: isIgnored,
+        ...(openDialogOnResult ? { dialogOpen: true } : {}),
       });
     } catch (err) {
       if (silent) {
@@ -229,6 +232,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       totalBytes: null,
       errorKind: null,
       errorMessage: null,
+      toastDismissed: false,
     });
 
     try {
@@ -244,15 +248,24 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
           }));
         }
       });
-      set({ status: "downloaded" });
+      set({ status: "downloaded", toastDismissed: false });
     } catch (err) {
       const msg = formatErrorMessage(err);
       set({
         status: "error",
         errorKind: classifyUpdaterError(msg),
         errorMessage: msg,
+        dialogOpen: true,
       });
     }
+  },
+
+  retryUpdate: async () => {
+    if (activeUpdate) {
+      await get().downloadUpdate();
+      return;
+    }
+    await get().checkForUpdates({ silent: false, openDialogOnResult: true });
   },
 
   installAndRelaunch: async () => {
@@ -281,8 +294,10 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
     if (version) {
       useSettingsStore.getState().setIgnoredUpdateVersion(version);
     }
-    set({ dialogOpen: false });
+    set({ dialogOpen: false, toastDismissed: true });
   },
+
+  dismissToast: () => set({ toastDismissed: true }),
 
   openDialog: () => set({ dialogOpen: true }),
 

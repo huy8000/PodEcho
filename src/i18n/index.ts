@@ -314,6 +314,8 @@ const zhCN = {
   "settings.about.upToDate": "已是最新版本",
   "settings.about.available": "发现新版本 v{version}",
   "settings.about.viewUpdate": "查看更新",
+  "settings.about.downloading": "正在下载更新 ({progress})",
+  "settings.about.readyToInstall": "v{version} 已下载，等待重启",
   "settings.about.ignoredNote": "已忽略版本 v{version}（手动检查可重新查看）",
   "settings.about.clearIgnored": "恢复提醒",
   "update.title": "软件更新",
@@ -338,6 +340,14 @@ const zhCN = {
   "update.btn.later": "稍后提醒",
   "update.btn.retry": "重试",
   "update.btn.manualDownload": "手动下载",
+  "update.btn.updateNow": "立即更新",
+  "update.btn.backgroundDownload": "后台下载",
+  "update.btn.viewDetails": "查看详情",
+  "update.toast.availableTitle": "发现新版本 v{version}",
+  "update.toast.availableDesc": "点击立即后台下载，或查看本次更新内容。",
+  "update.toast.downloadingTitle": "正在后台下载 v{version}",
+  "update.toast.readyTitle": "v{version} 已准备就绪",
+  "update.toast.readyDesc": "重启 PodEcho 即可完成更新。",
   "update.error.noManifest":
     "暂未获取到有效的更新清单，可能尚未发布包含自动更新信息的版本，或当前无法访问 GitHub Releases。",
   "update.error.network":
@@ -872,6 +882,8 @@ const en: Record<MessageKey, string> = {
   "settings.about.upToDate": "You’re up to date",
   "settings.about.available": "Update available: v{version}",
   "settings.about.viewUpdate": "View Update",
+  "settings.about.downloading": "Downloading update ({progress})",
+  "settings.about.readyToInstall": "v{version} downloaded, ready to relaunch",
   "settings.about.ignoredNote":
     "Skipped v{version} (check manually to view again)",
   "settings.about.clearIgnored": "Restore",
@@ -898,6 +910,14 @@ const en: Record<MessageKey, string> = {
   "update.btn.later": "Remind Me Later",
   "update.btn.retry": "Retry",
   "update.btn.manualDownload": "Download Manually",
+  "update.btn.updateNow": "Update Now",
+  "update.btn.backgroundDownload": "Download in Background",
+  "update.btn.viewDetails": "Details",
+  "update.toast.availableTitle": "Update Available (v{version})",
+  "update.toast.availableDesc": "Download in the background or view release notes.",
+  "update.toast.downloadingTitle": "Downloading v{version}",
+  "update.toast.readyTitle": "v{version} Ready to Install",
+  "update.toast.readyDesc": "Relaunch PodEcho to finish updating.",
   "update.error.noManifest":
     "Could not load the update manifest. No auto-update release may be published yet, or GitHub Releases is unreachable.",
   "update.error.network":

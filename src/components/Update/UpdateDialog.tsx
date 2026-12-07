@@ -34,8 +34,8 @@ export function UpdateDialog() {
     totalBytes,
     errorKind,
     errorMessage,
-    checkForUpdates,
     downloadUpdate,
+    retryUpdate,
     installAndRelaunch,
     ignoreCurrentUpdate,
     closeDialog,
@@ -57,10 +57,10 @@ export function UpdateDialog() {
     }
   }, [dialogOpen]);
 
-  const busy = status === "downloading" || status === "installing";
+  const nonDismissible = status === "installing";
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDialogElement>) => {
-    if (busy) return;
+    if (nonDismissible) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
     const rect = dialog.getBoundingClientRect();
@@ -84,7 +84,7 @@ export function UpdateDialog() {
       ref={dialogRef}
       aria-labelledby="update-dialog-title"
       onCancel={(e) => {
-        if (busy) {
+        if (nonDismissible) {
           e.preventDefault();
           return;
         }
@@ -114,7 +114,7 @@ export function UpdateDialog() {
               {t("update.title")}
             </h1>
           </div>
-          {!busy && (
+          {!nonDismissible && (
             <button
               type="button"
               onClick={closeDialog}
@@ -165,8 +165,16 @@ export function UpdateDialog() {
               </div>
 
               <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                  {t("update.releaseNotes")}
+                <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
+                  <span>{t("update.releaseNotes")}</span>
+                  <button
+                    type="button"
+                    onClick={() => void openReleasesPage()}
+                    className="inline-flex items-center gap-1 font-normal text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    {t("update.btn.manualDownload")}
+                  </button>
                 </div>
                 <div className="scroller max-h-48 overflow-y-auto whitespace-pre-wrap rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-3 font-mono-log text-[11px] leading-relaxed text-[var(--text-secondary)]">
                   {updateInfo.body?.trim() || t("update.noReleaseNotes")}
@@ -245,7 +253,7 @@ export function UpdateDialog() {
         {/* Footer actions */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            {(status === "available" || status === "error") && (
+            {status === "error" && (
               <button
                 type="button"
                 onClick={() => void openReleasesPage()}
@@ -277,6 +285,16 @@ export function UpdateDialog() {
               </button>
             )}
 
+            {status === "downloading" && (
+              <button
+                type="button"
+                onClick={closeDialog}
+                className="h-8 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                {t("update.btn.backgroundDownload")}
+              </button>
+            )}
+
             {(status === "available" || status === "downloaded") && (
               <button
                 type="button"
@@ -294,7 +312,7 @@ export function UpdateDialog() {
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--text-accent)] px-3 text-xs font-medium text-white transition hover:brightness-110"
               >
                 <Download className="h-3.5 w-3.5" />
-                {t("update.btn.download")}
+                {t("update.btn.updateNow")}
               </button>
             )}
 
@@ -312,12 +330,7 @@ export function UpdateDialog() {
             {status === "error" && (
               <button
                 type="button"
-                onClick={() =>
-                  void checkForUpdates({
-                    silent: false,
-                    openDialogOnResult: true,
-                  })
-                }
+                onClick={() => void retryUpdate()}
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--text-accent)] px-3 text-xs font-medium text-white transition hover:brightness-110"
               >
                 <RefreshCw className="h-3.5 w-3.5" />

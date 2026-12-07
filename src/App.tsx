@@ -10,6 +10,7 @@ import { ServicesView } from "./components/Overview/ServicesView";
 import { SettingsDialog } from "./components/Settings/SettingsDialog";
 import { Sidebar } from "./components/Sidebar/Sidebar";
 import { UpdateDialog } from "./components/Update/UpdateDialog";
+import { UpdateToast } from "./components/Update/UpdateToast";
 import { HoverTooltip } from "./components/ui/HoverTooltip";
 import { ServiceWorkbench } from "./components/Workbench/ServiceWorkbench";
 import { useI18n } from "./i18n";
@@ -43,14 +44,29 @@ export function App() {
   useEffect(() => {
     void initialize();
     void useUpdaterStore.getState().initAppVersion();
-    if (!useSettingsStore.getState().autoCheckUpdates) return;
     const timer = window.setTimeout(() => {
-      void useUpdaterStore.getState().checkForUpdates({
-        silent: true,
-        openDialogOnResult: true,
-      });
+      if (useSettingsStore.getState().autoCheckUpdates) {
+        void useUpdaterStore.getState().checkForUpdates({
+          silent: true,
+          openDialogOnResult: false,
+        });
+      }
     }, 4000);
-    return () => window.clearTimeout(timer);
+    const interval = window.setInterval(
+      () => {
+        if (useSettingsStore.getState().autoCheckUpdates) {
+          void useUpdaterStore.getState().checkForUpdates({
+            silent: true,
+            openDialogOnResult: false,
+          });
+        }
+      },
+      4 * 60 * 60 * 1000,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+    };
   }, [initialize]);
 
   useEffect(() => {
@@ -206,6 +222,7 @@ export function App() {
       <SettingsDialog />
       <ClusterConfigDialog />
       <UpdateDialog />
+      <UpdateToast />
     </div>
   );
 }
