@@ -201,7 +201,10 @@ export function ServiceWorkbench() {
                 : "bg-[var(--status-ok)]"
             }`}
           />
-          <h1 className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <h1
+            className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]"
+            title={selectedTarget.name}
+          >
             {selectedTarget.name}
           </h1>
           <span className="shrink-0 rounded-md bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">

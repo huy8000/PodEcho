@@ -104,7 +104,10 @@ export function JsonInspectorDrawer() {
           <div className="text-xs font-semibold text-[var(--text-primary)]">
             {t("json.title")}
           </div>
-          <div className="truncate text-[11px] text-[var(--text-muted)]">
+          <div
+            className="truncate text-[11px] text-[var(--text-muted)]"
+            title={`#${inspectedLogEntry.id} · ${inspectedLogEntry.podName}/${inspectedLogEntry.containerName}`}
+          >
             #{inspectedLogEntry.id} · {inspectedLogEntry.podName}/{inspectedLogEntry.containerName}
           </div>
         </div>

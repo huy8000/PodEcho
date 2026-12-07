@@ -74,7 +74,10 @@ export function RuntimeConfigTab() {
                         <span className="font-mono-log rounded bg-[var(--bg-window)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]">
                           {c.name}
                         </span>
-                        <span className="font-mono-log truncate text-[11px] text-[var(--text-secondary)]">
+                        <span
+                          className="font-mono-log truncate text-[11px] text-[var(--text-secondary)]"
+                          title={c.image || "-"}
+                        >
                           {c.image || "-"}
                         </span>
                       </div>
@@ -205,7 +208,10 @@ export function RuntimeConfigTab() {
                               key={ev.name}
                               className="flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
                             >
-                              <span className="font-mono-log truncate text-[var(--text-primary)]">
+                              <span
+                                className="font-mono-log truncate text-[var(--text-primary)]"
+                                title={ev.name}
+                              >
                                 {ev.name}
                               </span>
                               <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">

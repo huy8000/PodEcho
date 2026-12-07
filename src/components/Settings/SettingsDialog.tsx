@@ -356,7 +356,9 @@ export function SettingsDialog() {
                       >
                         {item.lvl}
                       </span>
-                      <span className="min-w-0 flex-1 truncate">{item.msg}</span>
+                      <span className="min-w-0 flex-1 truncate" title={item.msg}>
+                        {item.msg}
+                      </span>
                     </div>
                   ))}
                 </div>

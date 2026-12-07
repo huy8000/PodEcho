@@ -15,7 +15,6 @@ import {
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import { useSettingsStore } from "../../stores/settingsStore";
-import { BrandIcon } from "../ui/BrandIcon";
 import { SelectMenu } from "../ui/SelectMenu";
 
 function requestCurrentScrollTop(): number {
@@ -130,14 +129,8 @@ export function Sidebar() {
       {/* 顶部 macOS 红绿灯安全拖拽区 */}
       <div
         data-tauri-drag-region
-        className="flex h-10 shrink-0 items-center justify-between pl-[74px] pr-2.5"
+        className="flex h-10 shrink-0 items-center justify-end pl-[74px] pr-2.5"
       >
-        <div className="flex items-center gap-1.5 text-[var(--text-primary)]">
-          <BrandIcon className="h-4 w-4 text-[var(--text-accent)]" />
-          <span className="text-[12.5px] font-semibold tracking-tight">
-            PodEcho
-          </span>
-        </div>
         <button
           type="button"
           onClick={toggleSidebar}

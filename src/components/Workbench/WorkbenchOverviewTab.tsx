@@ -280,7 +280,10 @@ export function WorkbenchOverviewTab() {
                             : "bg-[var(--status-ok)]"
                         }`}
                       />
-                      <span className="font-mono-log truncate font-semibold text-[var(--text-primary)]">
+                      <span
+                        className="font-mono-log truncate font-semibold text-[var(--text-primary)]"
+                        title={pod.name}
+                      >
                         {pod.name}
                       </span>
                     </div>
@@ -524,7 +527,10 @@ function SummaryCard({
       <div className="text-[11px] text-[var(--text-muted)]">{label}</div>
       <div className="mt-1 flex items-center gap-1.5">
         {dotClass && <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />}
-        <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+        <span
+          className="truncate text-[13px] font-semibold text-[var(--text-primary)]"
+          title={value}
+        >
           {value}
         </span>
       </div>

@@ -271,7 +271,10 @@ export function ServicesView() {
             {t("services.title")}
           </h1>
           {selectedContext && (
-            <span className="hidden truncate rounded-full bg-[var(--bg-window)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)] lg:inline-block">
+            <span
+              className="hidden truncate rounded-full bg-[var(--bg-window)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)] lg:inline-block"
+              title={`${selectedContext} / ${selectedNamespace || "-"}`}
+            >
               {selectedContext} / {selectedNamespace || "-"}
             </span>
           )}
@@ -482,7 +485,10 @@ export function ServicesView() {
                                         : "bg-[var(--status-ok)]"
                                   }`}
                                 />
-                                <span className="font-medium text-[var(--text-primary)]">
+                                <span
+                                  className="font-medium text-[var(--text-primary)]"
+                                  title={row.name}
+                                >
                                   {row.name}
                                 </span>
                                 <span className="rounded-md bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
@@ -706,7 +712,10 @@ export function ServicesView() {
                                       : "bg-[var(--status-ok)]"
                                 }`}
                               />
-                              <span className="font-mono-log font-medium text-[var(--text-primary)]">
+                              <span
+                                className="font-mono-log font-medium text-[var(--text-primary)]"
+                                title={pod.name}
+                              >
                                 {pod.name}
                               </span>
                             </div>

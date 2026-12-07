@@ -70,7 +70,7 @@ export function SelectMenu({
         type="button"
         disabled={disabled || options.length === 0}
         onClick={() => setOpen((v) => !v)}
-        title={title ?? activeOption?.label}
+        title={activeOption ? activeOption.label : title}
         className={`flex min-w-0 items-center justify-between gap-1.5 text-left text-[var(--text-primary)] transition outline-none disabled:cursor-not-allowed disabled:opacity-50 ${triggerClass}`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
@@ -100,6 +100,7 @@ export function SelectMenu({
               <button
                 key={opt.value}
                 type="button"
+                title={opt.label}
                 onClick={() => {
                   setOpen(false);
                   if (opt.value !== value) {

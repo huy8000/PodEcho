@@ -232,10 +232,10 @@ export function CommandPalette() {
                   <div className="flex min-w-0 items-center gap-2.5">
                     <Box className="h-4 w-4 shrink-0 opacity-65" />
                     <div className="min-w-0">
-                      <div className="truncate text-[13px] font-medium">
+                      <div className="truncate text-[13px] font-medium" title={item.name}>
                         {item.name}
                       </div>
-                      <div className="truncate text-[11px] text-[var(--text-secondary)]">
+                      <div className="truncate text-[11px] text-[var(--text-secondary)]" title={item.subtitle}>
                         {item.subtitle}
                       </div>
                     </div>

@@ -430,7 +430,10 @@ export function PortForwardsView() {
                             127.0.0.1:{displayPort}
                           </span>
                           <ArrowRightLeft className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                          <span className="font-mono-log truncate text-[var(--text-secondary)]">
+                          <span
+                            className="font-mono-log truncate text-[var(--text-secondary)]"
+                            title={`${pf.targetKind}/${pf.targetName}:${pf.remotePort}`}
+                          >
                             {pf.targetKind}/{pf.targetName}:{pf.remotePort}
                           </span>
                           <span className="shrink-0 rounded-md bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
