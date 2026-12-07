@@ -9,7 +9,11 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { removeKubeconfig } from "../../api/tauri";
+import {
+  deleteClusterGroup,
+  removeKubeconfig,
+  saveClusterGroup,
+} from "../../api/tauri";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import {
@@ -21,6 +25,13 @@ import {
   type SettingsTab,
   type ThemeMode,
 } from "../../stores/settingsStore";
+import type { ClusterGroupColor } from "../../types/k8s";
+import {
+  GROUP_COLORS,
+  GROUP_COLOR_STYLES,
+  getGroupStyle,
+  resolveClusterGroups,
+} from "../../utils/groupColors";
 import { SelectMenu } from "../ui/SelectMenu";
 import { requestCurrentScrollTop } from "../Workbench/logScroll";
 
@@ -65,8 +76,12 @@ export function SettingsDialog() {
   const updateKubectlPath = useAppStore((s) => s.updateKubectlPath);
 
   const customKubectlPath = preferences?.customKubectlPath ?? "";
-  const profiles = preferences?.kubeconfigs ?? [];
+  const profiles = useMemo(
+    () => preferences?.kubeconfigs ?? [],
+    [preferences],
+  );
   const activeClusterId = preferences?.activeKubeconfigId ?? null;
+  const groups = useMemo(() => resolveClusterGroups(preferences), [preferences]);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [kubectlInput, setKubectlInput] = useState("");
@@ -76,14 +91,29 @@ export function SettingsDialog() {
   const [clusterWorking, setClusterWorking] = useState(false);
   const [clusterError, setClusterError] = useState<string | null>(null);
 
+  // Group management state
+  const [groupDraft, setGroupDraft] = useState<{
+    oldName: string | null;
+    name: string;
+    color: ClusterGroupColor;
+  } | null>(null);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState<string | null>(
+    null,
+  );
+
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (settingsOpen) {
-      if (!dialog.open) dialog.showModal();
+      if (!dialog.open) {
+        dialog.showModal();
+        dialog.focus({ preventScroll: true });
+      }
       setKubectlInput(customKubectlPath);
       setEnvFeedback(null);
       setConfirmDeleteId(null);
+      setConfirmDeleteGroup(null);
+      setGroupDraft(null);
       setClusterError(null);
     } else if (dialog.open) {
       dialog.close();
@@ -169,13 +199,53 @@ export function SettingsDialog() {
     }
   };
 
+  const handleSaveGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!groupDraft || clusterWorking) return;
+    setClusterWorking(true);
+    setClusterError(null);
+    try {
+      const updated = await saveClusterGroup(
+        groupDraft.name,
+        groupDraft.color,
+        groupDraft.oldName,
+      );
+      applyKubeconfigPreferences(updated, requestCurrentScrollTop());
+      setGroupDraft(null);
+    } catch (reason) {
+      setClusterError(
+        reason instanceof Error ? reason.message : String(reason),
+      );
+    } finally {
+      setClusterWorking(false);
+    }
+  };
+
+  const handleDeleteGroup = async (name: string) => {
+    if (clusterWorking) return;
+    setClusterWorking(true);
+    setClusterError(null);
+    try {
+      const updated = await deleteClusterGroup(name);
+      applyKubeconfigPreferences(updated, requestCurrentScrollTop());
+      setConfirmDeleteGroup(null);
+    } catch (reason) {
+      setClusterError(
+        reason instanceof Error ? reason.message : String(reason),
+      );
+    } finally {
+      setClusterWorking(false);
+    }
+  };
+
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       aria-labelledby="settings-dialog-title"
       onClose={closeSettings}
       onPointerDown={handlePointerDown}
-      className="h-[540px] max-h-[85vh] w-[700px] max-w-[94vw] overflow-hidden"
+      className="h-[540px] max-h-[85vh] w-[700px] max-w-[94vw] overflow-hidden outline-none"
     >
       <div className="flex h-full">
         {/* 左侧导航栏 */}
@@ -195,7 +265,7 @@ export function SettingsDialog() {
                   type="button"
                   onClick={() => openSettings(item.id)}
                   aria-current={active ? "page" : undefined}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs outline-none transition focus-visible:ring-2 focus-visible:ring-[var(--text-accent)]/45 ${
                     active
                       ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -218,7 +288,7 @@ export function SettingsDialog() {
             <button
               type="button"
               onClick={closeSettings}
-              className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="rounded-md p-1 text-[var(--text-muted)] outline-none transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               title={t("common.close")}
             >
               <X className="h-4 w-4" />
@@ -567,189 +637,385 @@ export function SettingsDialog() {
             )}
 
             {settingsTab === "clusters" && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    disabled={clusterWorking || Boolean(switching)}
-                    onClick={() =>
-                      openClusterDialog({
-                        kind: "add",
-                        initialImport: "system",
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                  >
-                    <Import className="h-3 w-3" />
-                    <span>{t("kubeconfig.importSystem")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={clusterWorking || Boolean(switching)}
-                    onClick={() => openClusterDialog({ kind: "add" })}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--text-accent)] px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:brightness-110 disabled:opacity-50"
-                  >
-                    <Plus className="h-3 w-3" />
-                    <span>{t("kubeconfig.newConnection")}</span>
-                  </button>
-                </div>
-
+              <div className="space-y-5">
                 {clusterError && (
                   <p role="alert" className="break-words text-[var(--status-danger)]">
                     {clusterError}
                   </p>
                 )}
 
-                {profiles.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[var(--border-strong)] px-4 py-6 text-center text-[var(--text-muted)]">
-                    {t("kubeconfig.emptyTitle")}
+                {/* 分组管理 */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-semibold text-[var(--text-primary)]">
+                      {t("group.title")}
+                    </h3>
+                    <button
+                      type="button"
+                      disabled={clusterWorking}
+                      onClick={() => {
+                        setConfirmDeleteGroup(null);
+                        setGroupDraft({
+                          oldName: null,
+                          name: "",
+                          color: GROUP_COLORS[groups.length % 6],
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>{t("group.new")}</span>
+                    </button>
                   </div>
-                ) : (
-                  <ul className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
-                    {profiles.map((profile) => {
-                      const isActive = profile.id === activeClusterId;
-                      const isConfirming = confirmDeleteId === profile.id;
-                      const subtitle =
-                        profile.server || profile.contextName || "";
 
-                      return (
-                        <li key={profile.id} className="space-y-2 py-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
+                  {groupDraft && (
+                    <form
+                      onSubmit={(e) => void handleSaveGroup(e)}
+                      className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-3"
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={groupDraft.name}
+                          autoFocus
+                          required
+                          maxLength={40}
+                          disabled={clusterWorking}
+                          placeholder={t("group.namePlaceholder")}
+                          onChange={(e) =>
+                            setGroupDraft((cur) =>
+                              cur ? { ...cur, name: e.target.value } : cur,
+                            )
+                          }
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
+                        />
+                        <button
+                          type="button"
+                          disabled={clusterWorking}
+                          onClick={() => setGroupDraft(null)}
+                          className="h-8 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          {t("common.cancel")}
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={clusterWorking || !groupDraft.name.trim()}
+                          className="h-8 rounded-lg bg-[var(--text-accent)] px-3 text-[11px] font-medium text-white hover:brightness-110 disabled:opacity-50"
+                        >
+                          {t("kubeconfig.save")}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2 px-0.5">
+                        {GROUP_COLORS.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() =>
+                              setGroupDraft((cur) =>
+                                cur ? { ...cur, color: c } : cur,
+                              )
+                            }
+                            className={`h-4 w-4 rounded-full ${GROUP_COLOR_STYLES[c].dot} transition ${
+                              groupDraft.color === c
+                                ? "ring-2 ring-[var(--text-primary)] ring-offset-2 ring-offset-[var(--bg-window)]"
+                                : "opacity-70 hover:opacity-100"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </form>
+                  )}
+
+                  {groups.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[var(--border-strong)] px-3.5 py-3 text-center text-[11px] text-[var(--text-muted)]">
+                      {t("group.empty")}
+                    </div>
+                  ) : (
+                    <ul className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
+                      {groups.map((grp) => {
+                        const style = GROUP_COLOR_STYLES[grp.color];
+                        const count = profiles.filter(
+                          (p) => p.group === grp.name,
+                        ).length;
+                        const isConfirming = confirmDeleteGroup === grp.name;
+
+                        return (
+                          <li key={grp.name} className="space-y-1.5 py-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
                                 <span
-                                  className="truncate font-medium text-[var(--text-primary)]"
-                                  data-tooltip={profile.name}
+                                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium ${style.badge}`}
                                 >
-                                  {profile.name}
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${style.dot}`}
+                                  />
+                                  <span>{grp.name}</span>
                                 </span>
-                                {profile.group && (
-                                  <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                                    {profile.group}
-                                  </span>
-                                )}
-                                {isActive && (
-                                  <span className="shrink-0 rounded bg-[var(--bg-selected)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-accent)]">
-                                    {t("kubeconfig.active")}
-                                  </span>
-                                )}
+                                <span className="text-[11px] text-[var(--text-muted)]">
+                                  {count}
+                                </span>
                               </div>
-                              {(subtitle || profile.note) && (
-                                <div
-                                  className="mt-0.5 truncate font-mono-log text-[11px] text-[var(--text-muted)]"
-                                  data-tooltip={
-                                    profile.note
-                                      ? `${profile.note}${subtitle ? `\n${subtitle}` : ""}`
-                                      : subtitle
-                                  }
-                                >
-                                  {profile.note
-                                    ? `${profile.note}${subtitle ? ` · ${subtitle}` : ""}`
-                                    : subtitle}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="flex shrink-0 items-center gap-1">
-                              {!isActive && (
-                                <button
-                                  type="button"
-                                  disabled={clusterWorking || Boolean(switching)}
-                                  onClick={() => {
-                                    setClusterError(null);
-                                    void openCluster(profile.id)
-                                      .then(() => closeSettings())
-                                      .catch((reason) =>
-                                        setClusterError(
-                                          reason instanceof Error
-                                            ? reason.message
-                                            : String(reason),
-                                        ),
-                                      );
-                                  }}
-                                  className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-accent)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                                >
-                                  {t("kubeconfig.use")}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={clusterWorking || Boolean(switching)}
-                                onClick={() =>
-                                  openClusterDialog({ kind: "edit", profile })
-                                }
-                                className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                              >
-                                {t("kubeconfig.edit")}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={clusterWorking || Boolean(switching)}
-                                onClick={() =>
-                                  setConfirmDeleteId(
-                                    isConfirming ? null : profile.id,
-                                  )
-                                }
-                                className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--status-danger)] hover:bg-[var(--bg-log-error)] disabled:opacity-50"
-                              >
-                                {t("kubeconfig.remove")}
-                              </button>
-                            </div>
-                          </div>
-
-                          {isConfirming && (
-                            <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
-                              <span className="text-[var(--text-secondary)]">
-                                {t(
-                                  isActive
-                                    ? "kubeconfig.removeActiveNote"
-                                    : "kubeconfig.removeNote",
-                                )}
-                              </span>
                               <div className="flex shrink-0 items-center gap-1">
                                 <button
                                   type="button"
                                   disabled={clusterWorking}
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="rounded px-2 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                  onClick={() => {
+                                    setConfirmDeleteGroup(null);
+                                    setGroupDraft({
+                                      oldName: grp.name,
+                                      name: grp.name,
+                                      color: grp.color,
+                                    });
+                                  }}
+                                  className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 >
-                                  {t("common.cancel")}
+                                  {t("kubeconfig.edit")}
                                 </button>
                                 <button
                                   type="button"
                                   disabled={clusterWorking}
-                                  onClick={() => {
-                                    setClusterWorking(true);
-                                    setClusterError(null);
-                                    void removeKubeconfig(profile.id)
-                                      .then((updated) => {
-                                        applyKubeconfigPreferences(
-                                          updated,
-                                          requestCurrentScrollTop(),
-                                        );
-                                        setConfirmDeleteId(null);
-                                      })
-                                      .catch((reason) =>
-                                        setClusterError(
-                                          reason instanceof Error
-                                            ? reason.message
-                                            : String(reason),
-                                        ),
-                                      )
-                                      .finally(() => setClusterWorking(false));
-                                  }}
-                                  className="rounded bg-[var(--status-danger)] px-2 py-0.5 font-medium text-white hover:brightness-110 disabled:opacity-50"
+                                  onClick={() =>
+                                    setConfirmDeleteGroup(
+                                      isConfirming ? null : grp.name,
+                                    )
+                                  }
+                                  className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--status-danger)] hover:bg-[var(--bg-log-error)]"
                                 >
-                                  {t("kubeconfig.confirmRemove")}
+                                  {t("kubeconfig.remove")}
                                 </button>
                               </div>
                             </div>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
+                            {isConfirming && (
+                              <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
+                                <span className="text-[var(--text-secondary)]">
+                                  {t("group.deleteConfirm")}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={clusterWorking}
+                                    onClick={() => setConfirmDeleteGroup(null)}
+                                    className="rounded px-2 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                  >
+                                    {t("common.cancel")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={clusterWorking}
+                                    onClick={() =>
+                                      void handleDeleteGroup(grp.name)
+                                    }
+                                    className="rounded bg-[var(--status-danger)] px-2 py-0.5 font-medium text-white hover:brightness-110"
+                                  >
+                                    {t("kubeconfig.confirmRemove")}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+
+                {/* 集群列表 */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-semibold text-[var(--text-primary)]">
+                      {t("home.title")}
+                    </h3>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={clusterWorking || Boolean(switching)}
+                        onClick={() =>
+                          openClusterDialog({
+                            kind: "add",
+                            initialImport: "system",
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                      >
+                        <Import className="h-3 w-3" />
+                        <span>{t("kubeconfig.importSystem")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={clusterWorking || Boolean(switching)}
+                        onClick={() => openClusterDialog({ kind: "add" })}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--text-accent)] px-2.5 py-1 text-[11px] font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>{t("kubeconfig.newConnection")}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {profiles.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[var(--border-strong)] px-4 py-5 text-center text-[var(--text-muted)]">
+                      {t("kubeconfig.emptyTitle")}
+                    </div>
+                  ) : (
+                    <ul className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
+                      {profiles.map((profile) => {
+                        const isActive = profile.id === activeClusterId;
+                        const isConfirming = confirmDeleteId === profile.id;
+                        const subtitle =
+                          profile.server || profile.contextName || "";
+                        const groupStyle = getGroupStyle(profile.group, groups);
+
+                        return (
+                          <li key={profile.id} className="space-y-2 py-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className="truncate font-medium text-[var(--text-primary)]"
+                                    data-tooltip={profile.name}
+                                  >
+                                    {profile.name}
+                                  </span>
+                                  {profile.group && groupStyle && (
+                                    <span
+                                      className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${groupStyle.badge}`}
+                                    >
+                                      <span
+                                        className={`h-1.5 w-1.5 rounded-full ${groupStyle.dot}`}
+                                      />
+                                      <span>{profile.group}</span>
+                                    </span>
+                                  )}
+                                  {isActive && (
+                                    <span className="shrink-0 rounded bg-[var(--bg-selected)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-accent)]">
+                                      {t("kubeconfig.active")}
+                                    </span>
+                                  )}
+                                </div>
+                                {(subtitle || profile.note) && (
+                                  <div
+                                    className="mt-0.5 truncate font-mono-log text-[11px] text-[var(--text-muted)]"
+                                    data-tooltip={
+                                      profile.note
+                                        ? `${profile.note}${subtitle ? `\n${subtitle}` : ""}`
+                                        : subtitle
+                                    }
+                                  >
+                                    {profile.note
+                                      ? `${profile.note}${subtitle ? ` · ${subtitle}` : ""}`
+                                      : subtitle}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex shrink-0 items-center gap-1">
+                                {!isActive && (
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      clusterWorking || Boolean(switching)
+                                    }
+                                    onClick={() => {
+                                      setClusterError(null);
+                                      void openCluster(profile.id)
+                                        .then(() => closeSettings())
+                                        .catch((reason) =>
+                                          setClusterError(
+                                            reason instanceof Error
+                                              ? reason.message
+                                              : String(reason),
+                                          ),
+                                        );
+                                    }}
+                                    className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-accent)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                                  >
+                                    {t("kubeconfig.use")}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={
+                                    clusterWorking || Boolean(switching)
+                                  }
+                                  onClick={() =>
+                                    openClusterDialog({ kind: "edit", profile })
+                                  }
+                                  className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                >
+                                  {t("kubeconfig.edit")}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    clusterWorking || Boolean(switching)
+                                  }
+                                  onClick={() =>
+                                    setConfirmDeleteId(
+                                      isConfirming ? null : profile.id,
+                                    )
+                                  }
+                                  className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--status-danger)] hover:bg-[var(--bg-log-error)] disabled:opacity-50"
+                                >
+                                  {t("kubeconfig.remove")}
+                                </button>
+                              </div>
+                            </div>
+
+                            {isConfirming && (
+                              <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
+                                <span className="text-[var(--text-secondary)]">
+                                  {t(
+                                    isActive
+                                      ? "kubeconfig.removeActiveNote"
+                                      : "kubeconfig.removeNote",
+                                  )}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={clusterWorking}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="rounded px-2 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                  >
+                                    {t("common.cancel")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={clusterWorking}
+                                    onClick={() => {
+                                      setClusterWorking(true);
+                                      setClusterError(null);
+                                      void removeKubeconfig(profile.id)
+                                        .then((updated) => {
+                                          applyKubeconfigPreferences(
+                                            updated,
+                                            requestCurrentScrollTop(),
+                                          );
+                                          setConfirmDeleteId(null);
+                                        })
+                                        .catch((reason) =>
+                                          setClusterError(
+                                            reason instanceof Error
+                                              ? reason.message
+                                              : String(reason),
+                                          ),
+                                        )
+                                        .finally(() =>
+                                          setClusterWorking(false),
+                                        );
+                                    }}
+                                    className="rounded bg-[var(--status-danger)] px-2 py-0.5 font-medium text-white hover:brightness-110 disabled:opacity-50"
+                                  >
+                                    {t("kubeconfig.confirmRemove")}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
               </div>
             )}
           </div>

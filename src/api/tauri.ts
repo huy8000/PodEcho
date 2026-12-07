@@ -71,12 +71,14 @@ export function addClusterFromYaml(
   name: string,
   yaml: string,
   group?: string | null,
+  groupColor?: string | null,
   note?: string | null,
 ): Promise<AppPreferences> {
   return invoke("add_cluster_from_yaml", {
     name,
     yaml,
     group: group ?? null,
+    groupColor: groupColor ?? null,
     note: note ?? null,
   });
 }
@@ -85,11 +87,13 @@ export function addClusterManual(
   name: string,
   config: ManualClusterConfig,
   group?: string | null,
+  groupColor?: string | null,
   note?: string | null,
 ): Promise<AppPreferences> {
   return invoke("add_cluster_manual", {
     name,
     group: group ?? null,
+    groupColor: groupColor ?? null,
     note: note ?? null,
     config,
   });
@@ -127,6 +131,7 @@ export function updateKubeconfig(
   params: {
     name: string;
     group?: string | null;
+    groupColor?: string | null;
     note?: string | null;
     yaml?: string;
     manualConfig?: ManualClusterConfig;
@@ -136,6 +141,7 @@ export function updateKubeconfig(
     id,
     name: params.name,
     group: params.group ?? null,
+    groupColor: params.groupColor ?? null,
     note: params.note ?? null,
     yaml: params.yaml ?? null,
     manualConfig: params.manualConfig ?? null,
@@ -148,6 +154,22 @@ export function activateKubeconfig(id: number | null): Promise<AppPreferences> {
 
 export function removeKubeconfig(id: number): Promise<AppPreferences> {
   return invoke("remove_kubeconfig", { id });
+}
+
+export function saveClusterGroup(
+  name: string,
+  color: string,
+  oldName?: string | null,
+): Promise<AppPreferences> {
+  return invoke("save_cluster_group", {
+    name,
+    color,
+    oldName: oldName ?? null,
+  });
+}
+
+export function deleteClusterGroup(name: string): Promise<AppPreferences> {
+  return invoke("delete_cluster_group", { name });
 }
 
 export async function saveLastSelection(

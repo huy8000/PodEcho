@@ -38,6 +38,13 @@ pub struct KubeconfigProfile {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterGroup {
+    pub name: String,
+    pub color: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
@@ -47,6 +54,8 @@ pub struct AppPreferences {
     pub active_kubeconfig_id: Option<u64>,
     #[serde(default)]
     pub kubeconfigs: Vec<KubeconfigProfile>,
+    #[serde(default)]
+    pub cluster_groups: Vec<ClusterGroup>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     workspaces: HashMap<u64, ClusterPreferences>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,12 +158,89 @@ impl AppPreferences {
         Ok(removed)
     }
 
+    pub fn ensure_group(&mut self, name: &str, color: Option<&str>) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.cluster_groups.iter().any(|g| g.name == trimmed) {
+            return;
+        }
+        const PALETTE: &[&str] = &["blue", "emerald", "amber", "rose", "violet", "cyan", "slate"];
+        let resolved_color = color
+            .map(str::trim)
+            .filter(|c| PALETTE.contains(c))
+            .unwrap_or_else(|| PALETTE[self.cluster_groups.len() % 6]);
+        self.cluster_groups.push(ClusterGroup {
+            name: trimmed.to_string(),
+            color: resolved_color.to_string(),
+        });
+    }
+
+    pub fn save_cluster_group(
+        &mut self,
+        name: String,
+        color: String,
+        old_name: Option<String>,
+    ) -> Result<(), String> {
+        let name = name.trim().to_string();
+        if name.is_empty() || name.chars().count() > 40 {
+            return Err("请输入 1–40 个字符的分组名称".into());
+        }
+        const PALETTE: &[&str] = &["blue", "emerald", "amber", "rose", "violet", "cyan", "slate"];
+        let color = if PALETTE.contains(&color.trim()) {
+            color.trim().to_string()
+        } else {
+            "blue".to_string()
+        };
+
+        if let Some(old) = old_name {
+            let old_trimmed = old.trim();
+            if old_trimmed != name && self.cluster_groups.iter().any(|g| g.name == name) {
+                return Err("已存在同名分组".into());
+            }
+            if let Some(existing) = self.cluster_groups.iter_mut().find(|g| g.name == old_trimmed) {
+                existing.name = name.clone();
+                existing.color = color;
+            } else {
+                self.cluster_groups.push(ClusterGroup {
+                    name: name.clone(),
+                    color,
+                });
+            }
+            if old_trimmed != name {
+                for profile in &mut self.kubeconfigs {
+                    if profile.group.as_deref() == Some(old_trimmed) {
+                        profile.group = Some(name.clone());
+                    }
+                }
+            }
+        } else {
+            if self.cluster_groups.iter().any(|g| g.name == name) {
+                return Err("已存在同名分组".into());
+            }
+            self.cluster_groups.push(ClusterGroup { name, color });
+        }
+        Ok(())
+    }
+
+    pub fn delete_cluster_group(&mut self, name: &str) {
+        let trimmed = name.trim();
+        self.cluster_groups.retain(|g| g.name != trimmed);
+        for profile in &mut self.kubeconfigs {
+            if profile.group.as_deref() == Some(trimmed) {
+                profile.group = None;
+            }
+        }
+    }
+
     pub fn frontend_view(&self) -> Self {
         Self {
             cluster: self.cluster.clone(),
             custom_kubectl_path: self.custom_kubectl_path.clone(),
             active_kubeconfig_id: self.active_kubeconfig_id,
             kubeconfigs: self.kubeconfigs.clone(),
+            cluster_groups: self.cluster_groups.clone(),
             ..Self::default()
         }
     }
@@ -318,5 +404,37 @@ mod tests {
         std::fs::write(&external, "keep-me").unwrap();
         remove_managed_kubeconfig_file(&file, &external);
         assert!(external.exists());
+    }
+
+    #[test]
+    fn manages_cluster_groups_with_rename_cascade_and_delete() {
+        let mut prefs = AppPreferences::default();
+        let id = prefs
+            .add_kubeconfig(
+                "prod-a".into(),
+                "/tmp/a.yaml".into(),
+                None,
+                None,
+                Some("prod".into()),
+                None,
+            )
+            .unwrap();
+        prefs.ensure_group("prod", Some("rose"));
+        assert_eq!(prefs.cluster_groups.len(), 1);
+        assert_eq!(prefs.cluster_groups[0].color, "rose");
+
+        prefs
+            .save_cluster_group("production".into(), "emerald".into(), Some("prod".into()))
+            .unwrap();
+        assert_eq!(prefs.cluster_groups[0].name, "production");
+        assert_eq!(prefs.cluster_groups[0].color, "emerald");
+        assert_eq!(
+            prefs.kubeconfigs.iter().find(|p| p.id == id).unwrap().group.as_deref(),
+            Some("production")
+        );
+
+        prefs.delete_cluster_group("production");
+        assert!(prefs.cluster_groups.is_empty());
+        assert_eq!(prefs.kubeconfigs.iter().find(|p| p.id == id).unwrap().group, None);
     }
 }

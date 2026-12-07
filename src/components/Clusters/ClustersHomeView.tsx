@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  FolderCog,
   Import,
   LoaderCircle,
   Pencil,
@@ -16,6 +17,11 @@ import { removeKubeconfig } from "../../api/tauri";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import { useSettingsStore } from "../../stores/settingsStore";
+import {
+  GROUP_COLOR_STYLES,
+  getGroupStyle,
+  resolveClusterGroups,
+} from "../../utils/groupColors";
 
 export function ClustersHomeView() {
   const { t } = useI18n();
@@ -34,15 +40,11 @@ export function ClustersHomeView() {
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const profiles = preferences?.kubeconfigs ?? [];
-
-  const groups = useMemo(() => {
-    const set = new Set<string>();
-    for (const p of profiles) {
-      if (p.group?.trim()) set.add(p.group.trim());
-    }
-    return Array.from(set);
-  }, [profiles]);
+  const profiles = useMemo(
+    () => preferences?.kubeconfigs ?? [],
+    [preferences],
+  );
+  const groups = useMemo(() => resolveClusterGroups(preferences), [preferences]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -91,9 +93,9 @@ export function ClustersHomeView() {
       {/* 顶部 macOS 红绿灯安全拖拽区：左上角保持留白，操作置于右侧 */}
       <header
         data-tauri-drag-region
-        className="flex h-11 shrink-0 items-center justify-end gap-2 pl-[84px] pr-5"
+        className="flex h-12 shrink-0 items-center justify-end gap-2 pl-[84px] pr-7"
       >
-        {profiles.length > 3 && (
+        {profiles.length > 2 && (
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
             <input
@@ -137,7 +139,7 @@ export function ClustersHomeView() {
       </header>
 
       {/* 主内容区 */}
-      <div className="scroller flex-1 overflow-y-auto px-6 pb-8 pt-2">
+      <div className="scroller flex-1 overflow-y-auto px-7 pb-8 pt-2">
         {profiles.length === 0 ? (
           <div className="flex h-full items-center justify-center pb-10">
             <div className="w-full max-w-sm rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7 text-center shadow-xs">
@@ -171,7 +173,7 @@ export function ClustersHomeView() {
             </div>
           </div>
         ) : (
-          <div className="mx-auto w-full max-w-5xl space-y-4">
+          <div className="mx-auto w-full max-w-6xl space-y-5">
             {/* 主区标题与分组筛选 */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -183,37 +185,56 @@ export function ClustersHomeView() {
                 </span>
               </div>
 
-              {groups.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedGroup(null)}
-                    className={`rounded-lg px-2.5 py-1 text-xs transition ${
-                      selectedGroup === null
-                        ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {t("home.allGroups")}
-                  </button>
-                  {groups.map((grp) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {groups.length > 0 && (
+                  <>
                     <button
-                      key={grp}
                       type="button"
-                      onClick={() =>
-                        setSelectedGroup(selectedGroup === grp ? null : grp)
-                      }
+                      onClick={() => setSelectedGroup(null)}
                       className={`rounded-lg px-2.5 py-1 text-xs transition ${
-                        selectedGroup === grp
+                        selectedGroup === null
                           ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      {grp}
+                      {t("home.allGroups")}
                     </button>
-                  ))}
-                </div>
-              )}
+                    {groups.map((grp) => {
+                      const style = GROUP_COLOR_STYLES[grp.color];
+                      const active = selectedGroup === grp.name;
+                      return (
+                        <button
+                          key={grp.name}
+                          type="button"
+                          onClick={() =>
+                            setSelectedGroup(active ? null : grp.name)
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                            active
+                              ? `${style.badge} font-medium`
+                              : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span
+                            className={`h-2 w-2 rounded-full ${style.dot}`}
+                          />
+                          <span>{grp.name}</span>
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => openSettings("clusters")}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  title={t("group.manage")}
+                >
+                  <FolderCog className="h-3.5 w-3.5" />
+                  <span>{t("group.manage")}</span>
+                </button>
+              </div>
             </div>
 
             {error && (
@@ -238,94 +259,122 @@ export function ClustersHomeView() {
                 {t("home.noSearchMatch")}
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {filtered.map((profile) => {
                   const isOpening = switching?.id === profile.id;
                   const isConfirmingDelete = confirmDeleteId === profile.id;
                   const isDeleting = deletingId === profile.id;
+                  const groupStyle = getGroupStyle(profile.group, groups);
 
                   return (
                     <div
                       key={profile.id}
-                      className="group relative flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 transition hover:border-[var(--border-strong)] hover:shadow-xs"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        if (!isConfirmingDelete) {
+                          void handleOpenCluster(profile.id);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          (e.key === "Enter" || e.key === " ") &&
+                          !isConfirmingDelete
+                        ) {
+                          e.preventDefault();
+                          void handleOpenCluster(profile.id);
+                        }
+                      }}
+                      className="group relative flex cursor-pointer flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-left outline-none transition hover:border-[var(--text-accent)]/45 hover:shadow-sm focus-visible:ring-2 focus-visible:ring-[var(--text-accent)]"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-window)] text-[var(--text-secondary)]">
-                            <Server className="h-4 w-4" />
-                          </div>
-                          <div className="min-w-0">
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-3">
                             <div
-                              className="truncate text-sm font-semibold text-[var(--text-primary)]"
-                              data-tooltip={profile.name}
+                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                                groupStyle
+                                  ? groupStyle.iconBg
+                                  : "bg-[var(--bg-window)] text-[var(--text-secondary)]"
+                              }`}
                             >
-                              {profile.name}
+                              <Server className="h-4 w-4" />
                             </div>
-                            {profile.group && (
-                              <span className="mt-0.5 inline-block rounded bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
-                                {profile.group}
-                              </span>
-                            )}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="truncate text-sm font-semibold text-[var(--text-primary)]"
+                                  data-tooltip={profile.name}
+                                >
+                                  {profile.name}
+                                </span>
+                                {profile.group && groupStyle && (
+                                  <span
+                                    className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${groupStyle.badge}`}
+                                  >
+                                    <span
+                                      className={`h-1.5 w-1.5 rounded-full ${groupStyle.dot}`}
+                                    />
+                                    <span>{profile.group}</span>
+                                  </span>
+                                )}
+                              </div>
+                              {profile.note && (
+                                <p
+                                  className="mt-0.5 truncate text-xs text-[var(--text-secondary)]"
+                                  data-tooltip={profile.note}
+                                >
+                                  {profile.note}
+                                </p>
+                              )}
+                            </div>
                           </div>
-                        </div>
 
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100">
-                          <button
-                            type="button"
-                            disabled={Boolean(switching) || isDeleting}
-                            onClick={() =>
-                              openClusterDialog({ kind: "edit", profile })
-                            }
-                            className="rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            title={t("kubeconfig.edit")}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={Boolean(switching) || isDeleting}
-                            onClick={() =>
-                              setConfirmDeleteId(
-                                isConfirmingDelete ? null : profile.id,
-                              )
-                            }
-                            className="rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-log-error)] hover:text-[var(--status-danger)]"
-                            title={t("kubeconfig.remove")}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 space-y-1 text-[11px]">
-                        {profile.note && (
                           <div
-                            className="truncate text-[var(--text-secondary)]"
-                            data-tooltip={profile.note}
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100"
                           >
-                            {profile.note}
+                            <button
+                              type="button"
+                              disabled={Boolean(switching) || isDeleting}
+                              onClick={() =>
+                                openClusterDialog({ kind: "edit", profile })
+                              }
+                              className="rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                              title={t("kubeconfig.edit")}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(switching) || isDeleting}
+                              onClick={() =>
+                                setConfirmDeleteId(
+                                  isConfirmingDelete ? null : profile.id,
+                                )
+                              }
+                              className="rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-log-error)] hover:text-[var(--status-danger)]"
+                              title={t("kubeconfig.remove")}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </div>
-                        )}
+                        </div>
+
                         {profile.server && (
                           <div
-                            className="font-mono-log truncate text-[var(--text-secondary)]"
+                            className="font-mono-log mt-3.5 truncate text-[11px] text-[var(--text-secondary)]"
                             data-tooltip={profile.server}
                           >
                             {profile.server}
                           </div>
                         )}
-                        {profile.contextName && (
-                          <div
-                            className="font-mono-log truncate text-[var(--text-muted)]"
-                            data-tooltip={profile.contextName}
-                          >
-                            Context: {profile.contextName}
-                          </div>
-                        )}
                       </div>
 
                       {isConfirmingDelete ? (
-                        <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-[var(--status-danger)]/30 bg-[var(--bg-log-error)] px-2.5 py-1.5 text-[11px]">
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-[var(--status-danger)]/30 bg-[var(--bg-log-error)] px-2.5 py-1.5 text-[11px]"
+                        >
                           <span className="truncate text-[var(--status-danger)]">
                             {t("home.confirmDelete")}
                           </span>
@@ -349,21 +398,26 @@ export function ClustersHomeView() {
                           </div>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={Boolean(switching) || isDeleting}
-                          onClick={() => void handleOpenCluster(profile.id)}
-                          className="mt-4 flex w-full items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--text-accent)]/60 hover:bg-[var(--bg-selected)]/40 hover:text-[var(--text-accent)] disabled:opacity-60"
-                        >
-                          <span>
-                            {isOpening ? t("home.opening") : t("home.open")}
+                        <div className="mt-4 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-[11px]">
+                          <span
+                            className="font-mono-log min-w-0 truncate text-[var(--text-muted)]"
+                            data-tooltip={profile.contextName ?? ""}
+                          >
+                            {profile.contextName ?? ""}
                           </span>
-                          {isOpening ? (
-                            <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          )}
-                        </button>
+                          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--text-secondary)] transition group-hover:text-[var(--text-accent)]">
+                            <span>
+                              {isOpening
+                                ? t("home.opening")
+                                : t("home.openShort")}
+                            </span>
+                            {isOpening ? (
+                              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                            )}
+                          </span>
+                        </div>
                       )}
                     </div>
                   );

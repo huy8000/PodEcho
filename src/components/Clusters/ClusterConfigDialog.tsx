@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   CheckCircle2,
+  ChevronDown,
   FolderOpen,
   Import,
   LoaderCircle,
+  Plus,
   Wifi,
   X,
 } from "lucide-react";
@@ -22,7 +25,17 @@ import {
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import { useSettingsStore } from "../../stores/settingsStore";
-import type { ImportableCluster, ParsedClusterConfig } from "../../types/k8s";
+import type {
+  ClusterGroupColor,
+  ImportableCluster,
+  ParsedClusterConfig,
+} from "../../types/k8s";
+import {
+  GROUP_COLORS,
+  GROUP_COLOR_STYLES,
+  getGroupStyle,
+  resolveClusterGroups,
+} from "../../utils/groupColors";
 import { requestCurrentScrollTop } from "../Workbench/logScroll";
 
 type ImportItem = ImportableCluster & {
@@ -45,11 +58,18 @@ export function ClusterConfigDialog() {
   const clusterDialog = useSettingsStore((s) => s.clusterDialog);
   const closeClusterDialog = useSettingsStore((s) => s.closeClusterDialog);
 
+  const preferences = useAppStore((s) => s.preferences);
   const appScreen = useAppStore((s) => s.appScreen);
-  const activeId = useAppStore((s) => s.preferences?.activeKubeconfigId ?? null);
+  const activeId = preferences?.activeKubeconfigId ?? null;
   const apply = useAppStore((s) => s.applyKubeconfigPreferences);
 
+  const existingGroups = useMemo(
+    () => resolveClusterGroups(preferences),
+    [preferences],
+  );
+
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const groupDropdownRef = useRef<HTMLDivElement>(null);
 
   const [working, setWorking] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -62,6 +82,9 @@ export function ClusterConfigDialog() {
   // Shared metadata
   const [name, setName] = useState("");
   const [group, setGroup] = useState("");
+  const [groupColor, setGroupColor] = useState<ClusterGroupColor>("blue");
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const [note, setNote] = useState("");
 
   // Mode & import state
@@ -83,6 +106,20 @@ export function ClusterConfigDialog() {
   const [insecureSkipTls, setInsecureSkipTls] = useState(false);
   const [defaultNs, setDefaultNs] = useState("");
   const [manualTouched, setManualTouched] = useState(false);
+
+  useEffect(() => {
+    if (!groupMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (
+        groupDropdownRef.current &&
+        !groupDropdownRef.current.contains(e.target as Node)
+      ) {
+        setGroupMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [groupMenuOpen]);
 
   const applyParsedDetail = useCallback(
     (
@@ -206,12 +243,18 @@ export function ClusterConfigDialog() {
       return;
     }
 
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) {
+      dialog.showModal();
+      dialog.focus({ preventScroll: true });
+    }
 
     let dead = false;
     setError(null);
     setTestResult(null);
     setImportDraft(null);
+    setCreatingGroup(false);
+    setGroupMenuOpen(false);
+    setGroupColor("blue");
     setManualTouched(false);
     setYamlTouched(false);
     setServer("");
@@ -370,6 +413,7 @@ export function ClusterConfigDialog() {
     try {
       const scrollTop = requestCurrentScrollTop();
       const groupVal = group.trim() || null;
+      const groupColorVal = creatingGroup ? groupColor : null;
       const noteVal = note.trim() || null;
 
       if (importDraft) {
@@ -379,6 +423,7 @@ export function ClusterConfigDialog() {
             contextName: item.contextName,
             name: item.displayName,
             group: groupVal,
+            groupColor: groupColorVal,
             note: noteVal,
           })),
         );
@@ -390,11 +435,18 @@ export function ClusterConfigDialog() {
       if (clusterDialog.kind === "add") {
         const updated =
           configMode === "yaml"
-            ? await addClusterFromYaml(name, yaml, groupVal, noteVal)
+            ? await addClusterFromYaml(
+                name,
+                yaml,
+                groupVal,
+                groupColorVal,
+                noteVal,
+              )
             : await addClusterManual(
                 name,
                 currentManualConfig(),
                 groupVal,
+                groupColorVal,
                 noteVal,
               );
         apply(updated, scrollTop);
@@ -408,6 +460,7 @@ export function ClusterConfigDialog() {
       const updated = await updateKubeconfig(clusterDialog.profile.id, {
         name,
         group: groupVal,
+        groupColor: groupColorVal,
         note: noteVal,
         yaml: yamlChanged ? yaml : undefined,
         manualConfig: manualChanged ? currentManualConfig() : undefined,
@@ -428,13 +481,16 @@ export function ClusterConfigDialog() {
     }
   };
 
+  const activeGroupStyle = getGroupStyle(group, existingGroups);
+
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       aria-labelledby="cluster-dialog-title"
       onClose={closeClusterDialog}
       onPointerDown={handlePointerDown}
-      className="w-[560px] max-w-[94vw]"
+      className="w-[560px] max-w-[94vw] outline-none"
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col">
         {/* 顶栏 */}
@@ -484,22 +540,128 @@ export function ClusterConfigDialog() {
             )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="cluster-dialog-group"
-                  className="block font-medium text-[var(--text-primary)]"
-                >
+              {/* 分组选择 / 行内新建 */}
+              <div className="space-y-1.5" ref={groupDropdownRef}>
+                <span className="block font-medium text-[var(--text-primary)]">
                   {t("clusterForm.group")}
-                </label>
-                <input
-                  id="cluster-dialog-group"
-                  value={group}
-                  maxLength={40}
-                  disabled={working}
-                  autoComplete="off"
-                  onChange={(e) => setGroup(e.target.value)}
-                  className={fieldCls}
-                />
+                </span>
+                {creatingGroup ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        value={group}
+                        maxLength={40}
+                        autoFocus
+                        disabled={working}
+                        placeholder={t("group.namePlaceholder")}
+                        onChange={(e) => setGroup(e.target.value)}
+                        className={fieldCls}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreatingGroup(false);
+                          setGroup("");
+                        }}
+                        className="h-9 shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        {t("common.cancel")}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5 px-0.5">
+                      {GROUP_COLORS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setGroupColor(c)}
+                          className={`h-4 w-4 rounded-full ${GROUP_COLOR_STYLES[c].dot} transition ${
+                            groupColor === c
+                              ? "ring-2 ring-[var(--text-primary)] ring-offset-2 ring-offset-[var(--bg-surface)]"
+                              : "opacity-70 hover:opacity-100"
+                          }`}
+                          title={c}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      disabled={working}
+                      onClick={() => setGroupMenuOpen((v) => !v)}
+                      className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)] disabled:opacity-50"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        {group && activeGroupStyle ? (
+                          <>
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${activeGroupStyle.dot}`}
+                            />
+                            <span className="truncate">{group}</span>
+                          </>
+                        ) : (
+                          <span className="truncate text-[var(--text-muted)]">
+                            {t("group.none")}
+                          </span>
+                        )}
+                      </span>
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                    </button>
+
+                    {groupMenuOpen && (
+                      <div className="absolute left-0 right-0 top-full z-20 mt-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 shadow-lg">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGroup("");
+                            setGroupMenuOpen(false);
+                          }}
+                          className={`flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                            !group
+                              ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {t("group.none")}
+                        </button>
+                        {existingGroups.map((g) => (
+                          <button
+                            key={g.name}
+                            type="button"
+                            onClick={() => {
+                              setGroup(g.name);
+                              setGroupMenuOpen(false);
+                            }}
+                            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                              group === g.name
+                                ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                                : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${GROUP_COLOR_STYLES[g.color].dot}`}
+                            />
+                            <span className="truncate">{g.name}</span>
+                          </button>
+                        ))}
+                        <div className="my-1 border-t border-[var(--border-subtle)]" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGroupMenuOpen(false);
+                            setCreatingGroup(true);
+                            setGroup("");
+                          }}
+                          className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-accent)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>{t("group.new")}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -887,24 +1049,6 @@ export function ClusterConfigDialog() {
             )}
           </div>
 
-          {testResult && (
-            <div
-              role="status"
-              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-[11px] ${
-                testResult.ok
-                  ? "bg-[var(--status-ok)]/12 text-[var(--status-ok)]"
-                  : "bg-[var(--bg-log-error)] text-[var(--status-danger)]"
-              }`}
-            >
-              {testResult.ok && (
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="min-w-0 flex-1 break-words">
-                {testResult.message}
-              </span>
-            </div>
-          )}
-
           {error && (
             <p role="alert" className="break-words text-[var(--status-danger)]">
               {error}
@@ -912,31 +1056,51 @@ export function ClusterConfigDialog() {
           )}
         </div>
 
-        {/* 底栏 */}
-        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
-          <div>
+        {/* 底栏：左侧测试连接 + 行内状态，右侧上一步 / 取消 / 提交 */}
+        <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] px-5 py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             {!importDraft && (
-              <button
-                type="button"
-                disabled={!canTest}
-                onClick={() => void handleTestConnection()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {testing ? (
-                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Wifi className="h-3.5 w-3.5" />
+              <>
+                <button
+                  type="button"
+                  disabled={!canTest}
+                  onClick={() => void handleTestConnection()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {testing ? (
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wifi className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {testing
+                      ? t("clusterForm.testing")
+                      : t("clusterForm.testConn")}
+                  </span>
+                </button>
+                {testResult && (
+                  <span
+                    role="status"
+                    data-tooltip={testResult.message}
+                    className={`inline-flex min-w-0 items-center gap-1 truncate text-[11px] font-medium ${
+                      testResult.ok
+                        ? "text-[var(--status-ok)]"
+                        : "text-[var(--status-danger)]"
+                    }`}
+                  >
+                    {testResult.ok ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">{testResult.message}</span>
+                  </span>
                 )}
-                <span>
-                  {testing
-                    ? t("clusterForm.testing")
-                    : t("clusterForm.testConn")}
-                </span>
-              </button>
+              </>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {importDraft && (
               <button
                 type="button"

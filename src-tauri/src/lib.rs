@@ -49,6 +49,8 @@ pub fn run() {
             kubeconfig::update_kubeconfig,
             kubeconfig::activate_kubeconfig,
             kubeconfig::remove_kubeconfig,
+            kubeconfig::save_cluster_group,
+            kubeconfig::delete_cluster_group,
             commands::save_last_selection,
             commands::add_custom_namespace,
             commands::list_contexts,

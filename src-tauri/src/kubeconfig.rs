@@ -23,6 +23,7 @@ pub struct ImportClusterItem {
     pub context_name: String,
     pub name: String,
     pub group: Option<String>,
+    pub group_color: Option<String>,
     pub note: Option<String>,
 }
 
@@ -100,7 +101,7 @@ pub async fn import_clusters(
     if items.is_empty() {
         return Err("请至少选择一个集群".into());
     }
-    let normalized_items: Vec<(String, String, Option<String>, Option<String>)> = items
+    let normalized_items: Vec<(String, String, Option<String>, Option<String>, Option<String>)> = items
         .into_iter()
         .map(|item| {
             let ctx = item.context_name.trim().to_string();
@@ -110,7 +111,7 @@ pub async fn import_clusters(
             let name = profile_name(item.name)?;
             let group = normalize_optional(item.group, 40)?;
             let note = normalize_optional(item.note, 200)?;
-            Ok((ctx, name, group, note))
+            Ok((ctx, name, group, item.group_color, note))
         })
         .collect::<Result<Vec<_>, String>>()?;
 
@@ -141,15 +142,15 @@ pub async fn import_clusters(
         .map(|c| (c.context_name, c.server))
         .collect();
 
-    let mut exported: Vec<(String, String, Option<String>, Option<String>, Option<String>, String)> =
+    let mut exported: Vec<(String, String, Option<String>, Option<String>, Option<String>, Option<String>, String)> =
         Vec::with_capacity(normalized_items.len());
-    for (context_name, name, group, note) in normalized_items {
+    for (context_name, name, group, group_color, note) in normalized_items {
         let yaml = provider
             .export_minified_kubeconfig(&context_name)
             .await
             .map_err(|err| err.to_string())?;
         let server = servers.get(&context_name).cloned().flatten();
-        exported.push((name, context_name, server, group, note, yaml));
+        exported.push((name, context_name, server, group, group_color, note, yaml));
     }
 
     let _source = state.source_lock.write().await;
@@ -157,9 +158,12 @@ pub async fn import_clusters(
     let mut next = state.prefs.lock().await.clone();
 
     let mut first_id: Option<u64> = None;
-    for (name, context_name, server, group, note, yaml) in exported {
+    for (name, context_name, server, group, group_color, note, yaml) in exported {
         let id = next.allocate_kubeconfig_id()?;
         let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &yaml)?;
+        if let Some(ref g) = group {
+            next.ensure_group(g, group_color.as_deref());
+        }
         next.push_kubeconfig_with_id(
             id,
             name,
@@ -180,12 +184,14 @@ pub async fn import_clusters(
     commit(&state, next, None, false).await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn add_cluster_from_yaml(
     state: State<'_, AppState>,
     name: String,
     yaml: String,
     group: Option<String>,
+    group_color: Option<String>,
     note: Option<String>,
 ) -> Result<AppPreferences, String> {
     let name = profile_name(name)?;
@@ -204,6 +210,9 @@ pub async fn add_cluster_from_yaml(
     let mut next = state.prefs.lock().await.clone();
     let id = next.allocate_kubeconfig_id()?;
     let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, trimmed_yaml)?;
+    if let Some(ref g) = group {
+        next.ensure_group(g, group_color.as_deref());
+    }
     next.push_kubeconfig_with_id(
         id,
         name,
@@ -217,11 +226,13 @@ pub async fn add_cluster_from_yaml(
     commit(&state, next, None, false).await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn add_cluster_manual(
     state: State<'_, AppState>,
     name: String,
     group: Option<String>,
+    group_color: Option<String>,
     note: Option<String>,
     config: ManualClusterConfig,
 ) -> Result<AppPreferences, String> {
@@ -238,6 +249,9 @@ pub async fn add_cluster_manual(
     let mut next = state.prefs.lock().await.clone();
     let id = next.allocate_kubeconfig_id()?;
     let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &yaml)?;
+    if let Some(ref g) = group {
+        next.ensure_group(g, group_color.as_deref());
+    }
     next.push_kubeconfig_with_id(
         id,
         name,
@@ -345,6 +359,7 @@ pub async fn update_kubeconfig(
     id: u64,
     name: String,
     group: Option<String>,
+    group_color: Option<String>,
     note: Option<String>,
     yaml: Option<String>,
     manual_config: Option<ManualClusterConfig>,
@@ -383,6 +398,9 @@ pub async fn update_kubeconfig(
     }
 
     let mut yaml_changed = false;
+    if let Some(ref g) = group {
+        next.ensure_group(g, group_color.as_deref());
+    }
     if let Some((content, primary)) = validated_yaml {
         let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &content)?;
         if let Some(profile) = next.kubeconfigs.iter_mut().find(|p| p.id == id) {
@@ -432,6 +450,30 @@ pub async fn remove_kubeconfig(
     let view = commit(&state, next, Some(id), false).await?;
     remove_managed_kubeconfig_file(&prefs_path, Path::new(&removed.path));
     Ok(view)
+}
+
+#[tauri::command]
+pub async fn save_cluster_group(
+    state: State<'_, AppState>,
+    name: String,
+    color: String,
+    old_name: Option<String>,
+) -> Result<AppPreferences, String> {
+    let _source = state.source_lock.write().await;
+    let mut next = state.prefs.lock().await.clone();
+    next.save_cluster_group(name, color, old_name)?;
+    commit(&state, next, None, false).await
+}
+
+#[tauri::command]
+pub async fn delete_cluster_group(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<AppPreferences, String> {
+    let _source = state.source_lock.write().await;
+    let mut next = state.prefs.lock().await.clone();
+    next.delete_cluster_group(&name);
+    commit(&state, next, None, false).await
 }
 
 async fn custom_kubectl_path(state: &AppState) -> Option<PathBuf> {

@@ -36,10 +36,25 @@ export interface ImportableCluster {
   isCurrent: boolean;
 }
 
+export type ClusterGroupColor =
+  | "blue"
+  | "emerald"
+  | "amber"
+  | "rose"
+  | "violet"
+  | "cyan"
+  | "slate";
+
+export interface ClusterGroup {
+  name: string;
+  color: ClusterGroupColor;
+}
+
 export interface ImportClusterItem {
   contextName: string;
   name: string;
   group?: string | null;
+  groupColor?: string | null;
   note?: string | null;
 }
 
@@ -82,6 +97,7 @@ export interface AppPreferences {
   customKubectlPath: string | null;
   activeKubeconfigId: number | null;
   kubeconfigs: KubeconfigProfile[];
+  clusterGroups: ClusterGroup[];
 }
 
 export interface KubeContext {
