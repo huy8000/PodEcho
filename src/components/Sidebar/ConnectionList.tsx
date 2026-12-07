@@ -50,7 +50,7 @@ export function ConnectionList() {
           </button>
           <button
             type="button"
-            onClick={() => openClusterDialog({ kind: "paste_yaml" })}
+            onClick={() => openClusterDialog({ kind: "add" })}
             className={actionClass}
             disabled={!preferences || !!switching}
             aria-label={t("kubeconfig.newConnection")}
@@ -64,7 +64,9 @@ export function ConnectionList() {
       {connections.length === 0 ? (
         <button
           type="button"
-          onClick={() => openClusterDialog({ kind: "import_system" })}
+          onClick={() =>
+            openClusterDialog({ kind: "add", initialImport: "system" })
+          }
           className="mt-1 flex h-7 w-full items-center gap-2 rounded-md border border-dashed border-[var(--border-strong)] px-2 text-left text-[11px] text-[var(--text-muted)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
         >
           <Plus aria-hidden="true" className="h-3 w-3 shrink-0" />

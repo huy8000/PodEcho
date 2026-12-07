@@ -23,6 +23,8 @@ export interface KubeconfigProfile {
   path: string;
   contextName?: string | null;
   server?: string | null;
+  group?: string | null;
+  note?: string | null;
 }
 
 export interface ImportableCluster {
@@ -37,6 +39,19 @@ export interface ImportableCluster {
 export interface ImportClusterItem {
   contextName: string;
   name: string;
+  group?: string | null;
+  note?: string | null;
+}
+
+export interface ManualClusterConfig {
+  server: string;
+  authType: "token" | "client_cert";
+  token?: string | null;
+  clientCert?: string | null;
+  clientKey?: string | null;
+  caCert?: string | null;
+  insecureSkipTlsVerify: boolean;
+  defaultNamespace?: string | null;
 }
 
 export interface AppPreferences {

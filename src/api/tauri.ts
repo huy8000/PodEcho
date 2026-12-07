@@ -12,6 +12,7 @@ import type {
   LogFilterCriteria,
   LogSourceTarget,
   LogStreamEvent,
+  ManualClusterConfig,
   NamespaceListResult,
   NamespaceResourcesSnapshot,
   PinnedTarget,
@@ -64,8 +65,32 @@ export function importClusters(
   return invoke("import_clusters", { sourcePath, items });
 }
 
-export function addClusterFromYaml(name: string, yaml: string): Promise<AppPreferences> {
-  return invoke("add_cluster_from_yaml", { name, yaml });
+export function addClusterFromYaml(
+  name: string,
+  yaml: string,
+  group?: string | null,
+  note?: string | null,
+): Promise<AppPreferences> {
+  return invoke("add_cluster_from_yaml", {
+    name,
+    yaml,
+    group: group ?? null,
+    note: note ?? null,
+  });
+}
+
+export function addClusterManual(
+  name: string,
+  config: ManualClusterConfig,
+  group?: string | null,
+  note?: string | null,
+): Promise<AppPreferences> {
+  return invoke("add_cluster_manual", {
+    name,
+    group: group ?? null,
+    note: note ?? null,
+    config,
+  });
 }
 
 export function getKubeconfigYaml(id: number): Promise<string> {
@@ -74,10 +99,22 @@ export function getKubeconfigYaml(id: number): Promise<string> {
 
 export function updateKubeconfig(
   id: number,
-  name: string,
-  yaml?: string,
+  params: {
+    name: string;
+    group?: string | null;
+    note?: string | null;
+    yaml?: string;
+    manualConfig?: ManualClusterConfig;
+  },
 ): Promise<AppPreferences> {
-  return invoke("update_kubeconfig", { id, name, yaml: yaml ?? null });
+  return invoke("update_kubeconfig", {
+    id,
+    name: params.name,
+    group: params.group ?? null,
+    note: params.note ?? null,
+    yaml: params.yaml ?? null,
+    manualConfig: params.manualConfig ?? null,
+  });
 }
 
 export function activateKubeconfig(id: number | null): Promise<AppPreferences> {

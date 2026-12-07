@@ -32,6 +32,10 @@ pub struct KubeconfigProfile {
     pub context_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -71,6 +75,7 @@ impl AppPreferences {
         Ok(id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn push_kubeconfig_with_id(
         &mut self,
         id: u64,
@@ -78,6 +83,8 @@ impl AppPreferences {
         path: String,
         context_name: Option<String>,
         server: Option<String>,
+        group: Option<String>,
+        note: Option<String>,
     ) {
         self.kubeconfigs.push(KubeconfigProfile {
             id,
@@ -85,6 +92,8 @@ impl AppPreferences {
             path,
             context_name,
             server,
+            group,
+            note,
         });
     }
 
@@ -94,9 +103,11 @@ impl AppPreferences {
         path: String,
         context_name: Option<String>,
         server: Option<String>,
+        group: Option<String>,
+        note: Option<String>,
     ) -> Result<u64, String> {
         let id = self.allocate_kubeconfig_id()?;
-        self.push_kubeconfig_with_id(id, name, path, context_name, server);
+        self.push_kubeconfig_with_id(id, name, path, context_name, server, group, note);
         Ok(id)
     }
 
@@ -238,10 +249,24 @@ mod tests {
         assert_eq!(prefs.active_kubeconfig_id, None);
         assert_eq!(prefs.cluster.last_context.as_deref(), Some("shared"));
         let first = prefs
-            .add_kubeconfig("First".into(), "/configs/first.yaml".into(), None, None)
+            .add_kubeconfig(
+                "First".into(),
+                "/configs/first.yaml".into(),
+                None,
+                None,
+                Some("开发".into()),
+                None,
+            )
             .unwrap();
         let second = prefs
-            .add_kubeconfig("Second".into(), "/configs/second.yaml".into(), None, None)
+            .add_kubeconfig(
+                "Second".into(),
+                "/configs/second.yaml".into(),
+                None,
+                None,
+                None,
+                Some("Staging cluster".into()),
+            )
             .unwrap();
 
         prefs.activate_kubeconfig(Some(first)).unwrap();
@@ -276,7 +301,7 @@ mod tests {
         prefs.remove_kubeconfig(second).unwrap();
         assert_eq!(prefs.active_kubeconfig_id, None);
         let third = prefs
-            .add_kubeconfig("Third".into(), "/configs/third.yaml".into(), None, None)
+            .add_kubeconfig("Third".into(), "/configs/third.yaml".into(), None, None, None, None)
             .unwrap();
         assert!(third > second);
         assert!(prefs.activate_kubeconfig(Some(first)).is_err());

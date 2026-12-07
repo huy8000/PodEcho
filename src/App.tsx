@@ -186,8 +186,8 @@ export function App() {
           <HoverTooltip />
         </>
       )}
-      <ClusterConfigDialog />
       <SettingsDialog />
+      <ClusterConfigDialog />
     </div>
   );
 }

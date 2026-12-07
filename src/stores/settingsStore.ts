@@ -11,11 +11,9 @@ export type LogFontPreset =
   | "fira"
   | "menlo"
   | "custom";
-export type SettingsTab = "general" | "log_style" | "environment";
+export type SettingsTab = "general" | "log_style" | "clusters" | "environment";
 export type ClusterDialogMode =
-  | { kind: "import_system" }
-  | { kind: "import_file" }
-  | { kind: "paste_yaml" }
+  | { kind: "add"; initialImport?: "system" | "file" }
   | { kind: "edit"; profile: KubeconfigProfile }
   | null;
 

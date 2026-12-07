@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use podecho_core::env::KubectlOptions;
 use podecho_core::provider::{
-    ClusterProvider, ImportableCluster, KubectlProvider, validate_kubeconfig_yaml,
+    ClusterProvider, ImportableCluster, KubectlProvider, ManualClusterConfig,
+    build_kubeconfig_yaml, validate_kubeconfig_yaml,
 };
 use podecho_core::state::{
     AppPreferences, read_managed_kubeconfig_yaml, remove_managed_kubeconfig_file,
@@ -20,6 +21,8 @@ use crate::commands::AppState;
 pub struct ImportClusterItem {
     pub context_name: String,
     pub name: String,
+    pub group: Option<String>,
+    pub note: Option<String>,
 }
 
 #[tauri::command]
@@ -96,7 +99,7 @@ pub async fn import_clusters(
     if items.is_empty() {
         return Err("请至少选择一个集群".into());
     }
-    let normalized_items: Vec<(String, String)> = items
+    let normalized_items: Vec<(String, String, Option<String>, Option<String>)> = items
         .into_iter()
         .map(|item| {
             let ctx = item.context_name.trim().to_string();
@@ -104,7 +107,9 @@ pub async fn import_clusters(
                 return Err("Context 名称不能为空".into());
             }
             let name = profile_name(item.name)?;
-            Ok((ctx, name))
+            let group = normalize_optional(item.group, 40)?;
+            let note = normalize_optional(item.note, 200)?;
+            Ok((ctx, name, group, note))
         })
         .collect::<Result<Vec<_>, String>>()?;
 
@@ -135,15 +140,15 @@ pub async fn import_clusters(
         .map(|c| (c.context_name, c.server))
         .collect();
 
-    let mut exported: Vec<(String, String, Option<String>, String)> =
+    let mut exported: Vec<(String, String, Option<String>, Option<String>, Option<String>, String)> =
         Vec::with_capacity(normalized_items.len());
-    for (context_name, name) in normalized_items {
+    for (context_name, name, group, note) in normalized_items {
         let yaml = provider
             .export_minified_kubeconfig(&context_name)
             .await
             .map_err(|err| err.to_string())?;
         let server = servers.get(&context_name).cloned().flatten();
-        exported.push((name, context_name, server, yaml));
+        exported.push((name, context_name, server, group, note, yaml));
     }
 
     let _source = state.source_lock.write().await;
@@ -151,7 +156,7 @@ pub async fn import_clusters(
     let mut next = state.prefs.lock().await.clone();
 
     let mut first_id: Option<u64> = None;
-    for (name, context_name, server, yaml) in exported {
+    for (name, context_name, server, group, note, yaml) in exported {
         let id = next.allocate_kubeconfig_id()?;
         let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &yaml)?;
         next.push_kubeconfig_with_id(
@@ -160,6 +165,8 @@ pub async fn import_clusters(
             saved_path.to_string_lossy().into_owned(),
             Some(context_name),
             server,
+            group,
+            note,
         );
         if first_id.is_none() {
             first_id = Some(id);
@@ -177,8 +184,12 @@ pub async fn add_cluster_from_yaml(
     state: State<'_, AppState>,
     name: String,
     yaml: String,
+    group: Option<String>,
+    note: Option<String>,
 ) -> Result<AppPreferences, String> {
     let name = profile_name(name)?;
+    let group = normalize_optional(group, 40)?;
+    let note = normalize_optional(note, 200)?;
     let trimmed_yaml = yaml.trim();
     if trimmed_yaml.is_empty() {
         return Err("请粘贴 kubeconfig YAML 内容".into());
@@ -198,6 +209,42 @@ pub async fn add_cluster_from_yaml(
         saved_path.to_string_lossy().into_owned(),
         Some(primary.context_name),
         primary.server,
+        group,
+        note,
+    );
+    next.activate_kubeconfig(Some(id))?;
+    commit(&state, next, None, false).await
+}
+
+#[tauri::command]
+pub async fn add_cluster_manual(
+    state: State<'_, AppState>,
+    name: String,
+    group: Option<String>,
+    note: Option<String>,
+    config: ManualClusterConfig,
+) -> Result<AppPreferences, String> {
+    let name = profile_name(name)?;
+    let group = normalize_optional(group, 40)?;
+    let note = normalize_optional(note, 200)?;
+    let yaml = build_kubeconfig_yaml(&name, &config)?;
+
+    let binary_path = custom_kubectl_path(&state).await;
+    let primary = validate_kubeconfig_yaml(binary_path.as_deref(), &yaml).await?;
+
+    let _source = state.source_lock.write().await;
+    let prefs_path = state.prefs_path_required()?.clone();
+    let mut next = state.prefs.lock().await.clone();
+    let id = next.allocate_kubeconfig_id()?;
+    let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &yaml)?;
+    next.push_kubeconfig_with_id(
+        id,
+        name,
+        saved_path.to_string_lossy().into_owned(),
+        Some(primary.context_name),
+        primary.server,
+        group,
+        note,
     );
     next.activate_kubeconfig(Some(id))?;
     commit(&state, next, None, false).await
@@ -217,23 +264,38 @@ pub async fn get_kubeconfig_yaml(state: State<'_, AppState>, id: u64) -> Result<
     read_managed_kubeconfig_yaml(&path)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn update_kubeconfig(
     state: State<'_, AppState>,
     id: u64,
     name: String,
+    group: Option<String>,
+    note: Option<String>,
     yaml: Option<String>,
+    manual_config: Option<ManualClusterConfig>,
 ) -> Result<AppPreferences, String> {
     let name = profile_name(name)?;
-    let validated_yaml = match yaml {
-        Some(raw) => {
-            let trimmed = raw.trim().to_string();
-            if trimmed.is_empty() {
-                return Err("kubeconfig YAML 内容不能为空".into());
-            }
+    let group = normalize_optional(group, 40)?;
+    let note = normalize_optional(note, 200)?;
+
+    let raw_next_yaml = if let Some(cfg) = manual_config {
+        Some(build_kubeconfig_yaml(&name, &cfg)?)
+    } else if let Some(raw) = yaml {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("kubeconfig YAML 内容不能为空".into());
+        }
+        Some(trimmed)
+    } else {
+        None
+    };
+
+    let validated_yaml = match raw_next_yaml {
+        Some(content) => {
             let binary_path = custom_kubectl_path(&state).await;
-            let primary = validate_kubeconfig_yaml(binary_path.as_deref(), &trimmed).await?;
-            Some((trimmed, primary))
+            let primary = validate_kubeconfig_yaml(binary_path.as_deref(), &content).await?;
+            Some((content, primary))
         }
         None => None,
     };
@@ -251,6 +313,8 @@ pub async fn update_kubeconfig(
         let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &content)?;
         if let Some(profile) = next.kubeconfigs.iter_mut().find(|p| p.id == id) {
             profile.name = name;
+            profile.group = group;
+            profile.note = note;
             profile.path = saved_path.to_string_lossy().into_owned();
             profile.context_name = Some(primary.context_name);
             profile.server = primary.server;
@@ -258,6 +322,8 @@ pub async fn update_kubeconfig(
         yaml_changed = true;
     } else if let Some(profile) = next.kubeconfigs.iter_mut().find(|p| p.id == id) {
         profile.name = name;
+        profile.group = group;
+        profile.note = note;
     }
 
     commit(&state, next, None, yaml_changed && is_active).await
@@ -310,6 +376,20 @@ fn profile_name(name: String) -> Result<String, String> {
         return Err("请输入 1–80 个字符的集群名称".into());
     }
     Ok(name.to_string())
+}
+
+fn normalize_optional(val: Option<String>, max_chars: usize) -> Result<Option<String>, String> {
+    let Some(raw) = val else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(format!("输入内容不能超过 {max_chars} 个字符"));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 async fn validate_file(prefs: &AppPreferences, path: &Path) -> Result<(), String> {

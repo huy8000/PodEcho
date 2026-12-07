@@ -501,6 +501,151 @@ pub fn validate_kubectl_path(path: &Path) -> bool {
     path.is_file()
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualClusterConfig {
+    pub server: String,
+    pub auth_type: String,
+    pub token: Option<String>,
+    pub client_cert: Option<String>,
+    pub client_key: Option<String>,
+    pub ca_cert: Option<String>,
+    #[serde(default)]
+    pub insecure_skip_tls_verify: bool,
+    pub default_namespace: Option<String>,
+}
+
+pub fn build_kubeconfig_yaml(
+    cluster_name: &str,
+    config: &ManualClusterConfig,
+) -> Result<String, String> {
+    let server = config.server.trim();
+    if !server.starts_with("http://") && !server.starts_with("https://") {
+        return Err("API Server 地址须以 https:// 或 http:// 开头".into());
+    }
+
+    let safe_id: String = cluster_name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let safe_id = safe_id.trim_matches('-');
+    let safe_id = if safe_id.is_empty() {
+        "cluster"
+    } else {
+        safe_id
+    };
+    let user_id = format!("{safe_id}-user");
+
+    let q = |val: &str| serde_json::to_string(val).unwrap_or_else(|_| format!("\"{val}\""));
+
+    let mut yaml = String::new();
+    yaml.push_str("apiVersion: v1\nkind: Config\n");
+    yaml.push_str(&format!("current-context: {}\n", q(safe_id)));
+    yaml.push_str("clusters:\n");
+    yaml.push_str(&format!("  - name: {}\n    cluster:\n", q(safe_id)));
+    yaml.push_str(&format!("      server: {}\n", q(server)));
+
+    if config.insecure_skip_tls_verify {
+        yaml.push_str("      insecure-skip-tls-verify: true\n");
+    } else if let Some(ca) = config.ca_cert.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let b64 = normalize_base64_pem(ca);
+        yaml.push_str(&format!("      certificate-authority-data: {}\n", q(&b64)));
+    }
+
+    yaml.push_str("contexts:\n");
+    yaml.push_str(&format!("  - name: {}\n    context:\n", q(safe_id)));
+    yaml.push_str(&format!("      cluster: {}\n", q(safe_id)));
+    yaml.push_str(&format!("      user: {}\n", q(&user_id)));
+    if let Some(ns) = config
+        .default_namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        yaml.push_str(&format!("      namespace: {}\n", q(ns)));
+    }
+
+    yaml.push_str("users:\n");
+    yaml.push_str(&format!("  - name: {}\n    user:\n", q(&user_id)));
+    match config.auth_type.trim() {
+        "token" => {
+            let token = config
+                .token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "请输入 Bearer Token".to_string())?;
+            yaml.push_str(&format!("      token: {}\n", q(token)));
+        }
+        "client_cert" => {
+            let cert = config
+                .client_cert
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "请输入客户端证书（PEM 或 Base64）".to_string())?;
+            let key = config
+                .client_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "请输入客户端私钥（PEM 或 Base64）".to_string())?;
+            yaml.push_str(&format!(
+                "      client-certificate-data: {}\n",
+                q(&normalize_base64_pem(cert))
+            ));
+            yaml.push_str(&format!(
+                "      client-key-data: {}\n",
+                q(&normalize_base64_pem(key))
+            ));
+        }
+        other => return Err(format!("不支持的认证方式：{other}")),
+    }
+
+    Ok(yaml)
+}
+
+fn normalize_base64_pem(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains("-----BEGIN") {
+        encode_base64(trimmed.as_bytes())
+    } else {
+        let stripped: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+        stripped
+    }
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 pub async fn validate_kubeconfig_yaml(
     binary_path: Option<&Path>,
     yaml: &str,
@@ -585,5 +730,45 @@ mod tests {
         assert_eq!(items[0].server.as_deref(), Some("https://prod.example.com:6443"));
         assert_eq!(items[1].context_name, "dev");
         assert_eq!(items[1].default_namespace.as_deref(), Some("app"));
+    }
+
+    #[test]
+    fn builds_manual_kubeconfig_yaml_for_token_and_pem_cert() {
+        let token_yaml = build_kubeconfig_yaml(
+            "prod-cluster",
+            &ManualClusterConfig {
+                server: "https://10.0.0.1:6443".into(),
+                auth_type: "token".into(),
+                token: Some("sec-token".into()),
+                client_cert: None,
+                client_key: None,
+                ca_cert: None,
+                insecure_skip_tls_verify: true,
+                default_namespace: Some("app".into()),
+            },
+        )
+        .unwrap();
+        assert!(token_yaml.contains("insecure-skip-tls-verify: true"));
+        assert!(token_yaml.contains("token: \"sec-token\""));
+        assert!(token_yaml.contains("namespace: \"app\""));
+
+        let cert_yaml = build_kubeconfig_yaml(
+            "cert-cluster",
+            &ManualClusterConfig {
+                server: "https://10.0.0.2:6443".into(),
+                auth_type: "client_cert".into(),
+                token: None,
+                client_cert: Some("-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----".into()),
+                client_key: Some("-----BEGIN PRIVATE KEY-----\nXYZ\n-----END PRIVATE KEY-----".into()),
+                ca_cert: Some("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----".into()),
+                insecure_skip_tls_verify: false,
+                default_namespace: None,
+            },
+        )
+        .unwrap();
+        assert!(cert_yaml.contains("certificate-authority-data:"));
+        assert!(cert_yaml.contains("client-certificate-data:"));
+        assert!(cert_yaml.contains("client-key-data:"));
+        assert!(!cert_yaml.contains("-----BEGIN"));
     }
 }

@@ -41,6 +41,7 @@ pub fn run() {
             kubeconfig::inspect_kubeconfig_file,
             kubeconfig::import_clusters,
             kubeconfig::add_cluster_from_yaml,
+            kubeconfig::add_cluster_manual,
             kubeconfig::get_kubeconfig_yaml,
             kubeconfig::update_kubeconfig,
             kubeconfig::activate_kubeconfig,
