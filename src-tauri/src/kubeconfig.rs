@@ -36,6 +36,7 @@ pub async fn add_kubeconfig(
     path: String,
 ) -> Result<AppPreferences, String> {
     let name = profile_name(name)?;
+    let path = path.trim().to_string();
     let _source = state.source_lock.write().await;
     let mut next = state.prefs.lock().await.clone();
     if next.kubeconfigs.iter().any(|profile| profile.path == path) {

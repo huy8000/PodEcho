@@ -165,6 +165,7 @@ interface SettingsStoreState extends PersistedSettings {
   resetLogStyle: () => void;
   openSettings: (tab?: SettingsTab) => void;
   openKubeconfigEditor: () => void;
+  consumeKubeconfigEditorRequest: () => void;
   closeSettings: () => void;
 }
 
@@ -242,6 +243,7 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     set((s) => ({
       settingsOpen: true,
       settingsTab: tab ?? s.settingsTab,
+      kubeconfigEditorRequest: 0,
     })),
   openKubeconfigEditor: () =>
     set((state) => ({
@@ -249,5 +251,6 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
       settingsTab: "kubeconfig",
       kubeconfigEditorRequest: state.kubeconfigEditorRequest + 1,
     })),
-  closeSettings: () => set({ settingsOpen: false }),
+  consumeKubeconfigEditorRequest: () => set({ kubeconfigEditorRequest: 0 }),
+  closeSettings: () => set({ settingsOpen: false, kubeconfigEditorRequest: 0 }),
 }));

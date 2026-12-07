@@ -252,9 +252,15 @@ pub async fn delete_pod_for_restart(
     Ok(())
 }
 
+#[derive(Default)]
+struct RolloutTrackerState {
+    epoch: u64,
+    active_cancel: Option<CancellationToken>,
+    active_task: Option<JoinHandle<()>>,
+}
+
 pub struct RolloutTracker {
-    active_cancel: Mutex<Option<CancellationToken>>,
-    active_task: Mutex<Option<JoinHandle<()>>>,
+    state: Mutex<RolloutTrackerState>,
     counter: AtomicU64,
 }
 
@@ -267,19 +273,36 @@ impl Default for RolloutTracker {
 impl RolloutTracker {
     pub fn new() -> Self {
         Self {
-            active_cancel: Mutex::new(None),
-            active_task: Mutex::new(None),
+            state: Mutex::new(RolloutTrackerState::default()),
             counter: AtomicU64::new(1),
         }
     }
 
-    pub async fn stop(&self) {
-        if let Some(cancel) = self.active_cancel.lock().await.take() {
+    async fn stop_inner(&self) -> u64 {
+        let (epoch, cancel, handle) = {
+            let mut guard = self.state.lock().await;
+            guard.epoch = guard.epoch.wrapping_add(1);
+            (
+                guard.epoch,
+                guard.active_cancel.take(),
+                guard.active_task.take(),
+            )
+        };
+        if let Some(cancel) = cancel {
             cancel.cancel();
         }
-        if let Some(handle) = self.active_task.lock().await.take() {
+        if let Some(handle) = handle {
             let _ = handle.await;
         }
+        epoch
+    }
+
+    pub async fn stop(&self) {
+        let _ = self.stop_inner().await;
+    }
+
+    async fn is_epoch_current(&self, expected: u64) -> bool {
+        self.state.lock().await.epoch == expected
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -296,7 +319,7 @@ impl RolloutTracker {
     where
         F: Fn(RolloutProgressEvent) + Send + Sync + 'static,
     {
-        self.stop().await;
+        let my_epoch = self.stop_inner().await;
 
         let env = resolve_environment(&options).await?;
         let target = KubectlTarget::namespaced(&context, &namespace);
@@ -317,6 +340,10 @@ impl RolloutTracker {
         let known_pod_uids: HashSet<String> =
             before_pods.iter().map(|p| p.metadata.uid.clone()).collect();
 
+        if !self.is_epoch_current(my_epoch).await {
+            return Ok(0);
+        }
+
         // 2. 执行 rollout restart
         run_command(
             &env,
@@ -328,19 +355,12 @@ impl RolloutTracker {
         )
         .await?;
 
-        let rollout_id = self.counter.fetch_add(1, Ordering::SeqCst);
-
-        // 3. 在日志流中插入重启分界线，并开启 rollout guard 防止旧 Pod 退出关闭会话
-        stream_manager.set_rollout_guard(true).await;
-        stream_manager
-            .insert_restart_boundary(format!(
-                "Deployment/{deployment_name} 滚动重启已触发 · 自动接续新副本日志"
-            ))
-            .await;
-
-        // 4. 锁定本次触发产生的 target_generation 与 target_revision
+        // 3. 锁定本次触发产生的 target_generation 与 target_revision
         let mut after_dep = get_deployment(&env, &target, &deployment_name).await?;
         for _ in 0..3 {
+            if !self.is_epoch_current(my_epoch).await {
+                return Ok(0);
+            }
             if after_dep.metadata.generation.unwrap_or(0) > prev_generation {
                 break;
             }
@@ -368,31 +388,55 @@ impl RolloutTracker {
             desired_replicas,
             deadline_secs,
         };
+        let rollout_id = self.counter.fetch_add(1, Ordering::SeqCst);
 
-        emit(RolloutProgressEvent {
-            rollout_id,
-            context: context.clone(),
-            namespace: namespace.clone(),
-            deployment_name: deployment_name.clone(),
-            phase: RolloutPhase::Initiated,
-            desired_replicas,
-            updated_replicas: after_dep.status.updated_replicas.unwrap_or(0),
-            ready_replicas: after_dep.status.ready_replicas.unwrap_or(0),
-            available_replicas: after_dep.status.available_replicas.unwrap_or(0),
-            old_replicas: after_dep
-                .status
-                .replicas
-                .unwrap_or(0)
-                .saturating_sub(after_dep.status.updated_replicas.unwrap_or(0)),
-            new_pod_names: Vec::new(),
-            message: "重启已发起，正在等待新副本创建".to_string(),
-            finished: false,
-        });
+        let mut guard = self.state.lock().await;
+        if guard.epoch != my_epoch {
+            return Ok(0);
+        }
 
         let cancel = CancellationToken::new();
-        *self.active_cancel.lock().await = Some(cancel.clone());
+        guard.active_cancel = Some(cancel.clone());
 
+        let init_updated = after_dep.status.updated_replicas.unwrap_or(0);
+        let init_ready = after_dep.status.ready_replicas.unwrap_or(0);
+        let init_available = after_dep.status.available_replicas.unwrap_or(0);
+        let init_old = after_dep
+            .status
+            .replicas
+            .unwrap_or(0)
+            .saturating_sub(init_updated);
+
+        let dep_name_for_task = deployment_name.clone();
         let handle = tokio::spawn(async move {
+            if cancel.is_cancelled() {
+                return;
+            }
+
+            // 在日志流中插入重启分界线，并开启 rollout guard 防止旧 Pod 退出关闭会话
+            stream_manager.set_rollout_guard(true).await;
+            stream_manager
+                .insert_restart_boundary(format!(
+                    "Deployment/{dep_name_for_task} 滚动重启已触发 · 自动接续新副本日志"
+                ))
+                .await;
+
+            emit(RolloutProgressEvent {
+                rollout_id,
+                context: context.clone(),
+                namespace: namespace.clone(),
+                deployment_name: dep_name_for_task.clone(),
+                phase: RolloutPhase::Initiated,
+                desired_replicas,
+                updated_replicas: init_updated,
+                ready_replicas: init_ready,
+                available_replicas: init_available,
+                old_replicas: init_old,
+                new_pod_names: Vec::new(),
+                message: "重启已发起，正在等待新副本创建".to_string(),
+                finished: false,
+            });
+
             let started_at = Instant::now();
             let mut attached_pod_uids: HashSet<String> = HashSet::new();
             let mut discovered_new_pods: Vec<String> = Vec::new();
@@ -406,7 +450,7 @@ impl RolloutTracker {
                     _ = tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)) => {}
                 }
 
-                let dep = match get_deployment(&env, &target, &deployment_name).await {
+                let dep = match get_deployment(&env, &target, &dep_name_for_task).await {
                     Ok(d) => d,
                     Err(err) => {
                         stream_manager.set_rollout_guard(false).await;
@@ -504,7 +548,7 @@ impl RolloutTracker {
             }
         });
 
-        *self.active_task.lock().await = Some(handle);
+        guard.active_task = Some(handle);
         Ok(rollout_id)
     }
 }
@@ -728,5 +772,14 @@ mod tests {
         let dep2 = make_dep("dep-uid-1", 5, 5, 2, 2, 1, 1, 1);
         let (phase2, _) = evaluate_rollout(&b, &dep2, 300);
         assert_eq!(phase2, RolloutPhase::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn stop_bumps_epoch_and_invalidates_previous_epoch() {
+        let tracker = RolloutTracker::new();
+        let e1 = tracker.stop_inner().await;
+        assert!(tracker.is_epoch_current(e1).await);
+        tracker.stop().await;
+        assert!(!tracker.is_epoch_current(e1).await);
     }
 }

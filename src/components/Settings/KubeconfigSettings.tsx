@@ -33,6 +33,9 @@ export function KubeconfigSettings() {
   const editorRequest = useSettingsStore(
     (state) => state.kubeconfigEditorRequest,
   );
+  const consumeKubeconfigEditorRequest = useSettingsStore(
+    (state) => state.consumeKubeconfigEditorRequest,
+  );
   const closeSettings = useSettingsStore((state) => state.closeSettings);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [removeId, setRemoveId] = useState<number | null>(null);
@@ -47,7 +50,8 @@ export function KubeconfigSettings() {
     setDraft({ id: null, name: "", path: "", connectOnAdd: true });
     setRemoveId(null);
     setError(null);
-  }, [editorRequest]);
+    consumeKubeconfigEditorRequest();
+  }, [editorRequest, consumeKubeconfigEditorRequest]);
 
   const run = async (operation: () => Promise<void>) => {
     setWorking(true);
@@ -135,12 +139,13 @@ export function KubeconfigSettings() {
             }
             void run(async () => {
               const scrollTop = requestCurrentScrollTop();
-              const updated = await addKubeconfig(name, path);
+              const trimmedPath = path.trim();
+              const updated = await addKubeconfig(name, trimmedPath);
               apply(updated, scrollTop);
               setDraft(null);
               if (connectOnAdd) {
                 const added = updated.kubeconfigs.find(
-                  (profile) => profile.path === path,
+                  (profile) => profile.path === trimmedPath,
                 );
                 if (added) await switchKubeconfig(added.id, scrollTop);
                 closeSettings();

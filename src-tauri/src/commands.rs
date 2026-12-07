@@ -415,6 +415,7 @@ pub async fn trigger_deployment_rollout_restart(
 ) -> Result<u64, KubectlError> {
     let _source = state.source_guard(source_id).await?;
     let options = state.kubectl_options().await;
+    drop(_source);
     let stream_manager = Arc::clone(&state.stream_manager);
     state
         .rollout_tracker
@@ -473,6 +474,7 @@ pub async fn restart_pod_direct(
 ) -> Result<(), KubectlError> {
     let _source = state.source_guard(source_id).await?;
     let options = state.kubectl_options().await;
+    drop(_source);
     core_delete_pod_for_restart(&options, &context, &namespace, &pod_name).await
 }
 
