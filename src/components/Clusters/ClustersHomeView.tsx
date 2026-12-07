@@ -35,7 +35,6 @@ export function ClustersHomeView() {
   const [error, setError] = useState<string | null>(null);
 
   const profiles = preferences?.kubeconfigs ?? [];
-  const lastActiveId = preferences?.activeKubeconfigId ?? null;
 
   const groups = useMemo(() => {
     const set = new Set<string>();
@@ -148,9 +147,6 @@ export function ClustersHomeView() {
               <h1 className="mt-4 text-base font-semibold text-[var(--text-primary)]">
                 {t("kubeconfig.emptyTitle")}
               </h1>
-              <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                {t("kubeconfig.emptyDesc")}
-              </p>
 
               <div className="mt-6 flex flex-col gap-2">
                 <button
@@ -245,7 +241,6 @@ export function ClustersHomeView() {
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                 {filtered.map((profile) => {
                   const isOpening = switching?.id === profile.id;
-                  const isLastOpened = profile.id === lastActiveId;
                   const isConfirmingDelete = confirmDeleteId === profile.id;
                   const isDeleting = deletingId === profile.id;
 
@@ -256,13 +251,7 @@ export function ClustersHomeView() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <div
-                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                              isLastOpened
-                                ? "bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                                : "bg-[var(--bg-window)] text-[var(--text-secondary)]"
-                            }`}
-                          >
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-window)] text-[var(--text-secondary)]">
                             <Server className="h-4 w-4" />
                           </div>
                           <div className="min-w-0">
@@ -272,18 +261,11 @@ export function ClustersHomeView() {
                             >
                               {profile.name}
                             </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                              {profile.group && (
-                                <span className="rounded bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
-                                  {profile.group}
-                                </span>
-                              )}
-                              {isLastOpened && (
-                                <span className="rounded bg-[var(--bg-selected)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-accent)]">
-                                  {t("home.lastOpened")}
-                                </span>
-                              )}
-                            </div>
+                            {profile.group && (
+                              <span className="mt-0.5 inline-block rounded bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                                {profile.group}
+                              </span>
+                            )}
                           </div>
                         </div>
 

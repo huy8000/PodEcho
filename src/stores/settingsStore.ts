@@ -11,7 +11,7 @@ export type LogFontPreset =
   | "fira"
   | "menlo"
   | "custom";
-export type SettingsTab = "general" | "log_style" | "clusters" | "environment";
+export type SettingsTab = "general" | "log_style" | "clusters";
 export type ClusterDialogMode =
   | { kind: "add"; initialImport?: "system" | "file" }
   | { kind: "edit"; profile: KubeconfigProfile }
@@ -20,6 +20,7 @@ export type ClusterDialogMode =
 export interface PersistedSettings {
   themeMode: ThemeMode;
   language: LanguageMode;
+  autoOpenLastCluster: boolean;
   logFontPreset: LogFontPreset;
   logCustomFont: string;
   logFontSize: number;
@@ -34,6 +35,7 @@ const STORAGE_KEY = "podecho.settings.v1";
 const DEFAULT_SETTINGS: PersistedSettings = {
   themeMode: "system",
   language: "system",
+  autoOpenLastCluster: false,
   logFontPreset: "system",
   logCustomFont: "",
   logFontSize: 12,
@@ -69,6 +71,10 @@ function loadSettings(): PersistedSettings {
         parsed.language === "system"
           ? parsed.language
           : DEFAULT_SETTINGS.language,
+      autoOpenLastCluster:
+        typeof parsed.autoOpenLastCluster === "boolean"
+          ? parsed.autoOpenLastCluster
+          : DEFAULT_SETTINGS.autoOpenLastCluster,
       logFontPreset:
         parsed.logFontPreset === "system" ||
         parsed.logFontPreset === "sf-mono" ||
@@ -160,6 +166,7 @@ interface SettingsStoreState extends PersistedSettings {
 
   setThemeMode: (mode: ThemeMode) => void;
   setLanguage: (lang: LanguageMode) => void;
+  setAutoOpenLastCluster: (autoOpen: boolean) => void;
   setLogFontPreset: (preset: LogFontPreset) => void;
   setLogCustomFont: (font: string) => void;
   setLogFontSize: (size: number) => void;
@@ -180,6 +187,7 @@ function persistSnapshot(state: PersistedSettings) {
   saveSettings({
     themeMode: state.themeMode,
     language: state.language,
+    autoOpenLastCluster: state.autoOpenLastCluster,
     logFontPreset: state.logFontPreset,
     logCustomFont: state.logCustomFont,
     logFontSize: state.logFontSize,
@@ -202,6 +210,10 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   },
   setLanguage: (language) => {
     set({ language });
+    persistSnapshot(get());
+  },
+  setAutoOpenLastCluster: (autoOpenLastCluster) => {
+    set({ autoOpenLastCluster });
     persistSnapshot(get());
   },
   setLogFontPreset: (logFontPreset) => {

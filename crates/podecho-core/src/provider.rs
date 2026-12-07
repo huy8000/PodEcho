@@ -88,6 +88,33 @@ impl KubectlProvider {
         )
         .await
     }
+
+    pub async fn export_parsed_kubeconfig(
+        &self,
+        context_name: &str,
+    ) -> Result<ParsedClusterConfig, KubectlError> {
+        let env = resolve_environment(&self.options).await?;
+        let target = KubectlTarget::cluster_scoped(context_name);
+        let (yaml, raw_json) = tokio::try_join!(
+            run_command(
+                &env,
+                Some(&target),
+                &["config", "view", "--raw", "--flatten", "--minify"],
+                Duration::from_secs(10),
+                "kubeconfig",
+                "view",
+            ),
+            run_command(
+                &env,
+                Some(&target),
+                &["config", "view", "--raw", "--flatten", "--minify", "-o", "json"],
+                Duration::from_secs(10),
+                "kubeconfig",
+                "view",
+            )
+        )?;
+        parse_single_kubeconfig_json(&raw_json, yaml)
+    }
 }
 
 impl ClusterProvider for KubectlProvider {
@@ -397,6 +424,28 @@ pub struct ImportableCluster {
     pub is_current: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedClusterConfig {
+    pub context_name: String,
+    pub server: String,
+    pub auth_type: Option<String>,
+    pub token: Option<String>,
+    pub client_cert: Option<String>,
+    pub client_key: Option<String>,
+    pub ca_cert: Option<String>,
+    pub insecure_skip_tls_verify: bool,
+    pub default_namespace: Option<String>,
+    pub yaml: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterTestResult {
+    pub server_version: Option<String>,
+    pub latency_ms: u64,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct RawKubeConfig {
@@ -405,6 +454,8 @@ struct RawKubeConfig {
     clusters: Vec<RawNamedCluster>,
     #[serde(default)]
     contexts: Vec<RawNamedContext>,
+    #[serde(default)]
+    users: Vec<RawNamedUser>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -415,8 +466,12 @@ struct RawNamedCluster {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 struct RawClusterEntry {
     server: Option<String>,
+    certificate_authority_data: Option<String>,
+    #[serde(default)]
+    insecure_skip_tls_verify: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -432,6 +487,88 @@ struct RawContextEntry {
     #[serde(default)]
     user: String,
     namespace: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawNamedUser {
+    name: String,
+    #[serde(default)]
+    user: RawUserEntry,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct RawUserEntry {
+    token: Option<String>,
+    client_certificate_data: Option<String>,
+    client_key_data: Option<String>,
+}
+
+pub fn parse_single_kubeconfig_json(
+    raw_json: &str,
+    yaml: String,
+) -> Result<ParsedClusterConfig, KubectlError> {
+    let cfg: RawKubeConfig =
+        serde_json::from_str(raw_json).map_err(|e| KubectlError::CommandFailed {
+            exit_code: None,
+            detail: format!("解析 kubeconfig JSON 失败: {e}"),
+        })?;
+    let current = cfg.current_context.unwrap_or_default();
+    let ctx = cfg
+        .contexts
+        .iter()
+        .find(|c| c.name == current)
+        .or_else(|| cfg.contexts.first())
+        .ok_or_else(|| KubectlError::CommandFailed {
+            exit_code: None,
+            detail: "kubeconfig 中未包含可用 Context".to_string(),
+        })?;
+
+    let cluster = cfg
+        .clusters
+        .iter()
+        .find(|c| c.name == ctx.context.cluster)
+        .or_else(|| cfg.clusters.first());
+    let user = cfg
+        .users
+        .iter()
+        .find(|u| u.name == ctx.context.user)
+        .or_else(|| cfg.users.first());
+
+    let token = user
+        .and_then(|u| u.user.token.clone())
+        .filter(|s| !s.trim().is_empty());
+    let client_cert = user
+        .and_then(|u| u.user.client_certificate_data.clone())
+        .filter(|s| !s.trim().is_empty());
+    let client_key = user
+        .and_then(|u| u.user.client_key_data.clone())
+        .filter(|s| !s.trim().is_empty());
+
+    let auth_type = if token.is_some() {
+        Some("token".to_string())
+    } else if client_cert.is_some() && client_key.is_some() {
+        Some("client_cert".to_string())
+    } else {
+        None
+    };
+
+    Ok(ParsedClusterConfig {
+        context_name: ctx.name.clone(),
+        server: cluster
+            .and_then(|c| c.cluster.server.clone())
+            .unwrap_or_default(),
+        auth_type,
+        token,
+        client_cert,
+        client_key,
+        ca_cert: cluster
+            .and_then(|c| c.cluster.certificate_authority_data.clone())
+            .filter(|s| !s.trim().is_empty()),
+        insecure_skip_tls_verify: cluster.is_some_and(|c| c.cluster.insecure_skip_tls_verify),
+        default_namespace: ctx.context.namespace.clone().filter(|s| !s.trim().is_empty()),
+        yaml,
+    })
 }
 
 pub fn parse_kubeconfig_importables(raw_json: &str) -> Result<Vec<ImportableCluster>, KubectlError> {
@@ -669,6 +806,75 @@ pub async fn validate_kubeconfig_yaml(
         .ok_or_else(|| "此 kubeconfig YAML 中未包含任何可用 Context".to_string())
 }
 
+pub async fn inspect_yaml_parsed(
+    binary_path: Option<&Path>,
+    yaml: &str,
+) -> Result<ParsedClusterConfig, String> {
+    use std::io::Write;
+    let mut tmp =
+        tempfile::NamedTempFile::new().map_err(|e| format!("创建临时校验文件失败: {e}"))?;
+    tmp.write_all(yaml.as_bytes())
+        .map_err(|e| format!("写入临时校验文件失败: {e}"))?;
+    let options = KubectlOptions {
+        binary_path: binary_path.map(Path::to_path_buf),
+        kubeconfig_path: Some(tmp.path().to_path_buf()),
+    };
+    let env = resolve_environment(&options)
+        .await
+        .map_err(|err| err.to_string())?;
+    let raw_json = run_command(
+        &env,
+        None,
+        &["config", "view", "--raw", "--flatten", "--minify", "-o", "json"],
+        Duration::from_secs(6),
+        "kubeconfig",
+        "view",
+    )
+    .await
+    .map_err(|err| format!("YAML 解析失败：{err}"))?;
+    parse_single_kubeconfig_json(&raw_json, yaml.to_string()).map_err(|err| err.to_string())
+}
+
+pub async fn test_kubeconfig_connection(
+    binary_path: Option<&Path>,
+    yaml: &str,
+) -> Result<ClusterTestResult, String> {
+    use std::io::Write;
+    let mut tmp =
+        tempfile::NamedTempFile::new().map_err(|e| format!("创建临时校验文件失败: {e}"))?;
+    tmp.write_all(yaml.as_bytes())
+        .map_err(|e| format!("写入临时校验文件失败: {e}"))?;
+    let options = KubectlOptions {
+        binary_path: binary_path.map(Path::to_path_buf),
+        kubeconfig_path: Some(tmp.path().to_path_buf()),
+    };
+    let env = resolve_environment(&options)
+        .await
+        .map_err(|err| err.to_string())?;
+    let started = std::time::Instant::now();
+    let raw = run_command(
+        &env,
+        None,
+        &["version", "-o", "json"],
+        Duration::from_secs(8),
+        "cluster",
+        "connect",
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let server_version = parsed
+        .get("serverVersion")
+        .and_then(|sv| sv.get("gitVersion"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    Ok(ClusterTestResult {
+        server_version,
+        latency_ms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,5 +976,41 @@ mod tests {
         assert!(cert_yaml.contains("client-certificate-data:"));
         assert!(cert_yaml.contains("client-key-data:"));
         assert!(!cert_yaml.contains("-----BEGIN"));
+    }
+
+    #[test]
+    fn parses_single_kubeconfig_json_for_manual_form_prefill() {
+        let json = r#"{
+          "current-context": "prod",
+          "clusters": [
+            {
+              "name": "prod-c",
+              "cluster": {
+                "server": "https://prod.example.com:6443",
+                "certificate-authority-data": "Q0E="
+              }
+            }
+          ],
+          "contexts": [
+            {
+              "name": "prod",
+              "context": { "cluster": "prod-c", "user": "prod-u", "namespace": "ops" }
+            }
+          ],
+          "users": [
+            {
+              "name": "prod-u",
+              "user": { "client-certificate-data": "Q0VSVA==", "client-key-data": "S0VZ" }
+            }
+          ]
+        }"#;
+        let parsed = parse_single_kubeconfig_json(json, "apiVersion: v1".into()).unwrap();
+        assert_eq!(parsed.context_name, "prod");
+        assert_eq!(parsed.server, "https://prod.example.com:6443");
+        assert_eq!(parsed.auth_type.as_deref(), Some("client_cert"));
+        assert_eq!(parsed.client_cert.as_deref(), Some("Q0VSVA=="));
+        assert_eq!(parsed.client_key.as_deref(), Some("S0VZ"));
+        assert_eq!(parsed.ca_cert.as_deref(), Some("Q0E="));
+        assert_eq!(parsed.default_namespace.as_deref(), Some("ops"));
     }
 }

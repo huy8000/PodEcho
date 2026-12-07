@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use podecho_core::env::KubectlOptions;
 use podecho_core::provider::{
-    ClusterProvider, ImportableCluster, KubectlProvider, ManualClusterConfig,
-    build_kubeconfig_yaml, validate_kubeconfig_yaml,
+    ClusterProvider, ClusterTestResult, ImportableCluster, KubectlProvider, ManualClusterConfig,
+    ParsedClusterConfig, build_kubeconfig_yaml, inspect_yaml_parsed, test_kubeconfig_connection,
+    validate_kubeconfig_yaml,
 };
 use podecho_core::state::{
     AppPreferences, read_managed_kubeconfig_yaml, remove_managed_kubeconfig_file,
@@ -262,6 +263,79 @@ pub async fn get_kubeconfig_yaml(state: State<'_, AppState>, id: u64) -> Result<
             .ok_or_else(|| "找不到该集群配置".to_string())?
     };
     read_managed_kubeconfig_yaml(&path)
+}
+
+#[tauri::command]
+pub async fn export_cluster_preview(
+    state: State<'_, AppState>,
+    source_path: Option<String>,
+    context_name: String,
+) -> Result<ParsedClusterConfig, String> {
+    let ctx = context_name.trim().to_string();
+    if ctx.is_empty() {
+        return Err("Context 名称不能为空".into());
+    }
+    let source_kubeconfig = match source_path {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            let p = Path::new(&trimmed);
+            if !p.is_absolute() || !p.is_file() {
+                return Err("请选择可读取的 kubeconfig 文件，或输入其绝对路径".into());
+            }
+            Some(PathBuf::from(trimmed))
+        }
+        None => None,
+    };
+    let binary_path = custom_kubectl_path(&state).await;
+    let provider = KubectlProvider::new(KubectlOptions {
+        binary_path,
+        kubeconfig_path: source_kubeconfig,
+    });
+    provider
+        .export_parsed_kubeconfig(&ctx)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_kubeconfig_detail(
+    state: State<'_, AppState>,
+    id: u64,
+) -> Result<ParsedClusterConfig, String> {
+    let path = {
+        let prefs = state.prefs.lock().await;
+        prefs
+            .kubeconfigs
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| PathBuf::from(&p.path))
+            .ok_or_else(|| "找不到该集群配置".to_string())?
+    };
+    let yaml = read_managed_kubeconfig_yaml(&path)?;
+    let binary_path = custom_kubectl_path(&state).await;
+    inspect_yaml_parsed(binary_path.as_deref(), &yaml).await
+}
+
+#[tauri::command]
+pub async fn test_cluster_connection(
+    state: State<'_, AppState>,
+    name: Option<String>,
+    yaml: Option<String>,
+    manual_config: Option<ManualClusterConfig>,
+) -> Result<ClusterTestResult, String> {
+    let content = if let Some(cfg) = manual_config {
+        build_kubeconfig_yaml(name.as_deref().unwrap_or("cluster"), &cfg)?
+    } else if let Some(raw) = yaml {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("请先填写 kubeconfig YAML 或连接信息".into());
+        }
+        trimmed
+    } else {
+        return Err("请先填写连接配置".into());
+    };
+    let binary_path = custom_kubectl_path(&state).await;
+    test_kubeconfig_connection(binary_path.as_deref(), &content).await
 }
 
 #[allow(clippy::too_many_arguments)]

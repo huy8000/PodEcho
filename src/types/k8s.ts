@@ -54,6 +54,24 @@ export interface ManualClusterConfig {
   defaultNamespace?: string | null;
 }
 
+export interface ParsedClusterConfig {
+  contextName: string;
+  server: string;
+  authType: "token" | "client_cert" | null;
+  token: string | null;
+  clientCert: string | null;
+  clientKey: string | null;
+  caCert: string | null;
+  insecureSkipTlsVerify: boolean;
+  defaultNamespace: string | null;
+  yaml: string;
+}
+
+export interface ClusterTestResult {
+  serverVersion: string | null;
+  latencyMs: number;
+}
+
 export interface AppPreferences {
   lastContext: string | null;
   lastNamespaceByContext: Record<string, string>;

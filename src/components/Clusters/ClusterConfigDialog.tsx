@@ -1,19 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FolderOpen, Import, LoaderCircle, X } from "lucide-react";
+import {
+  CheckCircle2,
+  FolderOpen,
+  Import,
+  LoaderCircle,
+  Wifi,
+  X,
+} from "lucide-react";
 import {
   addClusterFromYaml,
   addClusterManual,
   chooseKubeconfigFile,
-  getKubeconfigYaml,
+  exportClusterPreview,
+  getKubeconfigDetail,
   importClusters,
   inspectKubeconfigFile,
   inspectSystemKubeconfig,
+  testClusterConnection,
   updateKubeconfig,
 } from "../../api/tauri";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import { useSettingsStore } from "../../stores/settingsStore";
-import type { ImportableCluster } from "../../types/k8s";
+import type { ImportableCluster, ParsedClusterConfig } from "../../types/k8s";
 import { requestCurrentScrollTop } from "../Workbench/logScroll";
 
 type ImportItem = ImportableCluster & {
@@ -26,8 +35,10 @@ type ImportDraft = {
   items: ImportItem[];
 };
 
-const inputCls =
-  "w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]";
+const fieldCls =
+  "h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]";
+const textareaCls =
+  "scroller font-mono-log w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]";
 
 export function ClusterConfigDialog() {
   const { t } = useI18n();
@@ -41,6 +52,11 @@ export function ClusterConfigDialog() {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   const [working, setWorking] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Shared metadata
@@ -48,13 +64,14 @@ export function ClusterConfigDialog() {
   const [group, setGroup] = useState("");
   const [note, setNote] = useState("");
 
-  // Config mode: yaml vs manual, or inline import selection
-  const [configMode, setConfigMode] = useState<"yaml" | "manual">("yaml");
+  // Mode & import state
+  const [configMode, setConfigMode] = useState<"manual" | "yaml">("manual");
   const [importDraft, setImportDraft] = useState<ImportDraft | null>(null);
 
   // YAML state
   const [yaml, setYaml] = useState("");
   const [initialYaml, setInitialYaml] = useState("");
+  const [yamlTouched, setYamlTouched] = useState(false);
 
   // Manual state
   const [server, setServer] = useState("");
@@ -67,57 +84,118 @@ export function ClusterConfigDialog() {
   const [defaultNs, setDefaultNs] = useState("");
   const [manualTouched, setManualTouched] = useState(false);
 
-  const groupSuggestions = [
-    t("clusterForm.groupDev"),
-    t("clusterForm.groupTest"),
-    t("clusterForm.groupProd"),
-  ];
+  const applyParsedDetail = useCallback(
+    (
+      parsed: ParsedClusterConfig,
+      opts?: { fillNameIfEmpty?: boolean; markModified?: boolean },
+    ) => {
+      if (opts?.fillNameIfEmpty) {
+        setName((cur) => cur.trim() || parsed.contextName);
+      }
+      setServer(parsed.server);
+      setAuthType(parsed.authType === "client_cert" ? "client_cert" : "token");
+      setToken(parsed.token ?? "");
+      setClientCert(parsed.clientCert ?? "");
+      setClientKey(parsed.clientKey ?? "");
+      setCaCert(parsed.caCert ?? "");
+      setInsecureSkipTls(parsed.insecureSkipTlsVerify);
+      setDefaultNs(parsed.defaultNamespace ?? "");
+      setYaml(parsed.yaml);
+      setConfigMode(parsed.authType ? "manual" : "yaml");
+      setImportDraft(null);
+      setTestResult(null);
 
-  const loadSystemImport = useCallback(async (cancelled?: () => boolean) => {
-    setWorking(true);
-    setError(null);
-    try {
-      const discovered = await inspectSystemKubeconfig();
-      if (cancelled?.()) return;
+      if (opts?.markModified) {
+        setManualTouched(true);
+        setYamlTouched(true);
+      } else {
+        setInitialYaml(parsed.yaml);
+        setManualTouched(false);
+        setYamlTouched(false);
+      }
+    },
+    [],
+  );
+
+  const handleImportSource = useCallback(
+    async (
+      sourcePath: string | null,
+      discovered: ImportableCluster[],
+      cancelled?: () => boolean,
+    ) => {
+      if (discovered.length === 1) {
+        const parsed = await exportClusterPreview(
+          sourcePath,
+          discovered[0].contextName,
+        );
+        if (cancelled?.()) return;
+        applyParsedDetail(parsed, { fillNameIfEmpty: true, markModified: true });
+        return;
+      }
       setImportDraft({
-        sourcePath: null,
+        sourcePath,
         items: discovered.map((item) => ({
           ...item,
           selected: true,
           displayName: item.contextName,
         })),
       });
-    } catch (reason) {
-      if (!cancelled?.()) {
-        setError(reason instanceof Error ? reason.message : String(reason));
+    },
+    [applyParsedDetail],
+  );
+
+  const loadSystemImport = useCallback(
+    async (cancelled?: () => boolean) => {
+      setWorking(true);
+      setError(null);
+      setTestResult(null);
+      try {
+        const discovered = await inspectSystemKubeconfig();
+        if (cancelled?.()) return;
+        await handleImportSource(null, discovered, cancelled);
+      } catch (reason) {
+        if (!cancelled?.()) {
+          setError(reason instanceof Error ? reason.message : String(reason));
+        }
+      } finally {
+        if (!cancelled?.()) setWorking(false);
       }
-    } finally {
-      if (!cancelled?.()) setWorking(false);
-    }
-  }, []);
+    },
+    [handleImportSource],
+  );
 
   const loadFileImport = useCallback(async () => {
     setWorking(true);
     setError(null);
+    setTestResult(null);
     try {
       const picked = await chooseKubeconfigFile();
       if (!picked) return;
       const discovered = await inspectKubeconfigFile(picked);
-      // If only 1 context and user is in YAML mode, or multi-context: show inline import selector
-      setImportDraft({
-        sourcePath: picked,
-        items: discovered.map((item) => ({
-          ...item,
-          selected: true,
-          displayName: item.contextName,
-        })),
-      });
+      await handleImportSource(picked, discovered);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setWorking(false);
     }
-  }, []);
+  }, [handleImportSource]);
+
+  const fillOneFromPicker = async (contextName: string) => {
+    if (!importDraft || working) return;
+    setWorking(true);
+    setError(null);
+    try {
+      const parsed = await exportClusterPreview(
+        importDraft.sourcePath,
+        contextName,
+      );
+      applyParsedDetail(parsed, { fillNameIfEmpty: true, markModified: true });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setWorking(false);
+    }
+  };
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -132,8 +210,10 @@ export function ClusterConfigDialog() {
 
     let dead = false;
     setError(null);
+    setTestResult(null);
     setImportDraft(null);
     setManualTouched(false);
+    setYamlTouched(false);
     setServer("");
     setAuthType("token");
     setToken("");
@@ -149,7 +229,7 @@ export function ClusterConfigDialog() {
       setNote("");
       setYaml("");
       setInitialYaml("");
-      setConfigMode("yaml");
+      setConfigMode("manual");
       setWorking(false);
 
       if (clusterDialog.initialImport === "system") {
@@ -162,16 +242,16 @@ export function ClusterConfigDialog() {
       setName(profile.name);
       setGroup(profile.group ?? "");
       setNote(profile.note ?? "");
-      setServer(profile.server ?? "");
-      setConfigMode("yaml");
-      setWorking(true);
       setYaml("");
       setInitialYaml("");
-      void getKubeconfigYaml(profile.id)
-        .then((content) => {
+      setWorking(true);
+      void getKubeconfigDetail(profile.id)
+        .then((parsed) => {
           if (dead) return;
-          setYaml(content);
-          setInitialYaml(content);
+          applyParsedDetail(parsed, {
+            fillNameIfEmpty: false,
+            markModified: false,
+          });
         })
         .catch((reason) => {
           if (!dead) {
@@ -186,7 +266,7 @@ export function ClusterConfigDialog() {
     return () => {
       dead = true;
     };
-  }, [clusterDialog, loadFileImport, loadSystemImport]);
+  }, [applyParsedDetail, clusterDialog, loadFileImport, loadSystemImport]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDialogElement>) => {
     const dialog = dialogRef.current;
@@ -210,8 +290,20 @@ export function ClusterConfigDialog() {
   const selectedImportItems =
     importDraft?.items.filter((item) => item.selected) ?? [];
 
+  const manualFieldsValid =
+    server.trim().length > 0 &&
+    (authType === "token"
+      ? token.trim().length > 0
+      : clientCert.trim().length > 0 && clientKey.trim().length > 0);
+
+  const canTest =
+    !working &&
+    !testing &&
+    !importDraft &&
+    (configMode === "yaml" ? yaml.trim().length > 0 : manualFieldsValid);
+
   const canSubmit = (() => {
-    if (working) return false;
+    if (working || testing) return false;
     if (importDraft) {
       return (
         selectedImportItems.length > 0 &&
@@ -225,12 +317,49 @@ export function ClusterConfigDialog() {
     if (isEdit && !manualTouched) {
       return true;
     }
-    if (!server.trim()) return false;
-    if (authType === "token") {
-      return token.trim().length > 0;
-    }
-    return clientCert.trim().length > 0 && clientKey.trim().length > 0;
+    return manualFieldsValid;
   })();
+
+  const currentManualConfig = () => ({
+    server,
+    authType,
+    token: authType === "token" ? token : null,
+    clientCert: authType === "client_cert" ? clientCert : null,
+    clientKey: authType === "client_cert" ? clientKey : null,
+    caCert: caCert.trim() || null,
+    insecureSkipTlsVerify: insecureSkipTls,
+    defaultNamespace: defaultNs.trim() || null,
+  });
+
+  const handleTestConnection = async () => {
+    if (!canTest) return;
+    setTesting(true);
+    setTestResult(null);
+    setError(null);
+    try {
+      const res = await testClusterConnection(
+        configMode === "yaml"
+          ? { yaml }
+          : {
+              name: name.trim() || "cluster",
+              manualConfig: currentManualConfig(),
+            },
+      );
+      setTestResult({
+        ok: true,
+        message: res.serverVersion
+          ? `${t("clusterForm.testOk")} · ${res.serverVersion} · ${res.latencyMs}ms`
+          : `${t("clusterForm.testOk")} · ${res.latencyMs}ms`,
+      });
+    } catch (reason) {
+      setTestResult({
+        ok: false,
+        message: reason instanceof Error ? reason.message : String(reason),
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -264,16 +393,7 @@ export function ClusterConfigDialog() {
             ? await addClusterFromYaml(name, yaml, groupVal, noteVal)
             : await addClusterManual(
                 name,
-                {
-                  server,
-                  authType,
-                  token: authType === "token" ? token : null,
-                  clientCert: authType === "client_cert" ? clientCert : null,
-                  clientKey: authType === "client_cert" ? clientKey : null,
-                  caCert: caCert.trim() || null,
-                  insecureSkipTlsVerify: insecureSkipTls,
-                  defaultNamespace: defaultNs.trim() || null,
-                },
+                currentManualConfig(),
                 groupVal,
                 noteVal,
               );
@@ -282,26 +402,15 @@ export function ClusterConfigDialog() {
         return;
       }
 
-      // Edit mode
-      const yamlChanged = configMode === "yaml" && yaml !== initialYaml;
+      const yamlChanged =
+        configMode === "yaml" && yamlTouched && yaml !== initialYaml;
       const manualChanged = configMode === "manual" && manualTouched;
       const updated = await updateKubeconfig(clusterDialog.profile.id, {
         name,
         group: groupVal,
         note: noteVal,
         yaml: yamlChanged ? yaml : undefined,
-        manualConfig: manualChanged
-          ? {
-              server,
-              authType,
-              token: authType === "token" ? token : null,
-              clientCert: authType === "client_cert" ? clientCert : null,
-              clientKey: authType === "client_cert" ? clientKey : null,
-              caCert: caCert.trim() || null,
-              insecureSkipTlsVerify: insecureSkipTls,
-              defaultNamespace: defaultNs.trim() || null,
-            }
-          : undefined,
+        manualConfig: manualChanged ? currentManualConfig() : undefined,
       });
       const configChanged = yamlChanged || manualChanged;
       apply(
@@ -348,15 +457,15 @@ export function ClusterConfigDialog() {
           </button>
         </div>
 
-        {/* 统一表单主体 */}
+        {/* 表单主体 */}
         <div className="scroller max-h-[68vh] space-y-4 overflow-y-auto p-5 text-xs">
-          {/* 基本信息：名称、分组、备注 */}
+          {/* 基本信息 */}
           <div className="space-y-3">
             {!importDraft && (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <label
                   htmlFor="cluster-dialog-name"
-                  className="font-medium text-[var(--text-primary)]"
+                  className="block font-medium text-[var(--text-primary)]"
                 >
                   {t("kubeconfig.name")}
                 </label>
@@ -368,56 +477,35 @@ export function ClusterConfigDialog() {
                   maxLength={80}
                   disabled={working}
                   autoComplete="off"
-                  placeholder={t("clusterForm.namePlaceholder")}
                   onChange={(e) => setName(e.target.value)}
-                  className={inputCls}
+                  className={fieldCls}
                 />
               </div>
             )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="cluster-dialog-group"
-                    className="font-medium text-[var(--text-primary)]"
-                  >
-                    {t("clusterForm.group")}
-                  </label>
-                  <div className="flex items-center gap-1">
-                    {groupSuggestions.map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        disabled={working}
-                        onClick={() => setGroup(tag)}
-                        className={`rounded px-1.5 py-0.5 text-[10px] transition ${
-                          group === tag
-                            ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
-                            : "bg-[var(--bg-window)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {tag}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="cluster-dialog-group"
+                  className="block font-medium text-[var(--text-primary)]"
+                >
+                  {t("clusterForm.group")}
+                </label>
                 <input
                   id="cluster-dialog-group"
                   value={group}
                   maxLength={40}
                   disabled={working}
                   autoComplete="off"
-                  placeholder={t("clusterForm.groupPlaceholder")}
                   onChange={(e) => setGroup(e.target.value)}
-                  className={inputCls}
+                  className={fieldCls}
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <label
                   htmlFor="cluster-dialog-note"
-                  className="font-medium text-[var(--text-primary)]"
+                  className="block font-medium text-[var(--text-primary)]"
                 >
                   {t("clusterForm.note")}
                 </label>
@@ -427,9 +515,8 @@ export function ClusterConfigDialog() {
                   maxLength={200}
                   disabled={working}
                   autoComplete="off"
-                  placeholder={t("clusterForm.notePlaceholder")}
                   onChange={(e) => setNote(e.target.value)}
-                  className={inputCls}
+                  className={fieldCls}
                 />
               </div>
             </div>
@@ -437,40 +524,15 @@ export function ClusterConfigDialog() {
 
           <div className="border-t border-[var(--border-subtle)]" />
 
-          {/* 连接配置区（YAML / 手动填写 / 快速导入） */}
+          {/* 连接配置区 */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               {importDraft ? (
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-[var(--text-primary)]">
-                    {t("kubeconfig.importTitle")}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={working}
-                    onClick={() => {
-                      setImportDraft(null);
-                      setError(null);
-                    }}
-                    className="text-[11px] text-[var(--text-accent)] hover:underline"
-                  >
-                    {t("clusterForm.backToForm")}
-                  </button>
-                </div>
+                <span className="font-medium text-[var(--text-primary)]">
+                  {t("kubeconfig.importTitle")}
+                </span>
               ) : (
                 <div className="flex h-7 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    disabled={working}
-                    onClick={() => setConfigMode("yaml")}
-                    className={`rounded-md px-2.5 py-0.5 transition ${
-                      configMode === "yaml"
-                        ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {t("clusterForm.modeYaml")}
-                  </button>
                   <button
                     type="button"
                     disabled={working}
@@ -482,6 +544,18 @@ export function ClusterConfigDialog() {
                     }`}
                   >
                     {t("clusterForm.modeManual")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={working}
+                    onClick={() => setConfigMode("yaml")}
+                    className={`rounded-md px-2.5 py-0.5 transition ${
+                      configMode === "yaml"
+                        ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    YAML
                   </button>
                 </div>
               )}
@@ -510,7 +584,7 @@ export function ClusterConfigDialog() {
               )}
             </div>
 
-            {working && !importDraft && !yaml && configMode === "yaml" && (
+            {working && !importDraft && isEdit && !yaml && (
               <div className="flex items-center gap-2 py-3 text-[var(--text-secondary)]">
                 <LoaderCircle className="h-4 w-4 animate-spin" />
                 <span>{t("kubeconfig.working")}</span>
@@ -518,38 +592,35 @@ export function ClusterConfigDialog() {
             )}
 
             {importDraft ? (
-              <div className="space-y-2">
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  {t("kubeconfig.importDesc")}
-                </p>
-                <ul className="scroller max-h-52 space-y-2 overflow-y-auto pr-0.5">
-                  {importDraft.items.map((item, idx) => (
-                    <li
-                      key={item.contextName}
-                      className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-2.5"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={item.selected}
-                        disabled={working}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setImportDraft((cur) =>
-                            cur
-                              ? {
-                                  ...cur,
-                                  items: cur.items.map((it, i) =>
-                                    i === idx
-                                      ? { ...it, selected: checked }
-                                      : it,
-                                  ),
-                                }
-                              : cur,
-                          );
-                        }}
-                        className="mt-1.5 h-3.5 w-3.5 shrink-0 accent-[var(--text-accent)]"
-                      />
-                      <div className="min-w-0 flex-1 space-y-1">
+              <ul className="scroller max-h-56 space-y-2 overflow-y-auto pr-0.5">
+                {importDraft.items.map((item, idx) => (
+                  <li
+                    key={item.contextName}
+                    className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-2.5"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={item.selected}
+                      disabled={working}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setImportDraft((cur) =>
+                          cur
+                            ? {
+                                ...cur,
+                                items: cur.items.map((it, i) =>
+                                  i === idx
+                                    ? { ...it, selected: checked }
+                                    : it,
+                                ),
+                              }
+                            : cur,
+                        );
+                      }}
+                      className="mt-2 h-3.5 w-3.5 shrink-0 accent-[var(--text-accent)]"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5">
                         <input
                           type="text"
                           value={item.displayName}
@@ -571,24 +642,34 @@ export function ClusterConfigDialog() {
                                 : cur,
                             );
                           }}
-                          className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--text-accent)] focus:outline-none disabled:opacity-50"
+                          className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--text-accent)] focus:outline-none disabled:opacity-50"
                         />
-                        <div className="truncate font-mono-log text-[11px] text-[var(--text-muted)]">
-                          {item.contextName}
-                          {item.server ? ` · ${item.server}` : ""}
-                        </div>
+                        <button
+                          type="button"
+                          disabled={working}
+                          onClick={() =>
+                            void fillOneFromPicker(item.contextName)
+                          }
+                          className="shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                        >
+                          {t("clusterForm.fillForm")}
+                        </button>
                       </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+                      <div className="truncate font-mono-log text-[11px] text-[var(--text-muted)]">
+                        {item.contextName}
+                        {item.server ? ` · ${item.server}` : ""}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
             ) : configMode === "yaml" ? (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <label
                   htmlFor="cluster-dialog-yaml"
-                  className="font-medium text-[var(--text-primary)]"
+                  className="block font-medium text-[var(--text-primary)]"
                 >
-                  {t("kubeconfig.yamlLabel")}
+                  kubeconfig YAML
                 </label>
                 <textarea
                   id="cluster-dialog-yaml"
@@ -597,23 +678,20 @@ export function ClusterConfigDialog() {
                   disabled={working}
                   spellCheck={false}
                   value={yaml}
-                  placeholder={t("kubeconfig.yamlPlaceholder")}
-                  onChange={(e) => setYaml(e.target.value)}
-                  className={`${inputCls} scroller font-mono-log resize-y text-[11px] leading-relaxed`}
+                  onChange={(e) => {
+                    setYamlTouched(true);
+                    setTestResult(null);
+                    setYaml(e.target.value);
+                  }}
+                  className={textareaCls}
                 />
               </div>
             ) : (
               <div className="space-y-3">
-                {isEdit && !manualTouched && (
-                  <p className="rounded-lg bg-[var(--bg-window)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-                    {t("clusterForm.editManualHint")}
-                  </p>
-                )}
-
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <label
                     htmlFor="cluster-manual-server"
-                    className="font-medium text-[var(--text-primary)]"
+                    className="block font-medium text-[var(--text-primary)]"
                   >
                     {t("clusterForm.server")}
                   </label>
@@ -626,26 +704,28 @@ export function ClusterConfigDialog() {
                     placeholder="https://127.0.0.1:6443"
                     onChange={(e) => {
                       setManualTouched(true);
+                      setTestResult(null);
                       setServer(e.target.value);
                     }}
-                    className={`${inputCls} font-mono-log`}
+                    className={`${fieldCls} font-mono-log`}
                   />
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <span className="block font-medium text-[var(--text-primary)]">
                       {t("clusterForm.authType")}
                     </span>
-                    <div className="flex h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
+                    <div className="flex h-9 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
                       <button
                         type="button"
                         disabled={working}
                         onClick={() => {
                           setManualTouched(true);
+                          setTestResult(null);
                           setAuthType("token");
                         }}
-                        className={`flex-1 rounded-md py-1 transition ${
+                        className={`h-full flex-1 rounded-md transition ${
                           authType === "token"
                             ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -658,9 +738,10 @@ export function ClusterConfigDialog() {
                         disabled={working}
                         onClick={() => {
                           setManualTouched(true);
+                          setTestResult(null);
                           setAuthType("client_cert");
                         }}
-                        className={`flex-1 rounded-md py-1 transition ${
+                        className={`h-full flex-1 rounded-md transition ${
                           authType === "client_cert"
                             ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -671,10 +752,10 @@ export function ClusterConfigDialog() {
                     </div>
                   </div>
 
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <label
                       htmlFor="cluster-manual-ns"
-                      className="font-medium text-[var(--text-primary)]"
+                      className="block font-medium text-[var(--text-primary)]"
                     >
                       {t("clusterForm.defaultNs")}
                     </label>
@@ -686,18 +767,19 @@ export function ClusterConfigDialog() {
                       placeholder="default"
                       onChange={(e) => {
                         setManualTouched(true);
+                        setTestResult(null);
                         setDefaultNs(e.target.value);
                       }}
-                      className={`${inputCls} font-mono-log`}
+                      className={`${fieldCls} font-mono-log`}
                     />
                   </div>
                 </div>
 
                 {authType === "token" ? (
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <label
                       htmlFor="cluster-manual-token"
-                      className="font-medium text-[var(--text-primary)]"
+                      className="block font-medium text-[var(--text-primary)]"
                     >
                       Bearer Token
                     </label>
@@ -707,20 +789,20 @@ export function ClusterConfigDialog() {
                       disabled={working}
                       spellCheck={false}
                       value={token}
-                      placeholder={t("clusterForm.tokenPlaceholder")}
                       onChange={(e) => {
                         setManualTouched(true);
+                        setTestResult(null);
                         setToken(e.target.value);
                       }}
-                      className={`${inputCls} scroller font-mono-log resize-y text-[11px]`}
+                      className={textareaCls}
                     />
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <label
                         htmlFor="cluster-manual-cert"
-                        className="font-medium text-[var(--text-primary)]"
+                        className="block font-medium text-[var(--text-primary)]"
                       >
                         {t("clusterForm.certData")}
                       </label>
@@ -730,18 +812,18 @@ export function ClusterConfigDialog() {
                         disabled={working}
                         spellCheck={false}
                         value={clientCert}
-                        placeholder="-----BEGIN CERTIFICATE-----"
                         onChange={(e) => {
                           setManualTouched(true);
+                          setTestResult(null);
                           setClientCert(e.target.value);
                         }}
-                        className={`${inputCls} scroller font-mono-log resize-y text-[11px]`}
+                        className={textareaCls}
                       />
                     </div>
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <label
                         htmlFor="cluster-manual-key"
-                        className="font-medium text-[var(--text-primary)]"
+                        className="block font-medium text-[var(--text-primary)]"
                       >
                         {t("clusterForm.keyData")}
                       </label>
@@ -751,18 +833,18 @@ export function ClusterConfigDialog() {
                         disabled={working}
                         spellCheck={false}
                         value={clientKey}
-                        placeholder="-----BEGIN PRIVATE KEY-----"
                         onChange={(e) => {
                           setManualTouched(true);
+                          setTestResult(null);
                           setClientKey(e.target.value);
                         }}
-                        className={`${inputCls} scroller font-mono-log resize-y text-[11px]`}
+                        className={textareaCls}
                       />
                     </div>
                   </div>
                 )}
 
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="cluster-manual-ca"
@@ -777,6 +859,7 @@ export function ClusterConfigDialog() {
                         disabled={working}
                         onChange={(e) => {
                           setManualTouched(true);
+                          setTestResult(null);
                           setInsecureSkipTls(e.target.checked);
                         }}
                         className="accent-[var(--text-accent)]"
@@ -791,18 +874,36 @@ export function ClusterConfigDialog() {
                       disabled={working}
                       spellCheck={false}
                       value={caCert}
-                      placeholder={t("clusterForm.caPlaceholder")}
                       onChange={(e) => {
                         setManualTouched(true);
+                        setTestResult(null);
                         setCaCert(e.target.value);
                       }}
-                      className={`${inputCls} scroller font-mono-log resize-y text-[11px]`}
+                      className={textareaCls}
                     />
                   )}
                 </div>
               </div>
             )}
           </div>
+
+          {testResult && (
+            <div
+              role="status"
+              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-[11px] ${
+                testResult.ok
+                  ? "bg-[var(--status-ok)]/12 text-[var(--status-ok)]"
+                  : "bg-[var(--bg-log-error)] text-[var(--status-danger)]"
+              }`}
+            >
+              {testResult.ok && (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="min-w-0 flex-1 break-words">
+                {testResult.message}
+              </span>
+            </div>
+          )}
 
           {error && (
             <p role="alert" className="break-words text-[var(--status-danger)]">
@@ -812,28 +913,65 @@ export function ClusterConfigDialog() {
         </div>
 
         {/* 底栏 */}
-        <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
-          <button
-            type="button"
-            disabled={working}
-            onClick={closeClusterDialog}
-            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            type="submit"
-            disabled={!canSubmit}
-            className="rounded-lg bg-[var(--text-accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {importDraft
-              ? t("kubeconfig.importConfirm", {
-                  count: selectedImportItems.length,
-                })
-              : isEdit
-                ? t("kubeconfig.save")
-                : t("kubeconfig.addAndConnect")}
-          </button>
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
+          <div>
+            {!importDraft && (
+              <button
+                type="button"
+                disabled={!canTest}
+                onClick={() => void handleTestConnection()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {testing ? (
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Wifi className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {testing
+                    ? t("clusterForm.testing")
+                    : t("clusterForm.testConn")}
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {importDraft && (
+              <button
+                type="button"
+                disabled={working}
+                onClick={() => {
+                  setImportDraft(null);
+                  setError(null);
+                }}
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              >
+                {t("clusterForm.prevStep")}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={working || testing}
+              onClick={closeClusterDialog}
+              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="submit"
+              disabled={!canSubmit}
+              className="rounded-lg bg-[var(--text-accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {importDraft
+                ? t("kubeconfig.importConfirm", {
+                    count: selectedImportItems.length,
+                  })
+                : isEdit
+                  ? t("kubeconfig.save")
+                  : t("kubeconfig.addAndConnect")}
+            </button>
+          </div>
         </div>
       </form>
     </dialog>

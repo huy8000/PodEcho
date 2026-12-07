@@ -7,7 +7,6 @@ import {
   RotateCcw,
   Server,
   Terminal,
-  Wrench,
   X,
 } from "lucide-react";
 import { removeKubeconfig } from "../../api/tauri";
@@ -32,6 +31,7 @@ export function SettingsDialog() {
     settingsTab,
     themeMode,
     language,
+    autoOpenLastCluster,
     logFontPreset,
     logCustomFont,
     logFontSize,
@@ -44,6 +44,7 @@ export function SettingsDialog() {
     openClusterDialog,
     setThemeMode,
     setLanguage,
+    setAutoOpenLastCluster,
     setLogFontPreset,
     setLogCustomFont,
     setLogFontSize,
@@ -147,11 +148,6 @@ export function SettingsDialog() {
       label: t("settings.tab.clusters"),
       icon: <Server className="h-3.5 w-3.5 shrink-0" />,
     },
-    {
-      id: "environment",
-      label: t("settings.tab.environment"),
-      icon: <Wrench className="h-3.5 w-3.5 shrink-0" />,
-    },
   ];
 
   const activeTitle =
@@ -182,8 +178,8 @@ export function SettingsDialog() {
       className="h-[540px] max-h-[85vh] w-[700px] max-w-[94vw] overflow-hidden"
     >
       <div className="flex h-full">
-        {/* 左侧 macOS 风格导航栏 */}
-        <aside className="flex w-[176px] shrink-0 flex-col gap-1 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 select-none">
+        {/* 左侧导航栏 */}
+        <aside className="flex w-[168px] shrink-0 flex-col gap-1 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 select-none">
           <h1
             id="settings-dialog-title"
             className="px-2.5 pb-2 pt-1 text-xs font-semibold text-[var(--text-muted)]"
@@ -234,10 +230,7 @@ export function SettingsDialog() {
               <div className="space-y-4">
                 <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
                   <div className="py-3.5">
-                    <SettingRow
-                      title={t("settings.appearance")}
-                      desc={t("settings.appearanceDesc")}
-                    >
+                    <SettingRow title={t("settings.appearance")}>
                       <SegmentedChoices<ThemeMode>
                         value={themeMode}
                         onChange={setThemeMode}
@@ -251,10 +244,7 @@ export function SettingsDialog() {
                   </div>
 
                   <div className="py-3.5">
-                    <SettingRow
-                      title={t("settings.language")}
-                      desc={t("settings.languageDesc")}
-                    >
+                    <SettingRow title={t("settings.language")}>
                       <SegmentedChoices<LanguageMode>
                         value={language}
                         onChange={setLanguage}
@@ -266,16 +256,109 @@ export function SettingsDialog() {
                       />
                     </SettingRow>
                   </div>
+
+                  <div className="py-3.5">
+                    <SettingRow title={t("settings.autoOpenLast")}>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoOpenLastCluster}
+                        onClick={() =>
+                          setAutoOpenLastCluster(!autoOpenLastCluster)
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                          autoOpenLastCluster
+                            ? "bg-[var(--text-accent)]"
+                            : "bg-[var(--border-strong)]"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            autoOpenLastCluster
+                              ? "translate-x-4.5"
+                              : "translate-x-1"
+                          }`}
+                        />
+                      </button>
+                    </SettingRow>
+                  </div>
                 </div>
 
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4 py-3">
-                  <div className="font-medium text-[var(--text-primary)]">
-                    {t("settings.uiFont")}
+                {/* 精简 kubectl CLI 配置 */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void applyKubectlPath(kubectlInput.trim() || null);
+                  }}
+                  className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-4"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-medium text-[var(--text-primary)]">
+                      kubectl CLI
+                    </span>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      {envStatus?.kubectlVersion && (
+                        <span className="font-mono-log text-[var(--text-muted)]">
+                          {envStatus.kubectlVersion}
+                        </span>
+                      )}
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
+                          envStatus?.ok
+                            ? "bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
+                            : "bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+                        }`}
+                      >
+                        {envStatus?.ok && <CheckCircle2 className="h-3 w-3" />}
+                        {envStatus?.ok
+                          ? t("settings.env.ready")
+                          : t("settings.env.notReady")}
+                      </span>
+                    </div>
                   </div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                    {t("settings.uiFontDesc")}
-                  </p>
-                </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={kubectlInput}
+                      disabled={savingEnv}
+                      spellCheck={false}
+                      onChange={(e) => setKubectlInput(e.target.value)}
+                      placeholder={
+                        envStatus?.kubectlPath ?? "/opt/homebrew/bin/kubectl"
+                      }
+                      className="font-mono-log h-8 min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
+                    />
+                    {customKubectlPath && (
+                      <button
+                        type="button"
+                        disabled={savingEnv}
+                        onClick={() => {
+                          setKubectlInput("");
+                          void applyKubectlPath(null);
+                        }}
+                        className="h-8 shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                      >
+                        {t("settings.env.resetAuto")}
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={savingEnv}
+                      className="h-8 shrink-0 rounded-lg bg-[var(--text-accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
+                    >
+                      {savingEnv
+                        ? t("env.saving")
+                        : t("settings.env.saveCheck")}
+                    </button>
+                  </div>
+
+                  {envFeedback && (
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      {envFeedback}
+                    </p>
+                  )}
+                </form>
               </div>
             )}
 
@@ -485,35 +568,30 @@ export function SettingsDialog() {
 
             {settingsTab === "clusters" && (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                    {t("kubeconfig.description")}
-                  </p>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={clusterWorking || Boolean(switching)}
-                      onClick={() =>
-                        openClusterDialog({
-                          kind: "add",
-                          initialImport: "system",
-                        })
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                    >
-                      <Import className="h-3 w-3" />
-                      <span>{t("kubeconfig.importSystem")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={clusterWorking || Boolean(switching)}
-                      onClick={() => openClusterDialog({ kind: "add" })}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--text-accent)] px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:brightness-110 disabled:opacity-50"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>{t("kubeconfig.newConnection")}</span>
-                    </button>
-                  </div>
+                <div className="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    disabled={clusterWorking || Boolean(switching)}
+                    onClick={() =>
+                      openClusterDialog({
+                        kind: "add",
+                        initialImport: "system",
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  >
+                    <Import className="h-3 w-3" />
+                    <span>{t("kubeconfig.importSystem")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clusterWorking || Boolean(switching)}
+                    onClick={() => openClusterDialog({ kind: "add" })}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--text-accent)] px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{t("kubeconfig.newConnection")}</span>
+                  </button>
                 </div>
 
                 {clusterError && (
@@ -524,7 +602,7 @@ export function SettingsDialog() {
 
                 {profiles.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-[var(--border-strong)] px-4 py-6 text-center text-[var(--text-muted)]">
-                    {t("kubeconfig.emptyList")}
+                    {t("kubeconfig.emptyTitle")}
                   </div>
                 ) : (
                   <ul className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
@@ -674,113 +752,6 @@ export function SettingsDialog() {
                 )}
               </div>
             )}
-
-            {settingsTab === "environment" && (
-              <div className="space-y-4">
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="font-medium text-[var(--text-primary)]">
-                      {t("settings.env.kubectlStatus")}
-                    </div>
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                        envStatus?.ok
-                          ? "bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
-                          : "bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
-                      }`}
-                    >
-                      {envStatus?.ok && <CheckCircle2 className="h-3 w-3" />}
-                      {envStatus?.ok
-                        ? t("settings.env.ready")
-                        : t("settings.env.notReady")}
-                    </span>
-                  </div>
-
-                  {envStatus?.ok && (
-                    <dl className="mt-3 space-y-1.5 border-t border-[var(--border-subtle)] pt-3 text-[11px]">
-                      <div className="flex justify-between gap-3">
-                        <dt className="shrink-0 text-[var(--text-muted)]">
-                          {t("settings.env.detectedPath")}
-                        </dt>
-                        <dd
-                          className="font-mono-log truncate text-[var(--text-primary)]"
-                          data-tooltip={envStatus.kubectlPath ?? ""}
-                        >
-                          {envStatus.kubectlPath ?? "-"}
-                        </dd>
-                      </div>
-                      {envStatus.kubectlVersion && (
-                        <div className="flex justify-between gap-3">
-                          <dt className="shrink-0 text-[var(--text-muted)]">
-                            {t("settings.env.version")}
-                          </dt>
-                          <dd className="font-mono-log text-[var(--text-secondary)]">
-                            {envStatus.kubectlVersion}
-                          </dd>
-                        </div>
-                      )}
-                    </dl>
-                  )}
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void applyKubectlPath(kubectlInput.trim() || null);
-                  }}
-                  className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-4"
-                >
-                  <div>
-                    <label
-                      htmlFor="settings-kubectl-path"
-                      className="font-medium text-[var(--text-primary)]"
-                    >
-                      {t("settings.env.customPath")}
-                    </label>
-                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                      {t("settings.env.customPathDesc")}
-                    </p>
-                  </div>
-                  <input
-                    id="settings-kubectl-path"
-                    type="text"
-                    value={kubectlInput}
-                    disabled={savingEnv}
-                    spellCheck={false}
-                    onChange={(e) => setKubectlInput(e.target.value)}
-                    placeholder="/opt/homebrew/bin/kubectl"
-                    className="font-mono-log w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
-                  />
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-[var(--text-secondary)]">
-                      {envFeedback ?? ""}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {customKubectlPath && (
-                        <button
-                          type="button"
-                          disabled={savingEnv}
-                          onClick={() => {
-                            setKubectlInput("");
-                            void applyKubectlPath(null);
-                          }}
-                          className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                        >
-                          {t("settings.env.resetAuto")}
-                        </button>
-                      )}
-                      <button
-                        type="submit"
-                        disabled={savingEnv}
-                        className="rounded-lg bg-[var(--text-accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
-                      >
-                        {savingEnv ? t("env.saving") : t("settings.env.saveCheck")}
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              </div>
-            )}
           </div>
         </div>
       </div>
@@ -790,20 +761,15 @@ export function SettingsDialog() {
 
 function SettingRow({
   title,
-  desc,
   children,
 }: {
   title: string;
-  desc?: string;
   children: React.ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="min-w-0 flex-1">
-        <div className="font-medium text-[var(--text-primary)]">{title}</div>
-        {desc && (
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{desc}</p>
-        )}
+      <div className="min-w-0 flex-1 font-medium text-[var(--text-primary)]">
+        {title}
       </div>
       <div className="shrink-0">{children}</div>
     </div>

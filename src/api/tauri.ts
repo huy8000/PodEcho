@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppPreferences,
+  ClusterTestResult,
   ContextWindowResult,
   CopySelectionResult,
   EnvironmentStatus,
@@ -15,6 +16,7 @@ import type {
   ManualClusterConfig,
   NamespaceListResult,
   NamespaceResourcesSnapshot,
+  ParsedClusterConfig,
   PinnedTarget,
   PortForwardEntry,
   PortForwardRequest,
@@ -95,6 +97,29 @@ export function addClusterManual(
 
 export function getKubeconfigYaml(id: number): Promise<string> {
   return invoke("get_kubeconfig_yaml", { id });
+}
+
+export function exportClusterPreview(
+  sourcePath: string | null,
+  contextName: string,
+): Promise<ParsedClusterConfig> {
+  return invoke("export_cluster_preview", { sourcePath, contextName });
+}
+
+export function getKubeconfigDetail(id: number): Promise<ParsedClusterConfig> {
+  return invoke("get_kubeconfig_detail", { id });
+}
+
+export function testClusterConnection(params: {
+  name?: string;
+  yaml?: string;
+  manualConfig?: ManualClusterConfig;
+}): Promise<ClusterTestResult> {
+  return invoke("test_cluster_connection", {
+    name: params.name ?? null,
+    yaml: params.yaml ?? null,
+    manualConfig: params.manualConfig ?? null,
+  });
 }
 
 export function updateKubeconfig(

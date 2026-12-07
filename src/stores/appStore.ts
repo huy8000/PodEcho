@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useSettingsStore } from "./settingsStore";
 import {
   activateKubeconfig,
   addCustomNamespace,
@@ -555,6 +556,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       let activePrefs = prefs;
+      if (
+        !preferences &&
+        useSettingsStore.getState().autoOpenLastCluster &&
+        activePrefs.kubeconfigs.length > 0
+      ) {
+        set({ appScreen: "workspace" });
+      }
+
       if (get().appScreen === "home" || activePrefs.kubeconfigs.length === 0) {
         set({
           appScreen: "home",
