@@ -29,16 +29,13 @@ export function WorkbenchOverviewTab() {
     selectedTarget,
     resources,
     eventsState,
-    restartPermission,
-    checkingRestartPermission,
     setWorkbenchTab,
     openTargetLogs,
     switchPodOrContainer,
     setPreviousMode,
     openPortForwardForTarget,
     copyTextToClipboard,
-    requestDeploymentRolloutRestart,
-    requestPodDirectRestart,
+    openRestartDialog,
   } = useAppStore();
 
   const warningEventsCount = useMemo(() => {
@@ -259,14 +256,13 @@ export function WorkbenchOverviewTab() {
               <span>{t("ov.configAndEnv")}</span>
             </button>
 
-            {selectedTarget.kind === "Deployment" && (
+            {(selectedTarget.kind === "Deployment" ||
+              selectedTarget.pods.length > 0) && (
               <button
                 type="button"
-                disabled={
-                  checkingRestartPermission || !restartPermission?.allowed
-                }
                 onClick={() =>
-                  requestDeploymentRolloutRestart({
+                  openRestartDialog({
+                    kind: selectedTarget.kind,
                     name: selectedTarget.name,
                     uid: selectedTarget.uid,
                     pods: selectedTarget.pods,
@@ -275,28 +271,10 @@ export function WorkbenchOverviewTab() {
                     readyReplicas: selectedTarget.readyReplicas,
                   })
                 }
-                title={
-                  !checkingRestartPermission &&
-                  restartPermission &&
-                  !restartPermission.allowed
-                    ? (restartPermission.reason ?? undefined)
-                    : undefined
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs font-medium text-[var(--status-danger)] transition hover:border-[var(--status-danger)]/50 hover:bg-[var(--bg-log-error)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-[var(--bg-window)]"
-              >
-                <RotateCw className="h-3.5 w-3.5" />
-                <span>{t("ov.rolloutRestartBtn")}</span>
-              </button>
-            )}
-
-            {selectedTarget.pods.length > 0 && (
-              <button
-                type="button"
-                onClick={() => requestPodDirectRestart(selectedTarget.pods)}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs font-medium text-[var(--status-danger)] transition hover:border-[var(--status-danger)]/50 hover:bg-[var(--bg-log-error)]"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>{t("ov.directRestartPodBtn")}</span>
+                <RotateCw className="h-3.5 w-3.5" />
+                <span>{t("restart.btn")}</span>
               </button>
             )}
           </div>
@@ -374,7 +352,14 @@ export function WorkbenchOverviewTab() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => requestPodDirectRestart([pod])}
+                            onClick={() =>
+                              openRestartDialog({
+                                kind: "Pod",
+                                name: pod.name,
+                                uid: pod.uid,
+                                pods: [pod],
+                              })
+                            }
                             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--status-danger)] transition hover:border-[var(--status-danger)]/45 hover:bg-[var(--bg-log-error)]"
                           >
                             <RotateCcw className="h-3 w-3" />

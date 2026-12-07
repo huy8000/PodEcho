@@ -7,7 +7,6 @@ import {
   MoreHorizontal,
   PanelLeftOpen,
   RefreshCw,
-  RotateCcw,
   RotateCw,
   Star,
 } from "lucide-react";
@@ -45,8 +44,6 @@ export function ServiceWorkbench() {
     sidebarCollapsed,
     activeTabId,
     pinnedTargets,
-    restartPermission,
-    checkingRestartPermission,
     toggleSidebar,
     goBackInWorkbench,
     openTargetLogs,
@@ -54,8 +51,7 @@ export function ServiceWorkbench() {
     openPortForwardForTarget,
     duplicateTab,
     refreshResources,
-    requestDeploymentRolloutRestart,
-    requestPodDirectRestart,
+    openRestartDialog,
   } = useAppStore();
 
   const [moreOpen, setMoreOpen] = useState(false);
@@ -299,17 +295,16 @@ export function ServiceWorkbench() {
                   <span>{t("wb.refreshNamespace")}</span>
                 </button>
 
-                {selectedTarget.kind === "Deployment" && (
+                {(selectedTarget.kind === "Deployment" ||
+                  selectedTarget.pods.length > 0) && (
                   <>
                     <div className="my-1 border-t border-[var(--border-subtle)]" />
                     <button
                       type="button"
-                      disabled={
-                        checkingRestartPermission || !restartPermission?.allowed
-                      }
                       onClick={() => {
                         setMoreOpen(false);
-                        requestDeploymentRolloutRestart({
+                        openRestartDialog({
+                          kind: selectedTarget.kind,
                           name: selectedTarget.name,
                           uid: selectedTarget.uid,
                           pods: selectedTarget.pods,
@@ -318,41 +313,10 @@ export function ServiceWorkbench() {
                           readyReplicas: selectedTarget.readyReplicas,
                         });
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--status-danger)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:hover:bg-transparent"
-                    >
-                      <RotateCw className="h-3.5 w-3.5 shrink-0" />
-                      <span>
-                        {checkingRestartPermission
-                          ? t("wb.checkingRestartPerm")
-                          : t("wb.rollingRestart")}
-                      </span>
-                    </button>
-                    {!checkingRestartPermission &&
-                      restartPermission &&
-                      !restartPermission.allowed &&
-                      restartPermission.reason && (
-                        <p className="px-2.5 pb-1.5 pt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
-                          {restartPermission.reason}
-                        </p>
-                      )}
-                  </>
-                )}
-
-                {selectedTarget.pods.length > 0 && (
-                  <>
-                    {selectedTarget.kind !== "Deployment" && (
-                      <div className="my-1 border-t border-[var(--border-subtle)]" />
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        requestPodDirectRestart(selectedTarget.pods);
-                      }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--status-danger)] transition hover:bg-[var(--bg-hover)]"
                     >
-                      <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                      <span>{t("ctxMenu.directRestartPod")}</span>
+                      <RotateCw className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t("restart.menu")}</span>
                     </button>
                   </>
                 )}

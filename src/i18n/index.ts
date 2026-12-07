@@ -124,7 +124,6 @@ const zhCN = {
   "wb.duplicateSession": "复制当前会话（共用日志流）",
   "wb.refreshNamespace": "刷新命名空间资源",
   "wb.checkingRestartPerm": "正在校验重启权限...",
-  "wb.rollingRestart": "滚动重启 Deployment…",
 
   // WorkbenchOverviewTab
   "ov.status": "运行状态",
@@ -247,37 +246,34 @@ const zhCN = {
   "ctx.closeTooltip": "关闭 (Esc)",
 
   // RolloutConfirm & Banner
-  "rollout.confirmTitle": "确认滚动重启 Deployment",
-  "rollout.confirmBody": "即将对 {ns} / {name} 执行滚动重启。",
-  "rollout.confirmDetail":
-    "这将触发 Pod 渐进重建（当前 {ready}/{desired} 就绪），并自动跟踪新副本、即时接入新 Pod 日志。",
-  "rollout.confirmBtn": "确认重启",
   "rollout.triggerError": "触发滚动重启失败：{error}",
   "rollout.failedTitle": "滚动重启失败：{name}",
   "rollout.title": "Deployment 滚动重启：{name}",
   "rollout.stats": "更新 {updated}/{desired} · 可用 {available} · 旧副本 {old}",
   "rollout.dismiss": "收起提示",
 
-  // Pod Direct Restart & Context Menu
-  "podRestart.title": "确认直接重启 Pod",
-  "podRestart.desc":
-    "将执行 kubectl delete pod（非阻塞），由所属控制器立即拉起新 Pod。",
-  "podRestart.multiPods": "{count} 个副本 Pod",
-  "podRestart.standaloneWarn":
+  // Unified Restart & Context Menu
+  "restart.menu": "重启…",
+  "restart.btn": "重启",
+  "restart.title": "确认重启",
+  "restart.mode.rollout": "滚动重启（默认）",
+  "restart.mode.rolloutDesc":
+    "渐进重建副本（当前 {ready}/{desired} 就绪），并自动跟踪新副本、即时接入新 Pod 日志。",
+  "restart.mode.direct": "直接重启 Pod",
+  "restart.mode.directDesc":
+    "执行 kubectl delete pod（非阻塞），由所属控制器立即拉起新 Pod。",
+  "restart.multiPods": "{count} 个副本 Pod",
+  "restart.standaloneWarn":
     "检测到包含独立 Pod（无控制器托管），删除后不会自动重建。",
-  "podRestart.checkingPerm": "正在校验权限...",
-  "podRestart.executing": "正在重启...",
-  "podRestart.confirmBtn": "确认重启 Pod",
+  "restart.checkingPerm": "正在校验权限...",
+  "restart.executing": "正在重启...",
+  "restart.confirmBtn": "确认重启",
   "ctxMenu.viewDetails": "查看详情",
   "ctxMenu.viewLogs": "查看实时日志",
   "ctxMenu.previousLogs": "上次崩溃日志 (--previous)",
   "ctxMenu.portForward": "本地端口转发",
   "ctxMenu.copyName": "复制名称",
   "ctxMenu.copiedName": "已复制 {name}",
-  "ctxMenu.rolloutRestart": "滚动重启 Deployment…",
-  "ctxMenu.directRestartPod": "直接重启 Pod（删除重建）…",
-  "ov.rolloutRestartBtn": "滚动重启",
-  "ov.directRestartPodBtn": "直接重启 Pod",
   "ov.restartSinglePodBtn": "重启",
 
   // EnvBanner
@@ -435,7 +431,6 @@ const en: Record<MessageKey, string> = {
   "wb.duplicateSession": "Duplicate session (shared stream)",
   "wb.refreshNamespace": "Refresh namespace resources",
   "wb.checkingRestartPerm": "Checking restart permission...",
-  "wb.rollingRestart": "Rolling restart Deployment…",
 
   // WorkbenchOverviewTab
   "ov.status": "Status",
@@ -560,37 +555,34 @@ const en: Record<MessageKey, string> = {
   "ctx.closeTooltip": "Close (Esc)",
 
   // RolloutConfirm & Banner
-  "rollout.confirmTitle": "Confirm Rolling Restart",
-  "rollout.confirmBody": "Trigger rolling restart for {ns} / {name}?",
-  "rollout.confirmDetail":
-    "Pods will be recreated progressively ({ready}/{desired} currently ready) and new Pod logs will attach automatically.",
-  "rollout.confirmBtn": "Restart",
   "rollout.triggerError": "Rolling restart failed: {error}",
   "rollout.failedTitle": "Rollout failed: {name}",
   "rollout.title": "Rolling restart: {name}",
   "rollout.stats": "Updated {updated}/{desired} · Available {available} · Old {old}",
   "rollout.dismiss": "Dismiss",
 
-  // Pod Direct Restart & Context Menu
-  "podRestart.title": "Confirm Direct Pod Restart",
-  "podRestart.desc":
+  // Unified Restart & Context Menu
+  "restart.menu": "Restart…",
+  "restart.btn": "Restart",
+  "restart.title": "Confirm Restart",
+  "restart.mode.rollout": "Rolling Restart (Default)",
+  "restart.mode.rolloutDesc":
+    "Gradually recreates replicas ({ready}/{desired} ready) and automatically streams logs from new Pods.",
+  "restart.mode.direct": "Restart Pod Directly",
+  "restart.mode.directDesc":
     "Runs kubectl delete pod (--wait=false) so the owning controller recreates a fresh Pod.",
-  "podRestart.multiPods": "{count} Pods",
-  "podRestart.standaloneWarn":
+  "restart.multiPods": "{count} Pods",
+  "restart.standaloneWarn":
     "Includes standalone Pod(s) without an owning controller; deleting them will NOT recreate them.",
-  "podRestart.checkingPerm": "Checking permission...",
-  "podRestart.executing": "Restarting...",
-  "podRestart.confirmBtn": "Restart Pod",
+  "restart.checkingPerm": "Checking permission...",
+  "restart.executing": "Restarting...",
+  "restart.confirmBtn": "Restart",
   "ctxMenu.viewDetails": "View Overview",
   "ctxMenu.viewLogs": "View Live Logs",
   "ctxMenu.previousLogs": "Previous Logs (--previous)",
   "ctxMenu.portForward": "Local Port Forward",
   "ctxMenu.copyName": "Copy Name",
   "ctxMenu.copiedName": "Copied {name}",
-  "ctxMenu.rolloutRestart": "Rolling Restart Deployment…",
-  "ctxMenu.directRestartPod": "Restart Pod Directly…",
-  "ov.rolloutRestartBtn": "Rolling Restart",
-  "ov.directRestartPodBtn": "Restart Pod",
   "ov.restartSinglePodBtn": "Restart",
 
   // EnvBanner

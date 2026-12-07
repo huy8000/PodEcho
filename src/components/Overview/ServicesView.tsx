@@ -7,7 +7,6 @@ import {
   History,
   PanelLeftOpen,
   RefreshCw,
-  RotateCcw,
   RotateCw,
   ScrollText,
   Search,
@@ -133,8 +132,7 @@ export function ServicesView() {
     openPortForwardForTarget,
     togglePinTarget,
     copyTextToClipboard,
-    requestDeploymentRolloutRestart,
-    requestPodDirectRestart,
+    openRestartDialog,
   } = useAppStore();
 
   const [query, setQuery] = useState("");
@@ -570,34 +568,25 @@ export function ServicesView() {
                               ];
 
                               if (row.kind === "Deployment" || hasPods) {
-                                items.push({ type: "divider", key: "div-ops" });
-                              }
-                              if (row.kind === "Deployment") {
-                                items.push({
-                                  key: "rollout",
-                                  label: t("ctxMenu.rolloutRestart"),
-                                  icon: <RotateCw className="h-3.5 w-3.5" />,
-                                  danger: true,
-                                  onClick: () =>
-                                    requestDeploymentRolloutRestart({
-                                      name: row.name,
-                                      uid: row.uid,
-                                      pods: row.pods,
-                                      relatedUids: row.relatedUids,
-                                      desiredReplicas: row.desiredReplicas,
-                                      readyReplicas: row.readyReplicas,
-                                    }),
-                                });
-                              }
-                              if (hasPods) {
-                                items.push({
-                                  key: "direct-restart",
-                                  label: t("ctxMenu.directRestartPod"),
-                                  icon: <RotateCcw className="h-3.5 w-3.5" />,
-                                  danger: true,
-                                  onClick: () =>
-                                    requestPodDirectRestart(row.pods),
-                                });
+                                items.push(
+                                  { type: "divider", key: "div-ops" },
+                                  {
+                                    key: "restart",
+                                    label: t("restart.menu"),
+                                    icon: <RotateCw className="h-3.5 w-3.5" />,
+                                    danger: true,
+                                    onClick: () =>
+                                      openRestartDialog({
+                                        kind: row.kind,
+                                        name: row.name,
+                                        uid: row.uid,
+                                        pods: row.pods,
+                                        relatedUids: row.relatedUids,
+                                        desiredReplicas: row.desiredReplicas,
+                                        readyReplicas: row.readyReplicas,
+                                      }),
+                                  },
+                                );
                               }
 
                               setMenuState({
@@ -933,11 +922,17 @@ export function ServicesView() {
                               },
                               { type: "divider", key: "div-restart" },
                               {
-                                key: "direct-restart",
-                                label: t("ctxMenu.directRestartPod"),
-                                icon: <RotateCcw className="h-3.5 w-3.5" />,
+                                key: "restart",
+                                label: t("restart.menu"),
+                                icon: <RotateCw className="h-3.5 w-3.5" />,
                                 danger: true,
-                                onClick: () => requestPodDirectRestart([pod]),
+                                onClick: () =>
+                                  openRestartDialog({
+                                    kind: "Pod",
+                                    name: pod.name,
+                                    uid: pod.uid,
+                                    pods: [pod],
+                                  }),
                               },
                             );
 

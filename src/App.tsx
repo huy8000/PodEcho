@@ -2,8 +2,7 @@ import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { CommandPalette } from "./components/CommandPalette/CommandPalette";
 import { EnvBanner } from "./components/EnvBanner/EnvBanner";
-import { PodRestartConfirmDialog } from "./components/Inspector/PodRestartConfirmDialog";
-import { RolloutConfirmDialog } from "./components/Inspector/RolloutConfirmDialog";
+import { RestartConfirmDialog } from "./components/Inspector/RestartConfirmDialog";
 import { PortForwardsView } from "./components/Overview/PortForwardsView";
 import { ServicesView } from "./components/Overview/ServicesView";
 import { SettingsDialog } from "./components/Settings/SettingsDialog";
@@ -156,8 +155,7 @@ export function App() {
           {activeNav === "session" && <ServiceWorkbench />}
           <CommandPalette />
           <SettingsDialog />
-          <RolloutConfirmDialog />
-          <PodRestartConfirmDialog />
+          <RestartConfirmDialog />
           <HoverTooltip />
         </>
       )}
