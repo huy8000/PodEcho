@@ -147,6 +147,7 @@ export function CommandPalette() {
       relatedUids: item.relatedUids,
       desiredReplicas: item.desiredReplicas,
       readyReplicas: item.readyReplicas,
+      initialTab: "logs",
     });
   };
 

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
@@ -202,6 +209,8 @@ export function LogStreamView() {
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const lastScrollTopRef = useRef(0);
+  const prevScrollTopRef = useRef(0);
+  const programmaticScrollUntilRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -333,11 +342,31 @@ export function LogStreamView() {
     getItemKey: (index) => visibleLogs[index]?.id ?? index,
   });
 
+  const lastLogId =
+    visibleLogs.length > 0 ? visibleLogs[visibleLogs.length - 1].id : 0;
+  const totalVirtualSize = virtualizer.getTotalSize();
+
+  const scrollToBottom = useCallback(() => {
+    if (visibleLogs.length === 0) return;
+    programmaticScrollUntilRef.current = performance.now() + 240;
+    virtualizer.scrollToIndex(visibleLogs.length - 1, { align: "end" });
+    requestAnimationFrame(() => {
+      const el = scrollParentRef.current;
+      if (!el) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 2) {
+        programmaticScrollUntilRef.current = performance.now() + 240;
+        el.scrollTop = el.scrollHeight;
+      }
+      prevScrollTopRef.current = el.scrollTop;
+      lastScrollTopRef.current = el.scrollTop;
+    });
+  }, [visibleLogs.length, virtualizer]);
+
   useEffect(() => {
-    if (following && visibleLogs.length > 0 && !onlyMatching && !fieldFilter) {
-      virtualizer.scrollToIndex(visibleLogs.length - 1, { align: "end" });
+    if (following && visibleLogs.length > 0) {
+      scrollToBottom();
     }
-  }, [following, visibleLogs.length, onlyMatching, fieldFilter, virtualizer]);
+  }, [following, lastLogId, visibleLogs.length, totalVirtualSize, scrollToBottom]);
 
   useEffect(() => {
     const activeTab = tabs.find((t) => t.id === activeTabId);
@@ -479,9 +508,17 @@ export function LogStreamView() {
   const handleScroll = () => {
     const el = scrollParentRef.current;
     if (!el) return;
-    lastScrollTopRef.current = el.scrollTop;
-    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceToBottom > 36 && following) {
+    const curTop = el.scrollTop;
+    const scrolledUp = curTop < prevScrollTopRef.current - 2;
+    prevScrollTopRef.current = curTop;
+    lastScrollTopRef.current = curTop;
+
+    if (performance.now() < programmaticScrollUntilRef.current) {
+      return;
+    }
+
+    const distanceToBottom = el.scrollHeight - curTop - el.clientHeight;
+    if (scrolledUp && distanceToBottom > 36 && following) {
       setFollowing(false);
     }
   };
@@ -667,7 +704,14 @@ export function LogStreamView() {
           ) : (
             <button
               type="button"
-              onClick={() => setFollowing(!following)}
+              onClick={() => {
+                if (following) {
+                  setFollowing(false);
+                } else {
+                  jumpToBottom();
+                  scrollToBottom();
+                }
+              }}
               className={`flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] transition ${
                 following
                   ? "border-[var(--text-accent)] bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
@@ -879,6 +923,14 @@ export function LogStreamView() {
         <div
           ref={scrollParentRef}
           onScroll={handleScroll}
+          onWheel={(e) => {
+            if (e.deltaY < -2 && following) {
+              const el = scrollParentRef.current;
+              if (el && el.scrollHeight > el.clientHeight + 8) {
+                setFollowing(false);
+              }
+            }
+          }}
           className={`scroller font-mono-log relative flex-1 overflow-y-auto px-3 py-2.5 text-[12px] leading-[22px] ${
             wrapLines ? "overflow-x-hidden" : "overflow-x-auto"
           }`}
@@ -1083,11 +1135,7 @@ export function LogStreamView() {
             type="button"
             onClick={() => {
               jumpToBottom();
-              if (visibleLogs.length > 0) {
-                virtualizer.scrollToIndex(visibleLogs.length - 1, {
-                  align: "end",
-                });
-              }
+              scrollToBottom();
             }}
             style={{
               right: inspectedLogEntry ? "396px" : "20px",

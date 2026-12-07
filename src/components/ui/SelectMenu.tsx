@@ -59,19 +59,19 @@ export function SelectMenu({
 
   const triggerClass =
     variant === "pill"
-      ? "h-7 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+      ? "h-7 max-w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
       : variant === "compact"
-        ? "h-7 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 text-xs hover:bg-[var(--bg-hover)]"
-        : "h-7 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs hover:border-[var(--border-strong)]";
+        ? "h-7 w-full max-w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs hover:border-[var(--border-strong)]"
+        : "h-7 w-full max-w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs hover:border-[var(--border-strong)]";
 
   return (
-    <div ref={rootRef} className={`relative ${className}`}>
+    <div ref={rootRef} className={`relative min-w-0 max-w-full ${className}`}>
       <button
         type="button"
         disabled={disabled || options.length === 0}
         onClick={() => setOpen((v) => !v)}
         title={title ?? activeOption?.label}
-        className={`flex items-center justify-between gap-1.5 text-left text-[var(--text-primary)] transition outline-none disabled:cursor-not-allowed disabled:opacity-50 ${triggerClass}`}
+        className={`flex min-w-0 items-center justify-between gap-1.5 text-left text-[var(--text-primary)] transition outline-none disabled:cursor-not-allowed disabled:opacity-50 ${triggerClass}`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {icon && (

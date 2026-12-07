@@ -465,6 +465,7 @@ export function WorkloadsView() {
                                     relatedUids: row.relatedUids,
                                     desiredReplicas: row.desiredReplicas,
                                     readyReplicas: row.readyReplicas,
+                                    initialTab: "logs",
                                   })
                                 }
                                 className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-35"

@@ -72,7 +72,7 @@ function createEmptyTab(
   id: string,
   context = "",
   namespace = "",
-  workbenchTab: WorkbenchTab = "logs",
+  workbenchTab: WorkbenchTab = "overview",
 ): LogTab {
   return {
     id,
@@ -366,7 +366,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   activeNav: "workloads",
   lastOverviewNav: "workloads",
-  workbenchTab: "logs",
+  workbenchTab: "overview",
 
   tabs: [],
   activeTabId: null,
@@ -637,8 +637,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         t.id === state.activeTabId ? { ...t, workbenchTab: tab } : t,
       ),
     });
-    if (tab === "status" && state.selectedTarget && !state.eventsState) {
+    if ((tab === "events" || tab === "overview") && state.selectedTarget && !state.eventsState) {
       void get().loadTargetEvents();
+    }
+    if (tab === "logs") {
+      void ensureActiveLogStream(get, set);
     }
   },
 
@@ -739,7 +742,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     }
 
-    if (targetTab.workbenchTab === "status") {
+    if (targetTab.workbenchTab === "events" || targetTab.workbenchTab === "overview") {
       void get().loadTargetEvents();
     }
 
@@ -771,19 +774,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
-    const resolved = resolveLogTargets(targetTab.selectedTarget);
-    if (resolved.length === 0) return;
-
     const cached = targetTab.cachedLogs;
     const hasCachedLive = cached.length > 0 && !targetTab.selectedTarget.previousMode;
-    const sinceTime = hasCachedLive
-      ? ([...cached]
-          .reverse()
-          .find((l) => l.kind === "stdout" && l.timestamp)?.timestamp ?? null)
-      : null;
 
     set({
-      activeStreamKey: targetTab.streamKey,
       logs: hasCachedLive ? cached : [],
       droppedCount: hasCachedLive ? targetTab.cachedDroppedCount : 0,
       unreadWhilePaused: 0,
@@ -803,6 +797,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         .then((perm) => set({ restartPermission: perm, checkingRestartPermission: false }))
         .catch(() => set({ checkingRestartPermission: false }));
     }
+
+    if (targetTab.workbenchTab !== "logs") {
+      await stopLogStream();
+      set({
+        activeStreamKey: null,
+        streamStatus: "stopped",
+      });
+      return;
+    }
+
+    const resolved = resolveLogTargets(targetTab.selectedTarget);
+    if (resolved.length === 0) return;
+
+    const sinceTime = hasCachedLive
+      ? ([...cached]
+          .reverse()
+          .find((l) => l.kind === "stdout" && l.timestamp)?.timestamp ?? null)
+      : null;
+
+    set({ activeStreamKey: targetTab.streamKey });
 
     await launchStream(
       targetTab.context,
@@ -876,7 +890,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     podName,
     containerName,
     previousMode = false,
-    initialTab = "logs",
+    initialTab = "overview",
     forceNewTab = false,
   }) => {
     const state = get();
@@ -966,12 +980,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       following: !previousMode,
     };
 
+    if (initialTab !== "logs") {
+      await stopLogStream();
+    }
+
     set({
       tabs: [...savedTabs, newTab],
       activeTabId: newId,
       activeNav: "session",
       workbenchTab: initialTab,
-      activeStreamKey: streamKey,
+      activeStreamKey: initialTab === "logs" ? streamKey : null,
+      streamStatus: initialTab === "logs" ? "connecting" : "stopped",
       selectedTarget: nextTarget,
       following: !previousMode,
       unreadWhilePaused: 0,
@@ -1019,20 +1038,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
     }
 
-    if (initialTab === "status") {
+    if (initialTab === "events" || initialTab === "overview") {
       void get().loadTargetEvents();
     }
 
-    await launchStream(
-      selectedContext,
-      selectedNamespace,
-      resolved,
-      previousMode,
-      false,
-      null,
-      set,
-      get,
-    );
+    if (initialTab === "logs") {
+      await launchStream(
+        selectedContext,
+        selectedNamespace,
+        resolved,
+        previousMode,
+        false,
+        null,
+        set,
+        get,
+      );
+    }
   },
 
   switchPodOrContainer: async (podName, containerName) => {
@@ -1597,6 +1618,51 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ rolloutProgress: null, rolloutTriggerError: null });
   },
 }));
+
+async function ensureActiveLogStream(
+  get: () => AppStoreState,
+  set: (
+    partial:
+      | Partial<AppStoreState>
+      | ((state: AppStoreState) => Partial<AppStoreState>),
+  ) => void,
+) {
+  const state = get();
+  const { selectedContext, selectedNamespace, selectedTarget, activeStreamKey, streamStatus, logs } =
+    state;
+  if (!selectedContext || !selectedNamespace || !selectedTarget) return;
+
+  const targetKey = computeStreamKey(selectedContext, selectedNamespace, selectedTarget);
+  if (!targetKey) return;
+  if (
+    activeStreamKey === targetKey &&
+    (streamStatus === "streaming" || streamStatus === "connecting" || streamStatus === "completed")
+  ) {
+    return;
+  }
+
+  const resolved = resolveLogTargets(selectedTarget);
+  if (resolved.length === 0) return;
+
+  const hasCachedLive = logs.length > 0 && !selectedTarget.previousMode;
+  const sinceTime = hasCachedLive
+    ? ([...logs]
+        .reverse()
+        .find((l) => l.kind === "stdout" && l.timestamp)?.timestamp ?? null)
+    : null;
+
+  set({ activeStreamKey: targetKey });
+  await launchStream(
+    selectedContext,
+    selectedNamespace,
+    resolved,
+    selectedTarget.previousMode,
+    hasCachedLive,
+    sinceTime,
+    set,
+    get,
+  );
+}
 
 async function launchStream(
   context: string,

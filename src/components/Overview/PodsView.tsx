@@ -209,12 +209,14 @@ export function PodsView() {
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-window)]/60 text-[11px] font-medium text-[var(--text-muted)]">
-                    <th className="py-2.5 pl-4 pr-3 font-medium">Pod 名称</th>
+                    <th className="min-w-[220px] max-w-[320px] py-2.5 pl-4 pr-3 font-medium">
+                      Pod 名称
+                    </th>
                     <th className="px-3 py-2.5 font-medium">所属负载</th>
-                    <th className="w-40 px-3 py-2.5 font-medium">状态</th>
+                    <th className="w-36 px-3 py-2.5 font-medium">状态</th>
                     <th className="w-16 px-3 py-2.5 font-medium">重启</th>
                     <th className="px-3 py-2.5 font-medium">镜像与版本</th>
-                    <th className="w-44 py-2.5 pl-3 pr-4 text-right font-medium">
+                    <th className="w-36 py-2.5 pl-3 pr-4 text-right font-medium">
                       快捷操作
                     </th>
                   </tr>
@@ -337,6 +339,7 @@ export function PodsView() {
                                   desiredReplicas: pod.totalContainers,
                                   readyReplicas: pod.readyContainers,
                                   podName: pod.name,
+                                  initialTab: "logs",
                                 })
                               }
                               className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100"

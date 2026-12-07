@@ -147,7 +147,7 @@ export function Sidebar() {
       </div>
 
       {/* 集群与命名空间切换 */}
-      <div className="space-y-1.5 px-2.5 pb-2.5">
+      <div className="min-w-0 space-y-1.5 overflow-visible px-2.5 pb-2.5">
         <SelectMenu
           variant="compact"
           icon={<Server className="h-3.5 w-3.5" />}
@@ -156,6 +156,7 @@ export function Sidebar() {
           options={contextOptions}
           disabled={loadingContexts || contexts.length === 0}
           onChange={(val) => void selectContext(val)}
+          className="w-full"
           title="切换 Kubernetes 上下文"
         />
 

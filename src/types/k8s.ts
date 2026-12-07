@@ -323,7 +323,7 @@ export interface SelectedTarget {
 
 export type NavSection = "workloads" | "pods" | "port_forwards" | "session";
 export type OverviewNavSection = "workloads" | "pods";
-export type WorkbenchTab = "logs" | "status" | "config";
+export type WorkbenchTab = "overview" | "logs" | "events" | "config";
 
 export interface PortForwardPrefill {
   targetKind: PortForwardTargetKind;

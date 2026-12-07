@@ -17,7 +17,8 @@ import { RuntimeConfigTab } from "../Inspector/RuntimeConfigTab";
 import { WorkloadsView } from "../Overview/WorkloadsView";
 import { ContextWindowDialog } from "../LogViewer/ContextWindowDialog";
 import { LogStreamView } from "./LogStreamView";
-import { WorkbenchStatusTab } from "./WorkbenchStatusTab";
+import { WorkbenchEventsTab } from "./WorkbenchEventsTab";
+import { WorkbenchOverviewTab } from "./WorkbenchOverviewTab";
 
 function readScrollTop(): number {
   let current = 0;
@@ -162,12 +163,13 @@ export function ServiceWorkbench() {
           </button>
         </div>
 
-        {/* 中央：清晰的三分段视图切换 */}
+        {/* 中央：清晰的分段菜单 */}
         <div className="flex h-8 shrink-0 items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-xs">
           {(
             [
+              { id: "overview", label: "概览" },
               { id: "logs", label: "日志" },
-              { id: "status", label: "状态与事件", warn: hasHealthWarning },
+              { id: "events", label: "事件", warn: hasHealthWarning },
               { id: "config", label: "配置与镜像" },
             ] as Array<{ id: WorkbenchTab; label: string; warn?: boolean }>
           ).map((item) => {
@@ -299,11 +301,13 @@ export function ServiceWorkbench() {
       <RolloutConfirmDialog />
       <ContextWindowDialog />
 
-      {/* 三选一主画布 */}
-      {workbenchTab === "logs" ? (
+      {/* 四选一主画布 */}
+      {workbenchTab === "overview" ? (
+        <WorkbenchOverviewTab />
+      ) : workbenchTab === "logs" ? (
         <LogStreamView />
-      ) : workbenchTab === "status" ? (
-        <WorkbenchStatusTab />
+      ) : workbenchTab === "events" ? (
+        <WorkbenchEventsTab />
       ) : (
         <div className="scroller flex-1 overflow-y-auto px-6 py-5">
           <div className="mx-auto max-w-5xl">
