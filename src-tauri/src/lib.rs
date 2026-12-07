@@ -37,6 +37,13 @@ pub fn run() {
             commands::check_deployment_restart_permission,
             commands::trigger_deployment_rollout_restart,
             commands::cancel_rollout_tracking,
+            commands::toggle_pinned_target,
+            commands::list_services,
+            commands::probe_local_port,
+            commands::list_port_forwards,
+            commands::start_port_forward,
+            commands::stop_port_forward,
+            commands::open_local_forward_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building PodEcho");
@@ -46,7 +53,9 @@ pub fn run() {
             let state = app_handle.state::<AppState>();
             let manager = state.stream_manager.clone();
             let tracker = state.rollout_tracker.clone();
+            let pf_manager = state.port_forward_manager.clone();
             tauri::async_runtime::block_on(async move {
+                pf_manager.stop_all().await;
                 tracker.stop().await;
                 manager.stop().await;
             });

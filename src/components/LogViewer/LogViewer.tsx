@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
+  ArrowRightLeft,
   Ban,
   Braces,
   ChevronDown,
@@ -16,6 +17,7 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Star,
   Terminal,
   WifiOff,
   WrapText,
@@ -36,6 +38,7 @@ import { RolloutStatusBanner } from "../Inspector/RolloutStatusBanner";
 import { StatusEventsPanel } from "../Inspector/StatusEventsPanel";
 import { ContextWindowDialog } from "./ContextWindowDialog";
 import { JsonInspectorDrawer } from "./JsonInspectorDrawer";
+import { PortForwardPopover } from "./PortForwardPopover";
 
 const POD_BADGE_COLORS = [
   "text-sky-600 dark:text-sky-400",
@@ -186,7 +189,12 @@ export function LogViewer() {
     restartPermission,
     checkingRestartPermission,
     forceShowLogSource,
+    pinnedTargets,
+    portForwards,
+    portForwardOpen,
     toggleSidebar,
+    togglePinTarget,
+    setPortForwardOpen,
     refreshResources,
     switchPodOrContainer,
     setPreviousMode,
@@ -526,6 +534,17 @@ export function LogViewer() {
   const hasActiveFilterBadges =
     fieldFilter !== null || excludeTerms.length > 0;
 
+  const isPinned = pinnedTargets.some(
+    (p) =>
+      p.context === selectedContext &&
+      p.namespace === selectedNamespace &&
+      p.kind === selectedTarget.kind &&
+      p.name === selectedTarget.name,
+  );
+  const activeForwardCount = portForwards.filter(
+    (f) => f.status === "active",
+  ).length;
+
   return (
     <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
       {/* 头部：目标、Pod/容器范围、实时/上次日志切换、独立操作菜单 */}
@@ -553,6 +572,25 @@ export function LogViewer() {
           <span className="truncate font-semibold text-[var(--text-primary)]">
             {selectedTarget.kind} {selectedTarget.name}
           </span>
+          <button
+            type="button"
+            onClick={() =>
+              void togglePinTarget({
+                context: selectedContext,
+                namespace: selectedNamespace,
+                kind: selectedTarget.kind,
+                name: selectedTarget.name,
+              })
+            }
+            className={`shrink-0 rounded p-0.5 transition ${
+              isPinned
+                ? "text-amber-500"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+            title={isPinned ? "取消星标置顶" : "星标置顶此服务"}
+          >
+            <Star className={`h-3.5 w-3.5 ${isPinned ? "fill-current" : ""}`} />
+          </button>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -627,6 +665,28 @@ export function LogViewer() {
           </div>
 
           <StreamStatusBadge status={streamStatus} />
+
+          {/* 端口转发浮层入口 */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setPortForwardOpen(!portForwardOpen)}
+              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition ${
+                activeForwardCount > 0
+                  ? "border-[var(--status-ok)] bg-[var(--bg-window)] text-[var(--status-ok)]"
+                  : portForwardOpen
+                    ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
+                    : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+              title="本地端口转发 (127.0.0.1)"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              <span>
+                转发{activeForwardCount > 0 ? ` · ${activeForwardCount}` : ""}
+              </span>
+            </button>
+            <PortForwardPopover />
+          </div>
 
           {/* 独立操作菜单（与日志工具栏物理隔离） */}
           <div ref={menuRef} className="relative">

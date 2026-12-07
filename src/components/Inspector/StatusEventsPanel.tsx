@@ -8,14 +8,17 @@ import {
 } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 import { formatKubectlError } from "../../types/k8s";
+import { RuntimeConfigTab } from "./RuntimeConfigTab";
 
 export function StatusEventsPanel() {
   const {
     selectedTarget,
     inspectorOpen,
+    inspectorTab,
     eventsState,
     loadingEvents,
     toggleInspector,
+    setInspectorTab,
     loadTargetEvents,
     setPreviousMode,
   } = useAppStore();
@@ -91,22 +94,57 @@ export function StatusEventsPanel() {
         </button>
 
         {inspectorOpen && (
-          <button
-            type="button"
-            onClick={() => void loadTargetEvents()}
-            disabled={loadingEvents}
-            className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <RefreshCw
-              className={`h-3 w-3 ${loadingEvents ? "animate-spin" : ""}`}
-            />
-            <span>刷新事件</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="flex overflow-hidden rounded border border-[var(--border-strong)] bg-[var(--bg-window)] text-[11px]">
+              <button
+                type="button"
+                onClick={() => setInspectorTab("status")}
+                className={`px-2 py-0.5 transition ${
+                  inspectorTab === "status"
+                    ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                状态与事件
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectorTab("runtime")}
+                className={`border-l border-[var(--border-strong)] px-2 py-0.5 transition ${
+                  inspectorTab === "runtime"
+                    ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                运行信息与版本
+              </button>
+            </div>
+
+            {inspectorTab === "status" && (
+              <button
+                type="button"
+                onClick={() => void loadTargetEvents()}
+                disabled={loadingEvents}
+                className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${loadingEvents ? "animate-spin" : ""}`}
+                />
+                <span>刷新事件</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
       {/* 展开内容区（限制高度，确保日志主体占主导空间） */}
-      {inspectorOpen && (
+      {inspectorOpen && inspectorTab === "runtime" && (
+        <div className="scroller max-h-64 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-window)] px-4 py-3">
+          <RuntimeConfigTab />
+        </div>
+      )}
+
+      {inspectorOpen && inspectorTab === "status" && (
         <div className="scroller grid max-h-60 grid-cols-1 gap-4 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-window)] px-4 py-3 md:grid-cols-2">
           {/* 左侧：Pod 与容器状态 */}
           <div className="space-y-2">

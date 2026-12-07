@@ -5,12 +5,17 @@ import type {
   CopySelectionResult,
   EnvironmentStatus,
   K8sEventItem,
+  K8sServiceItem,
   KubeContext,
   LogFilterCriteria,
   LogSourceTarget,
   LogStreamEvent,
   NamespaceListResult,
   NamespaceResourcesSnapshot,
+  PinnedTarget,
+  PortForwardEntry,
+  PortForwardRequest,
+  PortProbeResult,
   ResourceLoadState,
   RestartPermissionStatus,
   RolloutProgressEvent,
@@ -162,4 +167,48 @@ export async function triggerDeploymentRolloutRestart(params: {
 
 export async function cancelRolloutTracking(): Promise<void> {
   return invoke("cancel_rollout_tracking");
+}
+
+export async function togglePinnedTarget(
+  target: PinnedTarget,
+): Promise<PinnedTarget[]> {
+  return invoke<PinnedTarget[]>("toggle_pinned_target", { target });
+}
+
+export async function listServices(
+  context: string,
+  namespace: string,
+): Promise<ResourceLoadState<K8sServiceItem[]>> {
+  return invoke<ResourceLoadState<K8sServiceItem[]>>("list_services", {
+    context,
+    namespace,
+  });
+}
+
+export async function probeLocalPort(port: number): Promise<PortProbeResult> {
+  return invoke<PortProbeResult>("probe_local_port", { port });
+}
+
+export async function listPortForwards(): Promise<PortForwardEntry[]> {
+  return invoke<PortForwardEntry[]>("list_port_forwards");
+}
+
+export async function startPortForward(
+  request: PortForwardRequest,
+  onUpdate: (entry: PortForwardEntry) => void,
+): Promise<PortForwardEntry> {
+  const channel = new Channel<PortForwardEntry>();
+  channel.onmessage = onUpdate;
+  return invoke<PortForwardEntry>("start_port_forward", {
+    request,
+    onUpdate: channel,
+  });
+}
+
+export async function stopPortForward(id: number): Promise<void> {
+  return invoke("stop_port_forward", { id });
+}
+
+export async function openLocalForwardUrl(port: number): Promise<void> {
+  return invoke("open_local_forward_url", { port });
 }

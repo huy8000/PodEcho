@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use crate::k8s::models::{
-    ContainerInfo, K8sDeployment, K8sJob, K8sPod, K8sReplicaSet, K8sStatefulSet,
-    NamespaceResourcesSnapshot, PodItem, ResourceLoadState, WorkloadItem, WorkloadKind,
+    ContainerInfo, ContainerPortInfo, EnvVarSummary, K8sContainerSpec, K8sDeployment, K8sEnvVar,
+    K8sJob, K8sPod, K8sReplicaSet, K8sStatefulSet, NamespaceResourcesSnapshot, PodItem,
+    ResourceLoadState, ResourceRequirementsSummary, WorkloadItem, WorkloadKind,
 };
 
 /// 严格依据 Kubernetes `metadata.ownerReferences[].uid` 解析工作负载到 Pod 的真实归属关系，
@@ -293,6 +294,39 @@ fn convert_pod(
     let mut containers = Vec::with_capacity(pod.spec.containers.len());
 
     for spec in &pod.spec.containers {
+        let ports: Vec<ContainerPortInfo> = spec
+            .ports
+            .iter()
+            .map(|p| ContainerPortInfo {
+                name: p.name.clone(),
+                container_port: p.container_port,
+                protocol: p.protocol.clone().unwrap_or_else(|| "TCP".to_string()),
+            })
+            .collect();
+        let env_vars: Vec<EnvVarSummary> = spec.env.iter().map(summarize_env_var).collect();
+        let env_from: Vec<String> = spec
+            .env_from
+            .iter()
+            .filter_map(|ef| {
+                if let Some(cm) = &ef.config_map_ref {
+                    Some(format!(
+                        "ConfigMap: {}",
+                        cm.name.as_deref().unwrap_or("-")
+                    ))
+                } else if let Some(sec) = &ef.secret_ref {
+                    Some(format!(
+                        "Secret: {}",
+                        sec.name.as_deref().unwrap_or("-")
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let liveness_probe = summarize_probe(spec.liveness_probe.as_ref());
+        let readiness_probe = summarize_probe(spec.readiness_probe.as_ref());
+        let resources = summarize_resources(spec);
+
         if let Some(cs) = status_map.get(spec.name.as_str()) {
             if cs.ready {
                 ready_containers += 1;
@@ -309,6 +343,14 @@ fn convert_pod(
                 state_reason,
                 last_termination_reason,
                 last_exit_code,
+                image: spec.image.clone(),
+                image_id: cs.image_id.clone().filter(|s| !s.is_empty()),
+                ports,
+                env_vars,
+                env_from,
+                liveness_probe,
+                readiness_probe,
+                resources,
             });
         } else {
             containers.push(ContainerInfo {
@@ -319,6 +361,14 @@ fn convert_pod(
                 state_reason: None,
                 last_termination_reason: None,
                 last_exit_code: None,
+                image: spec.image.clone(),
+                image_id: None,
+                ports,
+                env_vars,
+                env_from,
+                liveness_probe,
+                readiness_probe,
+                resources,
             });
         }
     }
@@ -380,6 +430,82 @@ fn extract_last_termination(last_state: Option<&serde_json::Value>) -> (Option<S
         .and_then(|c| c.as_i64())
         .map(|c| c as i32);
     (reason, exit_code)
+}
+
+fn summarize_env_var(env: &K8sEnvVar) -> EnvVarSummary {
+    let source = match &env.value_from {
+        None => "字面量".to_string(),
+        Some(vf) => {
+            if let Some(cm) = &vf.config_map_key_ref {
+                format!(
+                    "ConfigMap: {} / {}",
+                    cm.name.as_deref().unwrap_or("-"),
+                    cm.key.as_deref().unwrap_or("-")
+                )
+            } else if let Some(sec) = &vf.secret_key_ref {
+                format!(
+                    "Secret: {} / {}",
+                    sec.name.as_deref().unwrap_or("-"),
+                    sec.key.as_deref().unwrap_or("-")
+                )
+            } else if let Some(fr) = &vf.field_ref {
+                format!("FieldRef: {}", fr.field_path.as_deref().unwrap_or("-"))
+            } else if let Some(rfr) = &vf.resource_field_ref {
+                format!(
+                    "Resource: {}",
+                    rfr.resource.as_deref().unwrap_or("-")
+                )
+            } else {
+                "valueFrom".to_string()
+            }
+        }
+    };
+    EnvVarSummary {
+        name: env.name.clone(),
+        source,
+    }
+}
+
+fn summarize_probe(probe: Option<&serde_json::Value>) -> Option<String> {
+    let obj = probe?.as_object()?;
+    if let Some(http) = obj.get("httpGet").and_then(|v| v.as_object()) {
+        let path = http.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+        let port = http
+            .get("port")
+            .map(|v| v.to_string().trim_matches('"').to_string())
+            .unwrap_or_default();
+        return Some(format!("HTTP {path}:{port}"));
+    }
+    if let Some(tcp) = obj.get("tcpSocket").and_then(|v| v.as_object()) {
+        let port = tcp
+            .get("port")
+            .map(|v| v.to_string().trim_matches('"').to_string())
+            .unwrap_or_default();
+        return Some(format!("TCP :{port}"));
+    }
+    if let Some(grpc) = obj.get("grpc").and_then(|v| v.as_object()) {
+        let port = grpc
+            .get("port")
+            .map(|v| v.to_string().trim_matches('"').to_string())
+            .unwrap_or_default();
+        return Some(format!("gRPC :{port}"));
+    }
+    if obj.contains_key("exec") {
+        return Some("Exec 命令".to_string());
+    }
+    None
+}
+
+fn summarize_resources(spec: &K8sContainerSpec) -> ResourceRequirementsSummary {
+    let Some(res) = &spec.resources else {
+        return ResourceRequirementsSummary::default();
+    };
+    ResourceRequirementsSummary {
+        cpu_request: res.requests.get("cpu").cloned(),
+        cpu_limit: res.limits.get("cpu").cloned(),
+        memory_request: res.requests.get("memory").cloned(),
+        memory_limit: res.limits.get("memory").cloned(),
+    }
 }
 
 #[cfg(test)]
@@ -444,6 +570,19 @@ mod tests {
             spec: K8sPodSpec {
                 containers: vec![K8sContainerSpec {
                     name: "app".into(),
+                    image: "ghcr.io/demo/app:v1.2.3".into(),
+                    ports: vec![],
+                    env: vec![K8sEnvVar {
+                        name: "DATABASE_URL".into(),
+                        value_from: None,
+                    }],
+                    env_from: vec![],
+                    liveness_probe: Some(serde_json::json!({ "httpGet": { "path": "/healthz", "port": 8080 } })),
+                    readiness_probe: None,
+                    resources: Some(crate::k8s::models::K8sResourceRequirements {
+                        requests: [("memory".into(), "128Mi".into())].into_iter().collect(),
+                        limits: [("memory".into(), "512Mi".into())].into_iter().collect(),
+                    }),
                 }],
             },
             status: K8sPodStatus {
@@ -452,6 +591,7 @@ mod tests {
                     name: "app".into(),
                     ready: false,
                     restart_count: 2,
+                    image_id: Some("docker-pullable://ghcr.io/demo/app@sha256:abcdef123456".into()),
                     state: Some(serde_json::json!({ "waiting": { "reason": "CrashLoopBackOff" } })),
                     last_state: Some(serde_json::json!({ "terminated": { "reason": "OOMKilled", "exitCode": 137 } })),
                 }],
@@ -470,6 +610,13 @@ mod tests {
             spec: K8sPodSpec {
                 containers: vec![K8sContainerSpec {
                     name: "sh".into(),
+                    image: "busybox:latest".into(),
+                    ports: vec![],
+                    env: vec![],
+                    env_from: vec![],
+                    liveness_probe: None,
+                    readiness_probe: None,
+                    resources: None,
                 }],
             },
             status: K8sPodStatus::default(),
@@ -495,6 +642,26 @@ mod tests {
             Some("OOMKilled")
         );
         assert_eq!(deploys[0].pods[0].containers[0].last_exit_code, Some(137));
+        assert_eq!(
+            deploys[0].pods[0].containers[0].image_id.as_deref(),
+            Some("docker-pullable://ghcr.io/demo/app@sha256:abcdef123456")
+        );
+        assert_eq!(
+            deploys[0].pods[0].containers[0].env_vars[0].name,
+            "DATABASE_URL"
+        );
+        assert_eq!(
+            deploys[0].pods[0].containers[0].env_vars[0].source,
+            "字面量"
+        );
+        assert_eq!(
+            deploys[0].pods[0].containers[0].liveness_probe.as_deref(),
+            Some("HTTP /healthz:8080")
+        );
+        assert_eq!(
+            deploys[0].pods[0].containers[0].resources.memory_limit.as_deref(),
+            Some("512Mi")
+        );
         assert!(deploys[0].related_uids.contains(&"dep-uid-1".to_string()));
         assert!(deploys[0].related_uids.contains(&"rs-uid-1".to_string()));
         assert!(deploys[0].related_uids.contains(&"pod-uid-1".to_string()));

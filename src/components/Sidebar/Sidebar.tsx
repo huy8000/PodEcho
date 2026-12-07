@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Search,
   Server,
+  Star,
 } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 import type { PodItem, WorkloadItem, WorkloadKind } from "../../types/k8s";
@@ -23,6 +24,7 @@ export function Sidebar() {
     loadingResources,
     sidebarFilter,
     selectedTarget,
+    pinnedTargets,
     selectContext,
     selectNamespace,
     addManualNamespace,
@@ -30,6 +32,8 @@ export function Sidebar() {
     setSidebarFilter,
     setCommandPaletteOpen,
     openTargetLogs,
+    openPinnedTarget,
+    togglePinTarget,
   } = useAppStore();
 
   const [addingNs, setAddingNs] = useState(false);
@@ -225,6 +229,57 @@ export function Sidebar() {
 
       {/* 资源列表 */}
       <div className="scroller flex-1 overflow-y-auto px-2 py-2 space-y-4">
+        {pinnedTargets.length > 0 && (
+          <div>
+            <div className="mb-1 flex items-center gap-1 px-2 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              <Star className="h-3 w-3 text-amber-500" />
+              <span>星标置顶</span>
+            </div>
+            <div className="space-y-0.5">
+              {pinnedTargets.map((pin) => {
+                const active =
+                  pin.context === selectedContext &&
+                  pin.namespace === selectedNamespace &&
+                  selectedTarget?.kind === pin.kind &&
+                  selectedTarget?.name === pin.name;
+                return (
+                  <div
+                    key={`${pin.context}/${pin.namespace}/${pin.kind}/${pin.name}`}
+                    className={`group flex items-center justify-between rounded-md px-2 py-1 text-xs transition ${
+                      active
+                        ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                        : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void openPinnedTarget(pin)}
+                      className="min-w-0 flex-1 text-left"
+                      title={`${pin.context} / ${pin.namespace} / ${pin.kind} ${pin.name}`}
+                    >
+                      <div className="truncate">{pin.name}</div>
+                      {(pin.context !== selectedContext ||
+                        pin.namespace !== selectedNamespace) && (
+                        <div className="truncate text-[10px] text-[var(--text-muted)]">
+                          {pin.context}/{pin.namespace}
+                        </div>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void togglePinTarget(pin)}
+                      className="ml-1 shrink-0 rounded p-0.5 text-amber-500 opacity-0 transition group-hover:opacity-100"
+                      title="取消置顶"
+                    >
+                      <Star className="h-3 w-3 fill-current" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {!resources && loadingResources && (
           <div className="px-2 py-6 text-center text-xs text-[var(--text-muted)]">
             正在发现资源...

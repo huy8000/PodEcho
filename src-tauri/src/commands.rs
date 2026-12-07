@@ -4,9 +4,14 @@ use std::sync::Arc;
 
 use podecho_core::env::EnvironmentStatus;
 use podecho_core::k8s::models::{
-    ContextWindowResult, CopySelectionResult, K8sEventItem, KubeContext, LogFilterCriteria,
-    LogSourceTarget, LogStreamEvent, LogStreamRequest, NamespaceListResult,
-    NamespaceResourcesSnapshot, ResourceLoadState, RestartPermissionStatus, RolloutProgressEvent,
+    ContextWindowResult, CopySelectionResult, K8sEventItem, K8sServiceItem, KubeContext,
+    LogFilterCriteria, LogSourceTarget, LogStreamEvent, LogStreamRequest, NamespaceListResult,
+    NamespaceResourcesSnapshot, PinnedTarget, PortForwardEntry, PortForwardRequest,
+    PortProbeResult, ResourceLoadState, RestartPermissionStatus, RolloutProgressEvent,
+    SavedPortForwardRule,
+};
+use podecho_core::k8s::port_forward::{
+    PortForwardManager, probe_local_port as core_probe_local_port,
 };
 use podecho_core::k8s::rollout::{
     RolloutTracker, check_deployment_restart_permission as core_check_restart_permission,
@@ -28,6 +33,7 @@ pub struct AppState {
     pub prefs_path: Option<PathBuf>,
     pub stream_manager: Arc<LogStreamManager>,
     pub rollout_tracker: Arc<RolloutTracker>,
+    pub port_forward_manager: Arc<PortForwardManager>,
 }
 
 impl AppState {
@@ -42,6 +48,7 @@ impl AppState {
             prefs_path,
             stream_manager: Arc::new(LogStreamManager::new()),
             rollout_tracker: Arc::new(RolloutTracker::new()),
+            port_forward_manager: Arc::new(PortForwardManager::new()),
         }
     }
 
@@ -341,6 +348,104 @@ pub async fn trigger_deployment_rollout_restart(
 pub async fn cancel_rollout_tracking(state: State<'_, AppState>) -> Result<(), String> {
     state.rollout_tracker.stop().await;
     state.stream_manager.set_rollout_guard(false).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn toggle_pinned_target(
+    state: State<'_, AppState>,
+    target: PinnedTarget,
+) -> Result<Vec<PinnedTarget>, String> {
+    let mut prefs = state.prefs.lock().await;
+    if let Some(pos) = prefs.pinned_targets.iter().position(|p| p == &target) {
+        prefs.pinned_targets.remove(pos);
+    } else {
+        prefs.pinned_targets.push(target);
+    }
+    let result = prefs.pinned_targets.clone();
+    state.persist(&prefs);
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn list_services(
+    state: State<'_, AppState>,
+    context: String,
+    namespace: String,
+) -> Result<ResourceLoadState<Vec<K8sServiceItem>>, KubectlError> {
+    let provider = state.provider().await;
+    provider.list_services(&context, &namespace).await
+}
+
+#[tauri::command]
+pub async fn probe_local_port(port: u16) -> Result<PortProbeResult, String> {
+    Ok(core_probe_local_port(port))
+}
+
+#[tauri::command]
+pub async fn list_port_forwards(
+    state: State<'_, AppState>,
+) -> Result<Vec<PortForwardEntry>, String> {
+    Ok(state.port_forward_manager.list_forwards().await)
+}
+
+#[tauri::command]
+pub async fn start_port_forward(
+    state: State<'_, AppState>,
+    request: PortForwardRequest,
+    on_update: Channel<PortForwardEntry>,
+) -> Result<PortForwardEntry, String> {
+    if request.local_port == 0 || request.remote_port == 0 {
+        return Err("本地端口与远程端口均须大于 0".to_string());
+    }
+
+    // 记忆常用转发映射
+    {
+        let key = format!("{}/{}", request.context, request.namespace);
+        let rule = SavedPortForwardRule {
+            target_kind: request.target_kind,
+            target_name: request.target_name.clone(),
+            local_port: request.local_port,
+            remote_port: request.remote_port,
+        };
+        let mut prefs = state.prefs.lock().await;
+        let list = prefs.saved_port_forwards_by_target.entry(key).or_default();
+        if !list.contains(&rule) {
+            list.insert(0, rule);
+            list.truncate(8);
+            state.persist(&prefs);
+        }
+    }
+
+    let custom_path = state.custom_kubectl_path().await;
+    let entry = state
+        .port_forward_manager
+        .start_forward(custom_path, request, move |ev| {
+            let _ = on_update.send(ev);
+        })
+        .await;
+    Ok(entry)
+}
+
+#[tauri::command]
+pub async fn stop_port_forward(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    state.port_forward_manager.stop_forward(id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_local_forward_url(port: u16) -> Result<(), String> {
+    if port == 0 {
+        return Err("无效端口号".to_string());
+    }
+    let url = format!("http://127.0.0.1:{port}");
+    Command::new("/usr/bin/open")
+        .arg(&url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("打开浏览器失败: {e}"))?;
     Ok(())
 }
 

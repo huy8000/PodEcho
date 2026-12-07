@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::k8s::models::{PinnedTarget, SavedPortForwardRule};
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
@@ -13,6 +15,10 @@ pub struct AppPreferences {
     pub custom_namespaces_by_context: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub exclude_terms_by_target: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub pinned_targets: Vec<PinnedTarget>,
+    #[serde(default)]
+    pub saved_port_forwards_by_target: HashMap<String, Vec<SavedPortForwardRule>>,
     pub custom_kubectl_path: Option<String>,
 }
 

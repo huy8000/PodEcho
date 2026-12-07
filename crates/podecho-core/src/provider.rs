@@ -8,9 +8,9 @@ use serde::Deserialize;
 
 use crate::env::{EnvironmentStatus, check_environment_status, resolve_environment};
 use crate::k8s::models::{
-    K8sDeployment, K8sEventItem, K8sJob, K8sList, K8sPod, K8sRawEvent, K8sReplicaSet,
-    K8sStatefulSet, KubeContext, NamespaceListResult, NamespaceResourcesSnapshot,
-    ResourceLoadState,
+    K8sDeployment, K8sEventItem, K8sJob, K8sList, K8sPod, K8sRawEvent, K8sRawService,
+    K8sReplicaSet, K8sServiceItem, K8sStatefulSet, KubeContext, NamespaceListResult,
+    NamespaceResourcesSnapshot, ResourceLoadState, ServicePortInfo,
 };
 use crate::k8s::ownership::resolve_ownership;
 use crate::kubectl::error::KubectlError;
@@ -39,6 +39,11 @@ pub trait ClusterProvider: Send + Sync {
         namespace: &'a str,
         involved_uids: &'a [String],
     ) -> BoxFuture<'a, Result<ResourceLoadState<Vec<K8sEventItem>>, KubectlError>>;
+    fn list_services<'a>(
+        &'a self,
+        context: &'a str,
+        namespace: &'a str,
+    ) -> BoxFuture<'a, Result<ResourceLoadState<Vec<K8sServiceItem>>, KubectlError>>;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -188,6 +193,66 @@ impl ClusterProvider for KubectlProvider {
                 Ok(raw) => match parse_and_filter_events(&raw, involved_uids) {
                     Ok(events) => Ok(ResourceLoadState::Loaded(events)),
                     Err(err) => Ok(ResourceLoadState::Error(err)),
+                },
+                Err(KubectlError::PermissionDenied { detail, .. }) => {
+                    Ok(ResourceLoadState::Forbidden(detail))
+                }
+                Err(err) => Ok(ResourceLoadState::Error(err)),
+            }
+        })
+    }
+
+    fn list_services<'a>(
+        &'a self,
+        context: &'a str,
+        namespace: &'a str,
+    ) -> BoxFuture<'a, Result<ResourceLoadState<Vec<K8sServiceItem>>, KubectlError>> {
+        Box::pin(async move {
+            let env = resolve_environment(self.custom_kubectl_path.as_deref()).await?;
+            let target = KubectlTarget::namespaced(context, namespace);
+            match run_command(
+                &env,
+                Some(&target),
+                &["get", "services", "-o", "json"],
+                Duration::from_secs(10),
+                "services",
+                "list",
+            )
+            .await
+            {
+                Ok(raw) => match serde_json::from_str::<K8sList<K8sRawService>>(&raw) {
+                    Ok(list) => {
+                        let mut services: Vec<K8sServiceItem> = list
+                            .items
+                            .into_iter()
+                            .filter(|s| !s.spec.ports.is_empty())
+                            .map(|s| K8sServiceItem {
+                                uid: s.metadata.uid,
+                                name: s.metadata.name,
+                                namespace: s.metadata.namespace,
+                                ports: s
+                                    .spec
+                                    .ports
+                                    .into_iter()
+                                    .map(|p| ServicePortInfo {
+                                        name: p.name,
+                                        port: p.port,
+                                        target_port: p
+                                            .target_port
+                                            .map(|v| v.to_string().trim_matches('"').to_string())
+                                            .unwrap_or_else(|| p.port.to_string()),
+                                        protocol: p.protocol.unwrap_or_else(|| "TCP".to_string()),
+                                    })
+                                    .collect(),
+                            })
+                            .collect();
+                        services.sort_by(|a, b| a.name.cmp(&b.name));
+                        Ok(ResourceLoadState::Loaded(services))
+                    }
+                    Err(e) => Ok(ResourceLoadState::Error(KubectlError::CommandFailed {
+                        exit_code: None,
+                        detail: format!("解析 Services JSON 失败: {e}"),
+                    })),
                 },
                 Err(KubectlError::PermissionDenied { detail, .. }) => {
                     Ok(ResourceLoadState::Forbidden(detail))

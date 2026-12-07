@@ -22,6 +22,8 @@ export interface AppPreferences {
   lastNamespaceByContext: Record<string, string>;
   customNamespacesByContext: Record<string, string[]>;
   excludeTermsByTarget: Record<string, string[]>;
+  pinnedTargets: PinnedTarget[];
+  savedPortForwardsByTarget: Record<string, SavedPortForwardRule[]>;
   customKubectlPath: string | null;
 }
 
@@ -44,6 +46,24 @@ export type ResourceLoadState<T> =
   | { status: "forbidden"; data: string }
   | { status: "error"; data: KubectlError };
 
+export interface ContainerPortInfo {
+  name: string | null;
+  containerPort: number;
+  protocol: string;
+}
+
+export interface EnvVarSummary {
+  name: string;
+  source: string;
+}
+
+export interface ResourceRequirementsSummary {
+  cpuRequest: string | null;
+  cpuLimit: string | null;
+  memoryRequest: string | null;
+  memoryLimit: string | null;
+}
+
 export interface ContainerInfo {
   name: string;
   ready: boolean;
@@ -52,6 +72,83 @@ export interface ContainerInfo {
   stateReason: string | null;
   lastTerminationReason: string | null;
   lastExitCode: number | null;
+  image: string;
+  imageId: string | null;
+  ports: ContainerPortInfo[];
+  envVars: EnvVarSummary[];
+  envFrom: string[];
+  livenessProbe: string | null;
+  readinessProbe: string | null;
+  resources: ResourceRequirementsSummary;
+}
+
+export interface ServicePortInfo {
+  name: string | null;
+  port: number;
+  targetPort: string;
+  protocol: string;
+}
+
+export interface K8sServiceItem {
+  uid: string;
+  name: string;
+  namespace: string;
+  ports: ServicePortInfo[];
+}
+
+export type PortForwardTargetKind = "deployment" | "service" | "pod";
+
+export type PortForwardStatus =
+  | "starting"
+  | "active"
+  | "reconnecting"
+  | "target_missing"
+  | "error"
+  | "stopped";
+
+export interface PortForwardRequest {
+  context: string;
+  namespace: string;
+  targetKind: PortForwardTargetKind;
+  targetName: string;
+  localPort: number;
+  remotePort: number;
+  autoReconnect: boolean;
+}
+
+export interface PortForwardEntry {
+  id: number;
+  context: string;
+  namespace: string;
+  targetKind: PortForwardTargetKind;
+  targetName: string;
+  requestedLocalPort: number;
+  boundLocalPort: number | null;
+  remotePort: number;
+  status: PortForwardStatus;
+  message: string | null;
+  autoReconnect: boolean;
+}
+
+export interface PortProbeResult {
+  requestedPort: number;
+  available: boolean;
+  suggestedPort: number;
+  warning: string | null;
+}
+
+export interface SavedPortForwardRule {
+  targetKind: PortForwardTargetKind;
+  targetName: string;
+  localPort: number;
+  remotePort: number;
+}
+
+export interface PinnedTarget {
+  context: string;
+  namespace: string;
+  kind: WorkloadKind;
+  name: string;
 }
 
 export type WorkloadKind = "Deployment" | "StatefulSet" | "Job" | "Pod";

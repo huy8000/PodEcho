@@ -32,6 +32,30 @@ pub enum ResourceLoadState<T> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ContainerPortInfo {
+    pub name: Option<String>,
+    pub container_port: u16,
+    pub protocol: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvVarSummary {
+    pub name: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceRequirementsSummary {
+    pub cpu_request: Option<String>,
+    pub cpu_limit: Option<String>,
+    pub memory_request: Option<String>,
+    pub memory_limit: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ContainerInfo {
     pub name: String,
     pub ready: bool,
@@ -40,6 +64,14 @@ pub struct ContainerInfo {
     pub state_reason: Option<String>,
     pub last_termination_reason: Option<String>,
     pub last_exit_code: Option<i32>,
+    pub image: String,
+    pub image_id: Option<String>,
+    pub ports: Vec<ContainerPortInfo>,
+    pub env_vars: Vec<EnvVarSummary>,
+    pub env_from: Vec<String>,
+    pub liveness_probe: Option<String>,
+    pub readiness_probe: Option<String>,
+    pub resources: ResourceRequirementsSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,6 +273,98 @@ pub enum LogStreamEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ServicePortInfo {
+    pub name: Option<String>,
+    pub port: u16,
+    pub target_port: String,
+    pub protocol: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sServiceItem {
+    pub uid: String,
+    pub name: String,
+    pub namespace: String,
+    pub ports: Vec<ServicePortInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortForwardTargetKind {
+    Deployment,
+    Service,
+    Pod,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortForwardStatus {
+    Starting,
+    Active,
+    Reconnecting,
+    TargetMissing,
+    Error,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortForwardRequest {
+    pub context: String,
+    pub namespace: String,
+    pub target_kind: PortForwardTargetKind,
+    pub target_name: String,
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub auto_reconnect: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortForwardEntry {
+    pub id: u64,
+    pub context: String,
+    pub namespace: String,
+    pub target_kind: PortForwardTargetKind,
+    pub target_name: String,
+    pub requested_local_port: u16,
+    pub bound_local_port: Option<u16>,
+    pub remote_port: u16,
+    pub status: PortForwardStatus,
+    pub message: Option<String>,
+    pub auto_reconnect: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortProbeResult {
+    pub requested_port: u16,
+    pub available: bool,
+    pub suggested_port: u16,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedPortForwardRule {
+    pub target_kind: PortForwardTargetKind,
+    pub target_name: String,
+    pub local_port: u16,
+    pub remote_port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedTarget {
+    pub context: String,
+    pub namespace: String,
+    pub kind: WorkloadKind,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RestartPermissionStatus {
     pub allowed: bool,
     pub reason: Option<String>,
@@ -436,6 +560,83 @@ pub struct K8sPodSpec {
 #[serde(rename_all = "camelCase")]
 pub struct K8sContainerSpec {
     pub name: String,
+    #[serde(default)]
+    pub image: String,
+    #[serde(default)]
+    pub ports: Vec<K8sContainerPort>,
+    #[serde(default)]
+    pub env: Vec<K8sEnvVar>,
+    #[serde(default)]
+    pub env_from: Vec<K8sEnvFromSource>,
+    pub liveness_probe: Option<serde_json::Value>,
+    pub readiness_probe: Option<serde_json::Value>,
+    pub resources: Option<K8sResourceRequirements>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sContainerPort {
+    pub name: Option<String>,
+    pub container_port: u16,
+    pub protocol: Option<String>,
+}
+
+/// 仅解析变量名与 valueFrom 来源，不读取或透传任何明文 value。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sEnvVar {
+    pub name: String,
+    pub value_from: Option<K8sEnvVarSource>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sEnvVarSource {
+    pub config_map_key_ref: Option<K8sKeyRef>,
+    pub secret_key_ref: Option<K8sKeyRef>,
+    pub field_ref: Option<K8sFieldRef>,
+    pub resource_field_ref: Option<K8sResourceFieldRef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sKeyRef {
+    pub name: Option<String>,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sFieldRef {
+    pub field_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sResourceFieldRef {
+    pub resource: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sEnvFromSource {
+    pub config_map_ref: Option<K8sLocalObjRef>,
+    pub secret_ref: Option<K8sLocalObjRef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sLocalObjRef {
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sResourceRequirements {
+    #[serde(default)]
+    pub requests: HashMap<String, String>,
+    #[serde(default)]
+    pub limits: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -454,8 +655,34 @@ pub struct K8sContainerStatus {
     pub ready: bool,
     #[serde(default)]
     pub restart_count: u32,
+    #[serde(rename = "imageID")]
+    pub image_id: Option<String>,
     pub state: Option<serde_json::Value>,
     pub last_state: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sRawService {
+    pub metadata: K8sObjectMeta,
+    #[serde(default)]
+    pub spec: K8sServiceSpec,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sServiceSpec {
+    #[serde(default)]
+    pub ports: Vec<K8sServicePort>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sServicePort {
+    pub name: Option<String>,
+    pub port: u16,
+    pub target_port: Option<serde_json::Value>,
+    pub protocol: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

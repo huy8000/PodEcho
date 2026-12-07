@@ -10,13 +10,19 @@ import {
   getPreferences,
   listContexts,
   listNamespaces,
+  listPortForwards,
   listResources,
+  listServices,
   listTargetEvents,
+  openLocalForwardUrl,
   saveExcludeTerms,
   saveLastSelection,
   setKubectlPath,
   startLogStream,
+  startPortForward,
   stopLogStream,
+  stopPortForward,
+  togglePinnedTarget,
   triggerDeploymentRolloutRestart,
 } from "../api/tauri";
 import {
@@ -26,6 +32,7 @@ import {
   type ContextWindowResult,
   type EnvironmentStatus,
   type K8sEventItem,
+  type K8sServiceItem,
   type KubeContext,
   type KubectlError,
   type LogEntry,
@@ -35,7 +42,10 @@ import {
   type LogSourceTarget,
   type LogStreamEvent,
   type NamespaceResourcesSnapshot,
+  type PinnedTarget,
   type PodItem,
+  type PortForwardEntry,
+  type PortForwardRequest,
   type ResourceLoadState,
   type RestartPermissionStatus,
   type RolloutProgressEvent,
@@ -117,10 +127,18 @@ interface AppStoreState {
   selectionFocusId: number | null;
   copyToast: string | null;
 
-  // 可展开状态与事件面板
+  // 可展开状态、事件与运行信息面板
   inspectorOpen: boolean;
+  inspectorTab: "status" | "runtime";
   eventsState: ResourceLoadState<K8sEventItem[]> | null;
   loadingEvents: boolean;
+
+  // 星标置顶与端口转发
+  pinnedTargets: PinnedTarget[];
+  portForwards: PortForwardEntry[];
+  servicesState: ResourceLoadState<K8sServiceItem[]> | null;
+  portForwardOpen: boolean;
+  portForwardPrefillPort: number | null;
 
   // Deployment 滚动重启
   restartPermission: RestartPermissionStatus | null;
@@ -183,7 +201,16 @@ interface AppStoreState {
   copySelectedLogs: () => Promise<void>;
 
   toggleInspector: () => void;
+  setInspectorTab: (tab: "status" | "runtime") => void;
   loadTargetEvents: () => Promise<void>;
+
+  togglePinTarget: (target: PinnedTarget) => Promise<void>;
+  openPinnedTarget: (pin: PinnedTarget) => Promise<void>;
+  setPortForwardOpen: (open: boolean, prefillRemotePort?: number | null) => void;
+  loadServices: () => Promise<void>;
+  createPortForward: (req: PortForwardRequest) => Promise<void>;
+  stopPortForwardById: (id: number) => Promise<void>;
+  openForwardInBrowser: (port: number) => Promise<void>;
 
   setRolloutConfirmOpen: (open: boolean) => void;
   executeDeploymentRestart: () => Promise<void>;
@@ -237,8 +264,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   copyToast: null,
 
   inspectorOpen: false,
+  inspectorTab: "status",
   eventsState: null,
   loadingEvents: false,
+
+  pinnedTargets: [],
+  portForwards: [],
+  servicesState: null,
+  portForwardOpen: false,
+  portForwardPrefillPort: null,
 
   restartPermission: null,
   checkingRestartPermission: false,
@@ -250,11 +284,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   initialize: async () => {
     set({ loadingContexts: true, connectionError: null });
     try {
-      const [envStatus, prefs] = await Promise.all([
+      const [envStatus, prefs, activeForwards] = await Promise.all([
         checkEnvironment(),
         getPreferences(),
+        listPortForwards().catch(() => [] as PortForwardEntry[]),
       ]);
-      set({ envStatus, preferences: prefs });
+      set({
+        envStatus,
+        preferences: prefs,
+        pinnedTargets: prefs.pinnedTargets ?? [],
+        portForwards: activeForwards,
+      });
 
       if (!envStatus.ok) {
         set({ loadingContexts: false });
@@ -821,9 +861,180 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   toggleInspector: () => {
     const nextOpen = !get().inspectorOpen;
     set({ inspectorOpen: nextOpen });
-    if (nextOpen && get().selectedTarget && !get().eventsState) {
+    if (
+      nextOpen &&
+      get().inspectorTab === "status" &&
+      get().selectedTarget &&
+      !get().eventsState
+    ) {
       void get().loadTargetEvents();
     }
+  },
+
+  setInspectorTab: (tab) => {
+    set({ inspectorTab: tab, inspectorOpen: true });
+    if (tab === "status" && get().selectedTarget && !get().eventsState) {
+      void get().loadTargetEvents();
+    }
+  },
+
+  togglePinTarget: async (target) => {
+    try {
+      const updated = await togglePinnedTarget(target);
+      set({ pinnedTargets: updated });
+    } catch {
+      // 忽略
+    }
+  },
+
+  openPinnedTarget: async (pin) => {
+    if (get().selectedContext !== pin.context) {
+      await get().selectContext(pin.context);
+    }
+    if (get().selectedNamespace !== pin.namespace) {
+      await get().selectNamespace(pin.namespace);
+    }
+    const snap = get().resources;
+    if (!snap) return;
+
+    if (pin.kind === "Deployment" && snap.deployments.status === "loaded") {
+      const dep = snap.deployments.data.find((d) => d.name === pin.name);
+      if (dep && dep.pods.length > 0) {
+        await get().openTargetLogs({
+          uid: dep.uid,
+          kind: dep.kind,
+          name: dep.name,
+          pods: dep.pods,
+          relatedUids: dep.relatedUids,
+          desiredReplicas: dep.desiredReplicas,
+          readyReplicas: dep.readyReplicas,
+        });
+      }
+      return;
+    }
+    if (pin.kind === "StatefulSet" && snap.statefulsets.status === "loaded") {
+      const sts = snap.statefulsets.data.find((s) => s.name === pin.name);
+      if (sts && sts.pods.length > 0) {
+        await get().openTargetLogs({
+          uid: sts.uid,
+          kind: sts.kind,
+          name: sts.name,
+          pods: sts.pods,
+          relatedUids: sts.relatedUids,
+          desiredReplicas: sts.desiredReplicas,
+          readyReplicas: sts.readyReplicas,
+        });
+      }
+      return;
+    }
+    if (pin.kind === "Job" && snap.jobs.status === "loaded") {
+      const job = snap.jobs.data.find((j) => j.name === pin.name);
+      if (job && job.pods.length > 0) {
+        await get().openTargetLogs({
+          uid: job.uid,
+          kind: job.kind,
+          name: job.name,
+          pods: job.pods,
+          relatedUids: job.relatedUids,
+          desiredReplicas: job.desiredReplicas,
+          readyReplicas: job.readyReplicas,
+        });
+      }
+      return;
+    }
+    const pod = snap.allPods.find((p) => p.name === pin.name);
+    if (pod) {
+      await get().openTargetLogs({
+        uid: pod.uid,
+        kind: "Pod",
+        name: pod.name,
+        pods: [pod],
+        relatedUids: [pod.uid],
+        podName: pod.name,
+      });
+    }
+  },
+
+  setPortForwardOpen: (open, prefillRemotePort = null) => {
+    set({
+      portForwardOpen: open,
+      portForwardPrefillPort: prefillRemotePort ?? null,
+    });
+    if (open) {
+      void get().loadServices();
+    }
+  },
+
+  loadServices: async () => {
+    const { selectedContext, selectedNamespace } = get();
+    if (!selectedContext || !selectedNamespace) return;
+    try {
+      const res = await listServices(selectedContext, selectedNamespace);
+      set({ servicesState: res });
+    } catch (err) {
+      set({ servicesState: { status: "error", data: asKubectlError(err) } });
+    }
+  },
+
+  createPortForward: async (req) => {
+    const created = await startPortForward(req, (updated) => {
+      set((state) => {
+        const idx = state.portForwards.findIndex((f) => f.id === updated.id);
+        if (idx === -1) {
+          return { portForwards: [...state.portForwards, updated] };
+        }
+        const next = [...state.portForwards];
+        next[idx] = updated;
+        return { portForwards: next };
+      });
+    });
+    set((state) => ({
+      portForwards: state.portForwards.some((f) => f.id === created.id)
+        ? state.portForwards
+        : [...state.portForwards, created],
+    }));
+
+    // 同步本地偏好中的 savedPortForwardsByTarget
+    const prefs = get().preferences;
+    if (prefs) {
+      const key = `${req.context}/${req.namespace}`;
+      const existing = prefs.savedPortForwardsByTarget[key] ?? [];
+      const rule = {
+        targetKind: req.targetKind,
+        targetName: req.targetName,
+        localPort: req.localPort,
+        remotePort: req.remotePort,
+      };
+      const dup = existing.some(
+        (r) =>
+          r.targetKind === rule.targetKind &&
+          r.targetName === rule.targetName &&
+          r.localPort === rule.localPort &&
+          r.remotePort === rule.remotePort,
+      );
+      if (!dup) {
+        set({
+          preferences: {
+            ...prefs,
+            savedPortForwardsByTarget: {
+              ...prefs.savedPortForwardsByTarget,
+              [key]: [rule, ...existing].slice(0, 8),
+            },
+          },
+        });
+      }
+    }
+  },
+
+  stopPortForwardById: async (id) => {
+    await stopPortForward(id);
+    set((state) => ({
+      portForwards: state.portForwards.filter((f) => f.id !== id),
+    }));
+  },
+
+  openForwardInBrowser: async (port) => {
+    await openLocalForwardUrl(port);
   },
 
   loadTargetEvents: async () => {
