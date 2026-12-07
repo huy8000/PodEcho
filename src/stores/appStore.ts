@@ -41,6 +41,7 @@ import {
   type LogLevelFilter,
   type LogSourceTarget,
   type LogStreamEvent,
+  type LogTab,
   type NamespaceResourcesSnapshot,
   type PinnedTarget,
   type PodItem,
@@ -55,6 +56,40 @@ import {
 } from "../types/k8s";
 
 const MAX_CLIENT_LINES = 50_000;
+const MAX_BACKGROUND_CACHED_TABS = 4;
+
+let tabSeq = 1;
+function nextTabId(): string {
+  tabSeq += 1;
+  return `tab-${tabSeq}`;
+}
+
+function createEmptyTab(id = "tab-1", context = "", namespace = ""): LogTab {
+  return {
+    id,
+    title: "新标签页",
+    context,
+    namespace,
+    selectedTarget: null,
+    streamKey: null,
+    searchQuery: "",
+    searchCaseSensitive: false,
+    onlyMatching: false,
+    levelFilter: "all",
+    excludeTerms: [],
+    fieldFilter: null,
+    following: true,
+    scrollTop: 0,
+    wrapLines: true,
+    structuredJsonMode: true,
+    inspectorOpen: false,
+    inspectorTab: "status",
+    selectionAnchorId: null,
+    selectionFocusId: null,
+    cachedLogs: [],
+    cachedDroppedCount: 0,
+  };
+}
 
 export function resolveLogTargets(target: SelectedTarget): LogSourceTarget[] {
   const pods =
@@ -78,6 +113,19 @@ export function resolveLogTargets(target: SelectedTarget): LogSourceTarget[] {
   return result;
 }
 
+export function computeStreamKey(
+  context: string,
+  namespace: string,
+  target: SelectedTarget | null,
+): string | null {
+  if (!context || !namespace || !target) return null;
+  const resolved = resolveLogTargets(target)
+    .map((t) => `${t.podName}/${t.containerName}`)
+    .sort()
+    .join(",");
+  return `${context}|${namespace}|${target.previousMode ? "prev" : "live"}|${resolved}`;
+}
+
 interface AppStoreState {
   envStatus: EnvironmentStatus | null;
   preferences: AppPreferences | null;
@@ -96,6 +144,12 @@ interface AppStoreState {
   sidebarFilter: string;
   sidebarCollapsed: boolean;
   commandPaletteOpen: boolean;
+
+  // 多标签页状态
+  tabs: LogTab[];
+  activeTabId: string;
+  activeStreamKey: string | null;
+  tabRestoreScrollNonce: number;
 
   selectedTarget: SelectedTarget | null;
   activeSessionId: number;
@@ -118,14 +172,14 @@ interface AppStoreState {
   wrapLines: boolean;
   structuredJsonMode: boolean;
 
-  // JSON 详情抽屉与同副本上下文窗口
-  inspectedLogEntry: LogEntry | null;
-  contextWindow: ContextWindowResult | null;
-
   // 稳定行 ID 选区与剪贴板反馈
   selectionAnchorId: number | null;
   selectionFocusId: number | null;
   copyToast: string | null;
+
+  // JSON 详情抽屉与同副本上下文窗口
+  inspectedLogEntry: LogEntry | null;
+  contextWindow: ContextWindowResult | null;
 
   // 可展开状态、事件与运行信息面板
   inspectorOpen: boolean;
@@ -157,6 +211,13 @@ interface AppStoreState {
   setSidebarFilter: (val: string) => void;
   toggleSidebar: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
+
+  // 多标签页操作
+  createNewTab: (currentScrollTop?: number) => Promise<void>;
+  duplicateTab: (tabId: string, currentScrollTop?: number) => Promise<void>;
+  switchTab: (tabId: string, currentScrollTop?: number) => Promise<void>;
+  closeTab: (tabId: string) => Promise<void>;
+  switchTabByIndex: (index: number, currentScrollTop?: number) => Promise<void>;
 
   openTargetLogs: (params: {
     uid: string;
@@ -217,6 +278,57 @@ interface AppStoreState {
   dismissRolloutBanner: () => void;
 }
 
+function saveCurrentTabIntoList(
+  state: AppStoreState,
+  currentScrollTop?: number,
+): LogTab[] {
+  const updated = state.tabs.map((tab) => {
+    if (tab.id !== state.activeTabId) return tab;
+    const streamKey = computeStreamKey(
+      state.selectedContext,
+      state.selectedNamespace,
+      state.selectedTarget,
+    );
+    return {
+      ...tab,
+      title: state.selectedTarget ? state.selectedTarget.name : "新标签页",
+      context: state.selectedContext,
+      namespace: state.selectedNamespace,
+      selectedTarget: state.selectedTarget,
+      streamKey,
+      searchQuery: state.searchQuery,
+      searchCaseSensitive: state.searchCaseSensitive,
+      onlyMatching: state.onlyMatching,
+      levelFilter: state.levelFilter,
+      excludeTerms: state.excludeTerms,
+      fieldFilter: state.fieldFilter,
+      following: state.following,
+      scrollTop: currentScrollTop ?? tab.scrollTop,
+      wrapLines: state.wrapLines,
+      structuredJsonMode: state.structuredJsonMode,
+      inspectorOpen: state.inspectorOpen,
+      inspectorTab: state.inspectorTab,
+      selectionAnchorId: state.selectionAnchorId,
+      selectionFocusId: state.selectionFocusId,
+      cachedLogs: state.logs,
+      cachedDroppedCount: state.droppedCount,
+    };
+  });
+
+  // 限制后台非活跃异目标 Tab 快照数量，防止多 Tab 内存膨胀
+  let kept = 0;
+  for (let i = updated.length - 1; i >= 0; i--) {
+    if (updated[i].id === state.activeTabId) continue;
+    if (updated[i].cachedLogs.length > 0) {
+      kept++;
+      if (kept > MAX_BACKGROUND_CACHED_TABS) {
+        updated[i] = { ...updated[i], cachedLogs: [], cachedDroppedCount: 0 };
+      }
+    }
+  }
+  return updated;
+}
+
 export const useAppStore = create<AppStoreState>((set, get) => ({
   envStatus: null,
   preferences: null,
@@ -235,6 +347,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   sidebarFilter: "",
   sidebarCollapsed: false,
   commandPaletteOpen: false,
+
+  tabs: [createEmptyTab("tab-1")],
+  activeTabId: "tab-1",
+  activeStreamKey: null,
+  tabRestoreScrollNonce: 0,
 
   selectedTarget: null,
   activeSessionId: 0,
@@ -256,12 +373,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   wrapLines: true,
   structuredJsonMode: true,
 
-  inspectedLogEntry: null,
-  contextWindow: null,
-
   selectionAnchorId: null,
   selectionFocusId: null,
   copyToast: null,
+
+  inspectedLogEntry: null,
+  contextWindow: null,
 
   inspectorOpen: false,
   inspectorTab: "status",
@@ -341,6 +458,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       namespaces: [],
       resources: null,
       selectedTarget: null,
+      activeStreamKey: null,
       logs: [],
       droppedCount: 0,
       selectionAnchorId: null,
@@ -394,6 +512,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       selectedNamespace: namespace,
       selectedTarget: null,
+      activeStreamKey: null,
       logs: [],
       droppedCount: 0,
       selectionAnchorId: null,
@@ -459,6 +578,273 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 
+  createNewTab: async (currentScrollTop) => {
+    const state = get();
+    const savedTabs = saveCurrentTabIntoList(state, currentScrollTop);
+    const newId = nextTabId();
+    const fresh = createEmptyTab(
+      newId,
+      state.selectedContext,
+      state.selectedNamespace,
+    );
+
+    await cancelRolloutTracking().catch(() => {});
+    await stopLogStream();
+
+    set({
+      tabs: [...savedTabs, fresh],
+      activeTabId: newId,
+      activeStreamKey: null,
+      selectedTarget: null,
+      logs: [],
+      droppedCount: 0,
+      following: true,
+      unreadWhilePaused: 0,
+      streamStatus: "stopped",
+      streamStatusReason: null,
+      streamError: null,
+      searchQuery: "",
+      searchCaseSensitive: false,
+      onlyMatching: false,
+      activeMatchIndex: 0,
+      levelFilter: "all",
+      excludeTerms: [],
+      fieldFilter: null,
+      selectionAnchorId: null,
+      selectionFocusId: null,
+      inspectedLogEntry: null,
+      contextWindow: null,
+      eventsState: null,
+      restartPermission: null,
+      rolloutProgress: null,
+      rolloutTriggerError: null,
+      forceShowLogSource: false,
+    });
+  },
+
+  duplicateTab: async (tabId, currentScrollTop) => {
+    const state = get();
+    const savedTabs = saveCurrentTabIntoList(state, currentScrollTop);
+    const source = savedTabs.find((t) => t.id === tabId);
+    if (!source) return;
+
+    const newId = nextTabId();
+    const cloned: LogTab = {
+      ...source,
+      id: newId,
+      title: source.selectedTarget ? source.selectedTarget.name : "新标签页",
+    };
+
+    const insertIdx = savedTabs.findIndex((t) => t.id === tabId) + 1;
+    const nextTabs = [
+      ...savedTabs.slice(0, insertIdx),
+      cloned,
+      ...savedTabs.slice(insertIdx),
+    ];
+
+    set({ tabs: nextTabs });
+    await get().switchTab(newId);
+  },
+
+  switchTab: async (tabId, currentScrollTop) => {
+    const state = get();
+    if (tabId === state.activeTabId) return;
+
+    const savedTabs = saveCurrentTabIntoList(state, currentScrollTop);
+    const targetTab = savedTabs.find((t) => t.id === tabId);
+    if (!targetTab) return;
+
+    const canReuseStream =
+      targetTab.streamKey !== null &&
+      targetTab.streamKey === state.activeStreamKey;
+
+    if (!canReuseStream) {
+      await cancelRolloutTracking().catch(() => {});
+    }
+
+    // 同步上下文集群与命名空间显示
+    const needContextSync =
+      targetTab.context && targetTab.context !== state.selectedContext;
+    const needNamespaceSync =
+      targetTab.namespace && targetTab.namespace !== state.selectedNamespace;
+
+    set({
+      tabs: savedTabs,
+      activeTabId: tabId,
+      selectedTarget: targetTab.selectedTarget,
+      searchQuery: targetTab.searchQuery,
+      searchCaseSensitive: targetTab.searchCaseSensitive,
+      onlyMatching: targetTab.onlyMatching,
+      activeMatchIndex: 0,
+      levelFilter: targetTab.levelFilter,
+      excludeTerms: targetTab.excludeTerms,
+      fieldFilter: targetTab.fieldFilter,
+      following: targetTab.following,
+      wrapLines: targetTab.wrapLines,
+      structuredJsonMode: targetTab.structuredJsonMode,
+      inspectorOpen: targetTab.inspectorOpen,
+      inspectorTab: targetTab.inspectorTab,
+      selectionAnchorId: targetTab.selectionAnchorId,
+      selectionFocusId: targetTab.selectionFocusId,
+      inspectedLogEntry: null,
+      contextWindow: null,
+      eventsState: null,
+      rolloutProgress: null,
+      rolloutTriggerError: null,
+      forceShowLogSource: false,
+      tabRestoreScrollNonce: state.tabRestoreScrollNonce + 1,
+    });
+
+    if (needContextSync) {
+      set({ selectedContext: targetTab.context });
+      const ctxObj = get().contexts.find((c) => c.name === targetTab.context);
+      const nsRes = await listNamespaces(
+        targetTab.context,
+        ctxObj?.defaultNamespace ?? null,
+      ).catch(() => null);
+      if (nsRes) {
+        set({
+          namespaces: nsRes.namespaces,
+          namespacesRestricted: nsRes.restricted,
+          namespaceWarning: nsRes.warning,
+        });
+      }
+    }
+    if (needContextSync || needNamespaceSync) {
+      if (targetTab.namespace) {
+        set({ selectedNamespace: targetTab.namespace });
+        void get().refreshResources();
+      }
+    }
+
+    // 若同目标流可复用：完全不中断底层 kubectl 流，直接复用！
+    if (canReuseStream) {
+      if (
+        targetTab.selectedTarget?.kind === "Deployment" &&
+        targetTab.context &&
+        targetTab.namespace
+      ) {
+        void checkDeploymentRestartPermission(
+          targetTab.context,
+          targetTab.namespace,
+          targetTab.selectedTarget.name,
+        ).then((perm) => set({ restartPermission: perm }));
+      }
+      return;
+    }
+
+    // 非复用情况：若目标 Tab 有选定对象，按需恢复/续接流；为空白页则停止旧流
+    if (!targetTab.selectedTarget || !targetTab.context || !targetTab.namespace) {
+      await stopLogStream();
+      set({
+        activeStreamKey: null,
+        logs: [],
+        droppedCount: 0,
+        streamStatus: "stopped",
+        streamStatusReason: null,
+        streamError: null,
+      });
+      return;
+    }
+
+    const resolved = resolveLogTargets(targetTab.selectedTarget);
+    if (resolved.length === 0) return;
+
+    const cached = targetTab.cachedLogs;
+    const hasCachedLive = cached.length > 0 && !targetTab.selectedTarget.previousMode;
+    const sinceTime = hasCachedLive
+      ? ([...cached]
+          .reverse()
+          .find((l) => l.kind === "stdout" && l.timestamp)?.timestamp ?? null)
+      : null;
+
+    set({
+      activeStreamKey: targetTab.streamKey,
+      logs: hasCachedLive ? cached : [],
+      droppedCount: hasCachedLive ? targetTab.cachedDroppedCount : 0,
+      unreadWhilePaused: 0,
+      streamError: null,
+      streamStatusReason: null,
+      restartPermission: null,
+      checkingRestartPermission:
+        targetTab.selectedTarget.kind === "Deployment",
+    });
+
+    if (targetTab.selectedTarget.kind === "Deployment") {
+      void checkDeploymentRestartPermission(
+        targetTab.context,
+        targetTab.namespace,
+        targetTab.selectedTarget.name,
+      )
+        .then((perm) => set({ restartPermission: perm, checkingRestartPermission: false }))
+        .catch(() => set({ checkingRestartPermission: false }));
+    }
+
+    await launchStream(
+      targetTab.context,
+      targetTab.namespace,
+      resolved,
+      targetTab.selectedTarget.previousMode,
+      hasCachedLive,
+      sinceTime,
+      set,
+      get,
+    );
+  },
+
+  closeTab: async (tabId) => {
+    const state = get();
+    if (state.tabs.length <= 1) {
+      // 只剩最后一个标签页时重置为空白页并停止流，不关闭应用窗口
+      await cancelRolloutTracking().catch(() => {});
+      await stopLogStream();
+      const fresh = createEmptyTab(
+        tabId,
+        state.selectedContext,
+        state.selectedNamespace,
+      );
+      set({
+        tabs: [fresh],
+        activeTabId: tabId,
+        activeStreamKey: null,
+        selectedTarget: null,
+        logs: [],
+        droppedCount: 0,
+        streamStatus: "stopped",
+        streamStatusReason: null,
+        streamError: null,
+        selectionAnchorId: null,
+        selectionFocusId: null,
+        inspectedLogEntry: null,
+        contextWindow: null,
+      });
+      return;
+    }
+
+    const idx = state.tabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+
+    const remaining = state.tabs.filter((t) => t.id !== tabId);
+    if (tabId !== state.activeTabId) {
+      set({ tabs: remaining });
+      return;
+    }
+
+    const nextTab = remaining[Math.min(idx, remaining.length - 1)];
+    set({ tabs: remaining });
+    await get().switchTab(nextTab.id);
+  },
+
+  switchTabByIndex: async (index, currentScrollTop) => {
+    const { tabs } = get();
+    if (tabs.length === 0) return;
+    const target =
+      index >= tabs.length ? tabs[tabs.length - 1] : tabs[Math.max(0, index)];
+    if (target) {
+      await get().switchTab(target.id, currentScrollTop);
+    }
+  },
+
   openTargetLogs: async ({
     uid,
     kind,
@@ -471,7 +857,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     containerName,
     previousMode = false,
   }) => {
-    const { selectedContext, selectedNamespace, inspectorOpen } = get();
+    const { selectedContext, selectedNamespace, inspectorOpen, activeTabId, tabs } =
+      get();
     if (!selectedContext || !selectedNamespace || pods.length === 0) return;
 
     const defaultPod =
@@ -503,11 +890,37 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const resolved = resolveLogTargets(nextTarget);
     if (resolved.length === 0) return;
 
+    const streamKey = computeStreamKey(
+      selectedContext,
+      selectedNamespace,
+      nextTarget,
+    );
     const targetKey = `${selectedContext}/${selectedNamespace}/${kind}/${name}`;
-    const savedExcludes = get().preferences?.excludeTermsByTarget?.[targetKey] ?? [];
+    const savedExcludes =
+      get().preferences?.excludeTermsByTarget?.[targetKey] ?? [];
 
     await cancelRolloutTracking().catch(() => {});
+
+    const updatedTabs = tabs.map((t) =>
+      t.id === activeTabId
+        ? {
+            ...t,
+            title: name,
+            context: selectedContext,
+            namespace: selectedNamespace,
+            selectedTarget: nextTarget,
+            streamKey,
+            excludeTerms: savedExcludes,
+            scrollTop: 0,
+            cachedLogs: [],
+            cachedDroppedCount: 0,
+          }
+        : t,
+    );
+
     set({
+      tabs: updatedTabs,
+      activeStreamKey: streamKey,
       selectedTarget: nextTarget,
       following: !previousMode,
       unreadWhilePaused: 0,
@@ -568,7 +981,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   switchPodOrContainer: async (podName, containerName) => {
-    const { selectedTarget, selectedContext, selectedNamespace } = get();
+    const { selectedTarget, selectedContext, selectedNamespace, activeTabId, tabs } =
+      get();
     if (!selectedTarget || !selectedContext || !selectedNamespace) return;
 
     let nextContainer = containerName ?? selectedTarget.selectedContainerName;
@@ -594,7 +1008,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const resolved = resolveLogTargets(nextTarget);
     if (resolved.length === 0) return;
 
+    const streamKey = computeStreamKey(
+      selectedContext,
+      selectedNamespace,
+      nextTarget,
+    );
+
     set({
+      tabs: tabs.map((t) =>
+        t.id === activeTabId
+          ? { ...t, selectedTarget: nextTarget, streamKey }
+          : t,
+      ),
+      activeStreamKey: streamKey,
       selectedTarget: nextTarget,
       following: !nextTarget.previousMode,
       unreadWhilePaused: 0,
@@ -620,7 +1046,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   setPreviousMode: async (previous, podName, containerName) => {
-    const { selectedTarget, selectedContext, selectedNamespace } = get();
+    const { selectedTarget, selectedContext, selectedNamespace, activeTabId, tabs } =
+      get();
     if (!selectedTarget || !selectedContext || !selectedNamespace) return;
 
     const nextTarget: SelectedTarget = {
@@ -632,7 +1059,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const resolved = resolveLogTargets(nextTarget);
     if (resolved.length === 0) return;
 
+    const streamKey = computeStreamKey(
+      selectedContext,
+      selectedNamespace,
+      nextTarget,
+    );
+
     set({
+      tabs: tabs.map((t) =>
+        t.id === activeTabId
+          ? { ...t, selectedTarget: nextTarget, streamKey }
+          : t,
+      ),
+      activeStreamKey: streamKey,
       selectedTarget: nextTarget,
       following: !previous,
       unreadWhilePaused: 0,
@@ -711,7 +1150,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   addExcludeTerm: async (term) => {
     const cleaned = term.trim();
-    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget, preferences } = get();
+    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget, preferences } =
+      get();
     if (!cleaned || excludeTerms.includes(cleaned)) return;
     const next = [...excludeTerms, cleaned];
     set({ excludeTerms: next, activeMatchIndex: 0 });
@@ -733,7 +1173,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   removeExcludeTerm: async (term) => {
-    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget, preferences } = get();
+    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget, preferences } =
+      get();
     const next = excludeTerms.filter((t) => t !== term);
     set({ excludeTerms: next, activeMatchIndex: 0 });
     if (selectedContext && selectedNamespace && selectedTarget) {
@@ -755,7 +1196,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setFieldFilter: (fieldFilter) => set({ fieldFilter, activeMatchIndex: 0 }),
   toggleWrapLines: () => set((s) => ({ wrapLines: !s.wrapLines })),
-  toggleStructuredJsonMode: () => set((s) => ({ structuredJsonMode: !s.structuredJsonMode })),
+  toggleStructuredJsonMode: () =>
+    set((s) => ({ structuredJsonMode: !s.structuredJsonMode })),
   openJsonInspector: (entry) => set({ inspectedLogEntry: entry }),
 
   openContextWindow: async (anchorId) => {
@@ -822,7 +1264,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
-    const includeSource = forceShowLogSource || resolveLogTargets(selectedTarget).length > 1;
+    const includeSource =
+      forceShowLogSource || resolveLogTargets(selectedTarget).length > 1;
     const criteria: LogFilterCriteria = {
       query: searchQuery.trim() || null,
       caseSensitive: searchCaseSensitive,
@@ -875,6 +1318,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ inspectorTab: tab, inspectorOpen: true });
     if (tab === "status" && get().selectedTarget && !get().eventsState) {
       void get().loadTargetEvents();
+    }
+  },
+
+  loadTargetEvents: async () => {
+    const { selectedContext, selectedNamespace, selectedTarget } = get();
+    if (!selectedContext || !selectedNamespace || !selectedTarget) return;
+
+    set({ loadingEvents: true });
+    try {
+      const state = await listTargetEvents(
+        selectedContext,
+        selectedNamespace,
+        selectedTarget.relatedUids,
+      );
+      set({ eventsState: state, loadingEvents: false });
+    } catch (err) {
+      set({
+        eventsState: { status: "error", data: asKubectlError(err) },
+        loadingEvents: false,
+      });
     }
   },
 
@@ -994,7 +1457,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         : [...state.portForwards, created],
     }));
 
-    // 同步本地偏好中的 savedPortForwardsByTarget
     const prefs = get().preferences;
     if (prefs) {
       const key = `${req.context}/${req.namespace}`;
@@ -1035,26 +1497,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   openForwardInBrowser: async (port) => {
     await openLocalForwardUrl(port);
-  },
-
-  loadTargetEvents: async () => {
-    const { selectedContext, selectedNamespace, selectedTarget } = get();
-    if (!selectedContext || !selectedNamespace || !selectedTarget) return;
-
-    set({ loadingEvents: true });
-    try {
-      const state = await listTargetEvents(
-        selectedContext,
-        selectedNamespace,
-        selectedTarget.relatedUids,
-      );
-      set({ eventsState: state, loadingEvents: false });
-    } catch (err) {
-      set({
-        eventsState: { status: "error", data: asKubectlError(err) },
-        loadingEvents: false,
-      });
-    }
   },
 
   setRolloutConfirmOpen: (open) =>

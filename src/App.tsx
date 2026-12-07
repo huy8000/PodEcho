@@ -11,10 +11,14 @@ export function App() {
     envStatus,
     loadingContexts,
     sidebarCollapsed,
+    activeTabId,
     initialize,
     updateKubectlPath,
     toggleSidebar,
     setCommandPaletteOpen,
+    createNewTab,
+    closeTab,
+    switchTabByIndex,
   } = useAppStore();
 
   useEffect(() => {
@@ -22,17 +26,42 @@ export function App() {
   }, [initialize]);
 
   useEffect(() => {
+    const readScrollTop = (): number => {
+      let current = 0;
+      window.dispatchEvent(
+        new CustomEvent("podecho://get-scroll-top", {
+          detail: (val: number) => {
+            current = val;
+          },
+        }),
+      );
+      return current;
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+
+      if (key === "k") {
         e.preventDefault();
         setCommandPaletteOpen(true);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+      } else if (key === "b") {
         e.preventDefault();
         toggleSidebar();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+      } else if (key === "t") {
+        e.preventDefault();
+        void createNewTab(readScrollTop());
+      } else if (key === "w") {
+        e.preventDefault();
+        void closeTab(useAppStore.getState().activeTabId);
+      } else if (key >= "1" && key <= "9") {
+        e.preventDefault();
+        const idx = key === "9" ? 999 : Number(key) - 1;
+        void switchTabByIndex(idx, readScrollTop());
+      } else if (key === "f") {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("podecho://focus-search"));
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g") {
+      } else if (key === "g") {
         e.preventDefault();
         window.dispatchEvent(
           new CustomEvent("podecho://step-match", {
@@ -43,18 +72,30 @@ export function App() {
     };
     window.addEventListener("keydown", handleKeyDown);
 
-    let unlisten: (() => void) | undefined;
-    void listen("podecho://quick-find", () => {
-      setCommandPaletteOpen(true);
-    }).then((fn) => {
-      unlisten = fn;
+    const unlisteners: Array<() => void> = [];
+    void Promise.all([
+      listen("podecho://quick-find", () => setCommandPaletteOpen(true)),
+      listen("podecho://new-tab", () => void createNewTab(readScrollTop())),
+      listen("podecho://close-tab", () =>
+        void closeTab(useAppStore.getState().activeTabId),
+      ),
+      listen("podecho://toggle-sidebar", () => toggleSidebar()),
+    ]).then((fns) => {
+      unlisteners.push(...fns);
     });
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
-      if (unlisten) unlisten();
+      for (const fn of unlisteners) fn();
     };
-  }, [setCommandPaletteOpen, toggleSidebar]);
+  }, [
+    activeTabId,
+    setCommandPaletteOpen,
+    toggleSidebar,
+    createNewTab,
+    closeTab,
+    switchTabByIndex,
+  ]);
 
   if (envStatus && !envStatus.ok) {
     return (

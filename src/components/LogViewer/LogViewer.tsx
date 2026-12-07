@@ -11,7 +11,6 @@ import {
   Filter,
   History,
   MoreHorizontal,
-  PanelLeftOpen,
   Pause,
   Play,
   RefreshCw,
@@ -39,6 +38,7 @@ import { StatusEventsPanel } from "../Inspector/StatusEventsPanel";
 import { ContextWindowDialog } from "./ContextWindowDialog";
 import { JsonInspectorDrawer } from "./JsonInspectorDrawer";
 import { PortForwardPopover } from "./PortForwardPopover";
+import { TabBar } from "../TabBar/TabBar";
 
 const POD_BADGE_COLORS = [
   "text-sky-600 dark:text-sky-400",
@@ -164,7 +164,9 @@ export function LogViewer() {
     selectedContext,
     selectedNamespace,
     selectedTarget,
-    sidebarCollapsed,
+    tabs,
+    activeTabId,
+    tabRestoreScrollNonce,
     logs,
     droppedCount,
     following,
@@ -192,7 +194,6 @@ export function LogViewer() {
     pinnedTargets,
     portForwards,
     portForwardOpen,
-    toggleSidebar,
     togglePinTarget,
     setPortForwardOpen,
     refreshResources,
@@ -222,6 +223,7 @@ export function LogViewer() {
   } = useAppStore();
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
+  const lastScrollTopRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const excludeRef = useRef<HTMLDivElement>(null);
@@ -331,6 +333,32 @@ export function LogViewer() {
       virtualizer.scrollToIndex(visibleLogs.length - 1, { align: "end" });
     }
   }, [following, visibleLogs.length, onlyMatching, fieldFilter, virtualizer]);
+
+  // 切换标签页后恢复该 Tab 的滚动位置
+  useEffect(() => {
+    const activeTab = tabs.find((t) => t.id === activeTabId);
+    if (!activeTab || activeTab.following || activeTab.scrollTop <= 0) {
+      lastScrollTopRef.current = 0;
+      return;
+    }
+    const targetScroll = activeTab.scrollTop;
+    requestAnimationFrame(() => {
+      if (scrollParentRef.current) {
+        scrollParentRef.current.scrollTop = targetScroll;
+        lastScrollTopRef.current = targetScroll;
+      }
+    });
+  }, [tabRestoreScrollNonce, activeTabId]);
+
+  useEffect(() => {
+    const onRequestScrollTop = (e: Event) => {
+      const cb = (e as CustomEvent<(val: number) => void>).detail;
+      cb(lastScrollTopRef.current);
+    };
+    window.addEventListener("podecho://get-scroll-top", onRequestScrollTop);
+    return () =>
+      window.removeEventListener("podecho://get-scroll-top", onRequestScrollTop);
+  }, []);
 
   useEffect(() => {
     if (!opsMenuOpen && !excludePopoverOpen) return;
@@ -446,6 +474,7 @@ export function LogViewer() {
   const handleScroll = () => {
     const el = scrollParentRef.current;
     if (!el) return;
+    lastScrollTopRef.current = el.scrollTop;
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distanceToBottom > 36 && following) {
       setFollowing(false);
@@ -487,22 +516,8 @@ export function LogViewer() {
   if (!selectedTarget) {
     return (
       <div className="flex flex-1 flex-col">
-        <div
-          data-tauri-drag-region
-          className={`flex h-11 items-center gap-2 border-b border-[var(--border-subtle)] px-4 text-xs text-[var(--text-secondary)] ${
-            sidebarCollapsed ? "pl-20" : ""
-          }`}
-        >
-          {sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={toggleSidebar}
-              className="rounded p-1 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="展开侧栏 (⌘B)"
-            >
-              <PanelLeftOpen className="h-3.5 w-3.5" />
-            </button>
-          )}
+        <TabBar getScrollTop={() => lastScrollTopRef.current} />
+        <div className="flex h-10 items-center border-b border-[var(--border-subtle)] px-4 text-xs text-[var(--text-secondary)]">
           <span>
             {selectedContext || "未选择集群"} / {selectedNamespace || "-"}
           </span>
@@ -547,24 +562,11 @@ export function LogViewer() {
 
   return (
     <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
+      <TabBar getScrollTop={() => lastScrollTopRef.current} />
+
       {/* 头部：目标、Pod/容器范围、实时/上次日志切换、独立操作菜单 */}
-      <header
-        data-tauri-drag-region
-        className={`flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 ${
-          sidebarCollapsed ? "pl-20" : ""
-        }`}
-      >
+      <header className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4">
         <div className="flex min-w-0 items-center gap-2 text-xs">
-          {sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={toggleSidebar}
-              className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title="展开侧栏 (⌘B)"
-            >
-              <PanelLeftOpen className="h-3.5 w-3.5" />
-            </button>
-          )}
           <span className="truncate text-[var(--text-secondary)]">
             {selectedContext} / {selectedNamespace}
           </span>

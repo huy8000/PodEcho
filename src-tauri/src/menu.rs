@@ -45,12 +45,34 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> 
         ],
     )?;
 
-    let minimize = PredefinedMenuItem::minimize(app, Some("最小化"))?;
-    let close = PredefinedMenuItem::close_window(app, Some("关闭窗口"))?;
-    let quick_find = MenuItem::with_id(app, "quick_find", "快速查找资源", true, Some("CmdOrCtrl+K"))?;
+    let new_tab = MenuItem::with_id(app, "new_tab", "新建标签页", true, Some("CmdOrCtrl+T"))?;
+    let close_tab =
+        MenuItem::with_id(app, "close_tab", "关闭标签页", true, Some("CmdOrCtrl+W"))?;
+    let quick_find =
+        MenuItem::with_id(app, "quick_find", "快速查找资源", true, Some("CmdOrCtrl+K"))?;
+    let toggle_sidebar = MenuItem::with_id(
+        app,
+        "toggle_sidebar",
+        "显示/隐藏侧栏",
+        true,
+        Some("CmdOrCtrl+B"),
+    )?;
 
-    let view_submenu = Submenu::with_items(app, "导航", true, &[&quick_find])?;
-    let window_submenu = Submenu::with_items(app, "窗口", true, &[&minimize, &close])?;
+    let view_submenu = Submenu::with_items(
+        app,
+        "导航",
+        true,
+        &[
+            &new_tab,
+            &close_tab,
+            &PredefinedMenuItem::separator(app)?,
+            &quick_find,
+            &toggle_sidebar,
+        ],
+    )?;
+
+    let minimize = PredefinedMenuItem::minimize(app, Some("最小化"))?;
+    let window_submenu = Submenu::with_items(app, "窗口", true, &[&minimize])?;
 
     Menu::with_items(
         app,

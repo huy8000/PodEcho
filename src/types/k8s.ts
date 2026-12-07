@@ -321,6 +321,31 @@ export interface SelectedTarget {
   previousMode: boolean;
 }
 
+export interface LogTab {
+  id: string;
+  title: string;
+  context: string;
+  namespace: string;
+  selectedTarget: SelectedTarget | null;
+  streamKey: string | null;
+  searchQuery: string;
+  searchCaseSensitive: boolean;
+  onlyMatching: boolean;
+  levelFilter: LogLevelFilter;
+  excludeTerms: string[];
+  fieldFilter: LogFieldFilter | null;
+  following: boolean;
+  scrollTop: number;
+  wrapLines: boolean;
+  structuredJsonMode: boolean;
+  inspectorOpen: boolean;
+  inspectorTab: "status" | "runtime";
+  selectionAnchorId: number | null;
+  selectionFocusId: number | null;
+  cachedLogs: LogEntry[];
+  cachedDroppedCount: number;
+}
+
 export function formatKubectlError(err: KubectlError): { title: string; detail: string } {
   switch (err.kind) {
     case "kubectl_not_found":
