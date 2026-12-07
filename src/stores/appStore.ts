@@ -218,6 +218,7 @@ interface ConnectionWorkspace {
 interface AppStoreState {
   envStatus: EnvironmentStatus | null;
   preferences: AppPreferences | null;
+  appScreen: "home" | "workspace";
   connectionWorkspaces: Map<number | null, ConnectionWorkspace>;
   switchingKubeconfig: { id: number | null } | null;
   contexts: KubeContext[];
@@ -315,6 +316,8 @@ interface AppStoreState {
   forceShowLogSource: boolean;
 
   initialize: (preferences?: AppPreferences) => Promise<void>;
+  openCluster: (id: number) => Promise<void>;
+  returnToClustersHome: (currentScrollTop?: number) => void;
   applyKubeconfigPreferences: (
     preferences: AppPreferences,
     currentScrollTop?: number,
@@ -456,6 +459,7 @@ function saveCurrentTabIntoList(
 export const useAppStore = create<AppStoreState>((set, get) => ({
   envStatus: null,
   preferences: null,
+  appScreen: "home",
   connectionWorkspaces: new Map(),
   switchingKubeconfig: null,
   contexts: [],
@@ -551,8 +555,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       let activePrefs = prefs;
-      if (activePrefs.kubeconfigs.length === 0) {
+      if (get().appScreen === "home" || activePrefs.kubeconfigs.length === 0) {
         set({
+          appScreen: "home",
           contexts: [],
           namespaces: [],
           selectedContext: "",
@@ -608,6 +613,56 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  openCluster: async (id) => {
+    const state = get();
+    if (state.switchingKubeconfig) return;
+    set({ switchingKubeconfig: { id } });
+    try {
+      const updated = await activateKubeconfig(id);
+      set({ appScreen: "workspace" });
+      get().applyKubeconfigPreferences(updated, undefined, true);
+    } finally {
+      set({ switchingKubeconfig: null });
+    }
+  },
+
+  returnToClustersHome: (currentScrollTop) => {
+    const state = get();
+    const currentId = state.preferences?.activeKubeconfigId ?? null;
+    const workspaces = new Map(state.connectionWorkspaces);
+    if (
+      state.appScreen === "workspace" &&
+      currentId !== null &&
+      state.selectedContext &&
+      state.selectedNamespace
+    ) {
+      workspaces.set(currentId, {
+        tabs: saveCurrentTabIntoList(state, currentScrollTop),
+        activeTabId: state.activeTabId,
+        activeNav: state.activeNav,
+        context: state.selectedContext,
+        namespace: state.selectedNamespace,
+      });
+    }
+    scopeSelection++;
+    resourceRequest++;
+    logRequest++;
+    void cancelRolloutTracking().catch(() => {});
+    void stopLogStream().catch(() => {});
+    set({
+      appScreen: "home",
+      connectionWorkspaces: workspaces,
+      streamStatus: "stopped",
+      rolloutProgress: null,
+      rolloutTriggerError: null,
+      commandPaletteOpen: false,
+      pendingRestart: null,
+      loadingContexts: false,
+      loadingResources: false,
+      connectionError: null,
+    });
+  },
+
   switchKubeconfig: async (id, currentScrollTop) => {
     const state = get();
     if (state.switchingKubeconfig || state.preferences?.activeKubeconfigId === id) return;
@@ -630,6 +685,47 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ([id]) => id !== null && availableIds.has(id),
       ),
     );
+    if (preferences.kubeconfigs.length === 0) {
+      sourceRevision++;
+      scopeSelection++;
+      resourceRequest++;
+      logRequest++;
+      void cancelRolloutTracking().catch(() => {});
+      void stopLogStream().catch(() => {});
+      setActiveKubeconfigSource(null);
+      set({
+        appScreen: "home",
+        preferences,
+        connectionWorkspaces: workspaces,
+        selectedContext: "",
+        selectedNamespace: "",
+        contexts: [],
+        namespaces: [],
+        resources: null,
+        tabs: [],
+        activeTabId: null,
+        activeStreamKey: null,
+        selectedTarget: null,
+        logs: [],
+        streamStatus: "stopped",
+        pinnedTargets: [],
+        portForwards: [],
+        servicesState: null,
+        loadingContexts: false,
+        loadingResources: false,
+        connectionError: null,
+      });
+      return;
+    }
+    if (state.appScreen === "home" && !forceReload) {
+      setActiveKubeconfigSource(activeId);
+      set({
+        preferences,
+        pinnedTargets: preferences.pinnedTargets,
+        connectionWorkspaces: workspaces,
+      });
+      return;
+    }
     if (currentId === activeId && !forceReload) {
       set({ preferences, connectionWorkspaces: workspaces });
       return;
@@ -703,7 +799,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const envStatus = await setKubectlPath(path);
     set({ envStatus });
     if (envStatus.ok) {
-      await get().initialize();
+      if (get().appScreen === "workspace") {
+        await get().initialize();
+      } else if (!get().preferences) {
+        const prefs = await getPreferences().catch(() => null);
+        if (prefs) set({ preferences: prefs });
+      }
     }
   },
 

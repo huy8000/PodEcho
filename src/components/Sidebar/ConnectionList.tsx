@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, LoaderCircle, Network, Plus, Settings2 } from "lucide-react";
+import { Check, LayoutGrid, LoaderCircle, Network, Plus } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -13,9 +13,11 @@ export function ConnectionList() {
   const preferences = useAppStore((state) => state.preferences);
   const switching = useAppStore((state) => state.switchingKubeconfig);
   const switchKubeconfig = useAppStore((state) => state.switchKubeconfig);
-  const openSettings = useSettingsStore((state) => state.openSettings);
-  const openClusterAction = useSettingsStore(
-    (state) => state.openClusterAction,
+  const returnToClustersHome = useAppStore(
+    (state) => state.returnToClustersHome,
+  );
+  const openClusterDialog = useSettingsStore(
+    (state) => state.openClusterDialog,
   );
   const [failure, setFailure] = useState<{
     activeId: number | null;
@@ -39,16 +41,16 @@ export function ConnectionList() {
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            onClick={() => openSettings("kubeconfig")}
+            onClick={() => returnToClustersHome(requestCurrentScrollTop())}
             className={actionClass}
-            aria-label={t("kubeconfig.manage")}
-            title={t("kubeconfig.manage")}
+            aria-label={t("sidebar.backHome")}
+            title={t("sidebar.backHome")}
           >
-            <Settings2 aria-hidden="true" className="h-3.5 w-3.5" />
+            <LayoutGrid aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => openClusterAction("paste_yaml")}
+            onClick={() => openClusterDialog({ kind: "paste_yaml" })}
             className={actionClass}
             disabled={!preferences || !!switching}
             aria-label={t("kubeconfig.newConnection")}
@@ -62,7 +64,7 @@ export function ConnectionList() {
       {connections.length === 0 ? (
         <button
           type="button"
-          onClick={() => openSettings("kubeconfig")}
+          onClick={() => openClusterDialog({ kind: "import_system" })}
           className="mt-1 flex h-7 w-full items-center gap-2 rounded-md border border-dashed border-[var(--border-strong)] px-2 text-left text-[11px] text-[var(--text-muted)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
         >
           <Plus aria-hidden="true" className="h-3 w-3 shrink-0" />
@@ -73,7 +75,8 @@ export function ConnectionList() {
           {connections.map(({ id, name, server, contextName }) => {
             const active = id === activeId;
             const pending = switching?.id === id;
-            const tip = server || contextName ? `${name}\n${server ?? contextName}` : name;
+            const tip =
+              server || contextName ? `${name}\n${server ?? contextName}` : name;
             return (
               <li key={id}>
                 <button

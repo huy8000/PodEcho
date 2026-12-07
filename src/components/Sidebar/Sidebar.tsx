@@ -3,6 +3,7 @@ import {
   ArrowRightLeft,
   CopyPlus,
   Layers,
+  LayoutGrid,
   PanelLeftClose,
   Plus,
   RefreshCw,
@@ -47,6 +48,7 @@ export function Sidebar() {
     toggleSidebar,
     setCommandPaletteOpen,
     navigateTo,
+    returnToClustersHome,
     switchTab,
     duplicateTab,
     closeTab,
@@ -125,8 +127,17 @@ export function Sidebar() {
       {/* 顶部 macOS 红绿灯安全拖拽区 */}
       <div
         data-tauri-drag-region
-        className="flex h-10 shrink-0 items-center justify-end pl-[74px] pr-2.5"
+        className="flex h-10 shrink-0 items-center justify-between pl-[74px] pr-2.5"
       >
+        <button
+          type="button"
+          onClick={() => returnToClustersHome(requestCurrentScrollTop())}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          title={t("sidebar.backHome")}
+        >
+          <LayoutGrid className="h-3.5 w-3.5" />
+          <span>{t("home.title")}</span>
+        </button>
         <button
           type="button"
           onClick={toggleSidebar}

@@ -1,9 +1,10 @@
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { ClusterConfigDialog } from "./components/Clusters/ClusterConfigDialog";
+import { ClustersHomeView } from "./components/Clusters/ClustersHomeView";
 import { CommandPalette } from "./components/CommandPalette/CommandPalette";
 import { EnvBanner } from "./components/EnvBanner/EnvBanner";
 import { RestartConfirmDialog } from "./components/Inspector/RestartConfirmDialog";
-import { EmptyClusterView } from "./components/Overview/EmptyClusterView";
 import { PortForwardsView } from "./components/Overview/PortForwardsView";
 import { ServicesView } from "./components/Overview/ServicesView";
 import { SettingsDialog } from "./components/Settings/SettingsDialog";
@@ -23,6 +24,7 @@ export function App() {
   const {
     envStatus,
     loadingContexts,
+    appScreen,
     selectedContext,
     preferences,
     sidebarCollapsed,
@@ -58,12 +60,17 @@ export function App() {
       if (!(e.metaKey || e.ctrlKey) || useAppStore.getState().switchingKubeconfig) return;
       const key = e.key.toLowerCase();
 
+      if (e.key === ",") {
+        e.preventDefault();
+        openSettings();
+        return;
+      }
+
+      if (useAppStore.getState().appScreen !== "workspace") return;
+
       if (key === "k" || key === "t") {
         e.preventDefault();
         setCommandPaletteOpen(true);
-      } else if (e.key === ",") {
-        e.preventDefault();
-        openSettings();
       } else if (key === "b") {
         e.preventDefault();
         toggleSidebar();
@@ -155,15 +162,15 @@ export function App() {
         <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-muted)]">
           {t("app.initializing")}
         </div>
+      ) : appScreen === "home" ? (
+        <>
+          <ClustersHomeView />
+          <HoverTooltip />
+        </>
       ) : (
         <>
           {!sidebarCollapsed && <Sidebar />}
-          {preferences &&
-          (preferences.kubeconfigs.length === 0 ||
-            preferences.activeKubeconfigId === null) &&
-          !loadingContexts ? (
-            <EmptyClusterView />
-          ) : loadingContexts && !selectedContext ? (
+          {loadingContexts && !selectedContext ? (
             <div role="status" className="flex flex-1 items-center justify-center text-xs text-[var(--text-secondary)]">
               {t("kubeconfig.loadingWorkspace")}
             </div>
@@ -179,6 +186,7 @@ export function App() {
           <HoverTooltip />
         </>
       )}
+      <ClusterConfigDialog />
       <SettingsDialog />
     </div>
   );

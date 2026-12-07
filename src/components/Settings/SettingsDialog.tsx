@@ -1,16 +1,24 @@
-import { useEffect, useMemo, useRef } from "react";
-import { RotateCcw, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  Palette,
+  RotateCcw,
+  Terminal,
+  Wrench,
+  X,
+} from "lucide-react";
 import { useI18n } from "../../i18n";
+import { useAppStore } from "../../stores/appStore";
 import {
   resolveLogFontStack,
   useSettingsStore,
   type LanguageMode,
   type LogFontPreset,
   type LogThemeMode,
+  type SettingsTab,
   type ThemeMode,
 } from "../../stores/settingsStore";
 import { SelectMenu } from "../ui/SelectMenu";
-import { KubeconfigSettings } from "./KubeconfigSettings";
 
 export function SettingsDialog() {
   const { t } = useI18n();
@@ -40,17 +48,28 @@ export function SettingsDialog() {
     resetLogStyle,
   } = useSettingsStore();
 
+  const envStatus = useAppStore((s) => s.envStatus);
+  const customKubectlPath = useAppStore(
+    (s) => s.preferences?.customKubectlPath ?? "",
+  );
+  const updateKubectlPath = useAppStore((s) => s.updateKubectlPath);
+
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const [kubectlInput, setKubectlInput] = useState("");
+  const [savingEnv, setSavingEnv] = useState(false);
+  const [envFeedback, setEnvFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (settingsOpen) {
       if (!dialog.open) dialog.showModal();
+      setKubectlInput(customKubectlPath);
+      setEnvFeedback(null);
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [settingsOpen]);
+  }, [settingsOpen, customKubectlPath]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDialogElement>) => {
     const dialog = dialogRef.current;
@@ -90,309 +109,463 @@ export function SettingsDialog() {
         ? "log-theme-light"
         : "";
 
+  const navItems: Array<{
+    id: SettingsTab;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      id: "general",
+      label: t("settings.tab.general"),
+      icon: <Palette className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: "log_style",
+      label: t("settings.tab.logStyle"),
+      icon: <Terminal className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: "environment",
+      label: t("settings.tab.environment"),
+      icon: <Wrench className="h-3.5 w-3.5 shrink-0" />,
+    },
+  ];
+
+  const activeTitle =
+    navItems.find((item) => item.id === settingsTab)?.label ??
+    t("settings.title");
+
+  const applyKubectlPath = async (nextPath: string | null) => {
+    setSavingEnv(true);
+    setEnvFeedback(null);
+    try {
+      await updateKubectlPath(nextPath);
+      setEnvFeedback(t("settings.env.saved"));
+    } catch (reason) {
+      setEnvFeedback(
+        reason instanceof Error ? reason.message : String(reason),
+      );
+    } finally {
+      setSavingEnv(false);
+    }
+  };
+
   return (
     <dialog
       ref={dialogRef}
       aria-labelledby="settings-dialog-title"
       onClose={closeSettings}
       onPointerDown={handlePointerDown}
-      className="w-[560px] max-w-[92vw]"
+      className="h-[520px] max-h-[84vh] w-[680px] max-w-[94vw] overflow-hidden"
     >
-      <div className="flex flex-col">
-        {/* 顶栏 */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1
-              id="settings-dialog-title"
-              className="text-sm font-semibold text-[var(--text-primary)]"
+      <div className="flex h-full">
+        {/* 左侧 macOS 风格导航栏 */}
+        <aside className="flex w-[176px] shrink-0 flex-col gap-1 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 select-none">
+          <h1
+            id="settings-dialog-title"
+            className="px-2.5 pb-2 pt-1 text-xs font-semibold text-[var(--text-muted)]"
+          >
+            {t("settings.title")}
+          </h1>
+          <nav className="space-y-0.5" aria-label={t("settings.title")}>
+            {navItems.map((item) => {
+              const active = settingsTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => openSettings(item.id)}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                    active
+                      ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
+
+        {/* 右侧内容区 */}
+        <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-surface)]">
+          <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+              {activeTitle}
+            </h2>
+            <button
+              type="button"
+              onClick={closeSettings}
+              className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              title={t("common.close")}
             >
-              {t("settings.title")}
-            </h1>
-            <div className="flex h-7 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => openSettings("general")}
-                aria-pressed={settingsTab === "general"}
-                className={`rounded-md px-2.5 py-0.5 transition ${
-                  settingsTab === "general"
-                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {t("settings.tab.general")}
-              </button>
-              <button
-                type="button"
-                onClick={() => openSettings("log_style")}
-                aria-pressed={settingsTab === "log_style"}
-                className={`rounded-md px-2.5 py-0.5 transition ${
-                  settingsTab === "log_style"
-                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {t("settings.tab.logStyle")}
-              </button>
-              <button
-                type="button"
-                onClick={() => openSettings("kubeconfig")}
-                aria-pressed={settingsTab === "kubeconfig"}
-                className={`rounded-md px-2.5 py-0.5 transition ${
-                  settingsTab === "kubeconfig"
-                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {t("settings.tab.kubeconfig")}
-              </button>
-            </div>
+              <X className="h-4 w-4" />
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={closeSettings}
-            className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            title={t("common.close")}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* 内容区 */}
-        <div className="scroller max-h-[75vh] overflow-y-auto p-5 text-xs">
-          {settingsTab === "general" ? (
-            <div className="space-y-5">
-              {/* 语言 */}
-              <SettingRow
-                title={t("settings.language")}
-                desc={t("settings.languageDesc")}
-              >
-                <SegmentedChoices<LanguageMode>
-                  value={language}
-                  onChange={setLanguage}
-                  options={[
-                    { value: "system", label: t("settings.lang.system") },
-                    { value: "zh-CN", label: t("settings.lang.zhCN") },
-                    { value: "en", label: t("settings.lang.en") },
-                  ]}
-                />
-              </SettingRow>
-
-              {/* 黑白外观模式 */}
-              <SettingRow
-                title={t("settings.appearance")}
-                desc={t("settings.appearanceDesc")}
-              >
-                <SegmentedChoices<ThemeMode>
-                  value={themeMode}
-                  onChange={setThemeMode}
-                  options={[
-                    { value: "system", label: t("settings.theme.system") },
-                    { value: "light", label: t("settings.theme.light") },
-                    { value: "dark", label: t("settings.theme.dark") },
-                  ]}
-                />
-              </SettingRow>
-
-              {/* 界面字体默认跟随系统 */}
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-3">
-                <div className="font-medium text-[var(--text-primary)]">
-                  {t("settings.uiFont")}
-                </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                  {t("settings.uiFontDesc")}
-                </p>
-              </div>
-            </div>
-          ) : settingsTab === "log_style" ? (
-            <div className="space-y-4">
-              {/* 日志画布配色 */}
-              <SettingRow title={t("settings.logTheme")}>
-                <SegmentedChoices<LogThemeMode>
-                  value={logTheme}
-                  onChange={setLogTheme}
-                  options={[
-                    { value: "follow", label: t("settings.logTheme.follow") },
-                    { value: "dark", label: t("settings.logTheme.dark") },
-                    { value: "light", label: t("settings.logTheme.light") },
-                  ]}
-                />
-              </SettingRow>
-
-              {/* 日志字体 */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-4">
-                  <span className="font-medium text-[var(--text-primary)]">
-                    {t("settings.logFont")}
-                  </span>
-                  <SelectMenu
-                    variant="compact"
-                    align="right"
-                    value={logFontPreset}
-                    options={fontOptions}
-                    onChange={(v) => setLogFontPreset(v as LogFontPreset)}
-                    className="w-48"
-                  />
-                </div>
-                {logFontPreset === "custom" && (
-                  <input
-                    type="text"
-                    value={logCustomFont}
-                    onChange={(e) => setLogCustomFont(e.target.value)}
-                    placeholder={t("settings.customFontPlaceholder")}
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-window)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
-                  />
-                )}
-              </div>
-
-              {/* 字号与行高 */}
-              <div className="grid grid-cols-2 gap-4">
-                <label className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-[var(--text-primary)]">
-                      {t("settings.fontSize")}
-                    </span>
-                    <span className="font-mono-log text-[11px] text-[var(--text-secondary)]">
-                      {logFontSize}px
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={10}
-                    max={18}
-                    step={1}
-                    value={logFontSize}
-                    onChange={(e) => setLogFontSize(Number(e.target.value))}
-                    className="w-full accent-[var(--text-accent)]"
-                  />
-                </label>
-
-                <label className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-[var(--text-primary)]">
-                      {t("settings.lineHeight")}
-                    </span>
-                    <span className="font-mono-log text-[11px] text-[var(--text-secondary)]">
-                      {logLineHeight.toFixed(2)}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={1.4}
-                    max={2.2}
-                    step={0.05}
-                    value={logLineHeight}
-                    onChange={(e) => setLogLineHeight(Number(e.target.value))}
-                    className="w-full accent-[var(--text-accent)]"
-                  />
-                </label>
-              </div>
-
-              {/* 行显示项 */}
-              <SettingRow title={t("settings.displayFields")}>
-                <div className="flex items-center gap-4">
-                  <label className="flex cursor-pointer items-center gap-1.5 text-[var(--text-primary)]">
-                    <input
-                      type="checkbox"
-                      checked={logShowLineNumbers}
-                      onChange={(e) => setLogShowLineNumbers(e.target.checked)}
-                      className="accent-[var(--text-accent)]"
-                    />
-                    <span>{t("settings.showLineNumbers")}</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-1.5 text-[var(--text-primary)]">
-                    <input
-                      type="checkbox"
-                      checked={logShowTimestamp}
-                      onChange={(e) => setLogShowTimestamp(e.target.checked)}
-                      className="accent-[var(--text-accent)]"
-                    />
-                    <span>{t("settings.showTimestamp")}</span>
-                  </label>
-                </div>
-              </SettingRow>
-
-              {/* 实时日志样式预览 */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                  {t("settings.preview")}
-                </div>
-                <div
-                  className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-3 ${previewThemeClass}`}
-                  style={{
-                    fontFamily: resolvedFontFamily,
-                    fontSize: `${logFontSize}px`,
-                    lineHeight: logLineHeight,
-                    fontVariantNumeric: "tabular-nums",
-                  }}
-                >
-                  {[
-                    {
-                      id: 101,
-                      ts: "13:16:40.102",
-                      lvl: "INF",
-                      lvlCls: "text-[var(--text-accent)]",
-                      rowCls: "",
-                      msg: 'GET /api/v1/orders 200 12ms request_id="req_8f2a"',
-                    },
-                    {
-                      id: 102,
-                      ts: "13:16:41.488",
-                      lvl: "WRN",
-                      lvlCls: "text-[var(--status-warn)]",
-                      rowCls: "border-l-2 border-[var(--status-warn)] bg-[var(--bg-log-warn)]",
-                      msg: "Redis connection pool latency high (84ms)",
-                    },
-                    {
-                      id: 103,
-                      ts: "13:16:42.019",
-                      lvl: "ERR",
-                      lvlCls: "text-[var(--status-danger)]",
-                      rowCls: "border-l-2 border-[var(--status-danger)] bg-[var(--bg-log-error)]",
-                      msg: "Upstream payment-svc timeout after 3000ms",
-                    },
-                  ].map((item) => (
-                    <div
-                      key={item.id}
-                      className={`flex items-baseline gap-2.5 rounded px-2 py-0.5 text-[var(--text-primary)] ${item.rowCls}`}
+          <div className="scroller flex-1 overflow-y-auto p-5 text-xs">
+            {settingsTab === "general" && (
+              <div className="space-y-4">
+                <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
+                  <div className="py-3.5">
+                    <SettingRow
+                      title={t("settings.appearance")}
+                      desc={t("settings.appearanceDesc")}
                     >
-                      {logShowLineNumbers && (
-                        <span className="w-7 shrink-0 text-right text-[10px] text-[var(--text-muted)] opacity-55">
-                          {item.id}
-                        </span>
-                      )}
-                      {logShowTimestamp && (
-                        <span className="shrink-0 text-[11px] text-[var(--text-muted)] opacity-60">
-                          {item.ts}
-                        </span>
-                      )}
-                      <span
-                        className={`w-7 shrink-0 text-[10px] font-semibold ${item.lvlCls}`}
-                      >
-                        {item.lvl}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate" title={item.msg}>
-                        {item.msg}
-                      </span>
-                    </div>
-                  ))}
+                      <SegmentedChoices<ThemeMode>
+                        value={themeMode}
+                        onChange={setThemeMode}
+                        options={[
+                          { value: "system", label: t("settings.theme.system") },
+                          { value: "light", label: t("settings.theme.light") },
+                          { value: "dark", label: t("settings.theme.dark") },
+                        ]}
+                      />
+                    </SettingRow>
+                  </div>
+
+                  <div className="py-3.5">
+                    <SettingRow
+                      title={t("settings.language")}
+                      desc={t("settings.languageDesc")}
+                    >
+                      <SegmentedChoices<LanguageMode>
+                        value={language}
+                        onChange={setLanguage}
+                        options={[
+                          { value: "system", label: t("settings.lang.system") },
+                          { value: "zh-CN", label: t("settings.lang.zhCN") },
+                          { value: "en", label: t("settings.lang.en") },
+                        ]}
+                      />
+                    </SettingRow>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4 py-3">
+                  <div className="font-medium text-[var(--text-primary)]">
+                    {t("settings.uiFont")}
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    {t("settings.uiFontDesc")}
+                  </p>
                 </div>
               </div>
+            )}
 
-              <div className="flex justify-end pt-1">
-                <button
-                  type="button"
-                  onClick={resetLogStyle}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3 py-1.5 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>{t("settings.resetLogStyle")}</span>
-                </button>
+            {settingsTab === "log_style" && (
+              <div className="space-y-4">
+                <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
+                  <div className="py-3.5">
+                    <SettingRow title={t("settings.logTheme")}>
+                      <SegmentedChoices<LogThemeMode>
+                        value={logTheme}
+                        onChange={setLogTheme}
+                        options={[
+                          {
+                            value: "follow",
+                            label: t("settings.logTheme.follow"),
+                          },
+                          { value: "dark", label: t("settings.logTheme.dark") },
+                          {
+                            value: "light",
+                            label: t("settings.logTheme.light"),
+                          },
+                        ]}
+                      />
+                    </SettingRow>
+                  </div>
+
+                  <div className="space-y-2 py-3.5">
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {t("settings.logFont")}
+                      </span>
+                      <SelectMenu
+                        variant="compact"
+                        align="right"
+                        value={logFontPreset}
+                        options={fontOptions}
+                        onChange={(v) => setLogFontPreset(v as LogFontPreset)}
+                        className="w-44"
+                      />
+                    </div>
+                    {logFontPreset === "custom" && (
+                      <input
+                        type="text"
+                        value={logCustomFont}
+                        onChange={(e) => setLogCustomFont(e.target.value)}
+                        placeholder={t("settings.customFontPlaceholder")}
+                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
+                      />
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4 py-3.5">
+                    <label className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {t("settings.fontSize")}
+                        </span>
+                        <span className="font-mono-log text-[11px] text-[var(--text-secondary)]">
+                          {logFontSize}px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={10}
+                        max={18}
+                        step={1}
+                        value={logFontSize}
+                        onChange={(e) => setLogFontSize(Number(e.target.value))}
+                        className="w-full accent-[var(--text-accent)]"
+                      />
+                    </label>
+
+                    <label className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {t("settings.lineHeight")}
+                        </span>
+                        <span className="font-mono-log text-[11px] text-[var(--text-secondary)]">
+                          {logLineHeight.toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1.4}
+                        max={2.2}
+                        step={0.05}
+                        value={logLineHeight}
+                        onChange={(e) =>
+                          setLogLineHeight(Number(e.target.value))
+                        }
+                        className="w-full accent-[var(--text-accent)]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="py-3.5">
+                    <SettingRow title={t("settings.displayFields")}>
+                      <div className="flex items-center gap-4">
+                        <label className="flex cursor-pointer items-center gap-1.5 text-[var(--text-primary)]">
+                          <input
+                            type="checkbox"
+                            checked={logShowLineNumbers}
+                            onChange={(e) =>
+                              setLogShowLineNumbers(e.target.checked)
+                            }
+                            className="accent-[var(--text-accent)]"
+                          />
+                          <span>{t("settings.showLineNumbers")}</span>
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-1.5 text-[var(--text-primary)]">
+                          <input
+                            type="checkbox"
+                            checked={logShowTimestamp}
+                            onChange={(e) =>
+                              setLogShowTimestamp(e.target.checked)
+                            }
+                            className="accent-[var(--text-accent)]"
+                          />
+                          <span>{t("settings.showTimestamp")}</span>
+                        </label>
+                      </div>
+                    </SettingRow>
+                  </div>
+                </div>
+
+                {/* 实时日志样式预览 */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                    {t("settings.preview")}
+                  </div>
+                  <div
+                    className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-3 ${previewThemeClass}`}
+                    style={{
+                      fontFamily: resolvedFontFamily,
+                      fontSize: `${logFontSize}px`,
+                      lineHeight: logLineHeight,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {[
+                      {
+                        id: 101,
+                        ts: "13:16:40.102",
+                        lvl: "INF",
+                        lvlCls: "text-[var(--text-accent)]",
+                        rowCls: "",
+                        msg: 'GET /api/v1/orders 200 12ms request_id="req_8f2a"',
+                      },
+                      {
+                        id: 102,
+                        ts: "13:16:41.488",
+                        lvl: "WRN",
+                        lvlCls: "text-[var(--status-warn)]",
+                        rowCls:
+                          "border-l-2 border-[var(--status-warn)] bg-[var(--bg-log-warn)]",
+                        msg: "Redis connection pool latency high (84ms)",
+                      },
+                      {
+                        id: 103,
+                        ts: "13:16:42.019",
+                        lvl: "ERR",
+                        lvlCls: "text-[var(--status-danger)]",
+                        rowCls:
+                          "border-l-2 border-[var(--status-danger)] bg-[var(--bg-log-error)]",
+                        msg: "Upstream payment-svc timeout after 3000ms",
+                      },
+                    ].map((item) => (
+                      <div
+                        key={item.id}
+                        className={`flex items-baseline gap-2.5 rounded px-2 py-0.5 text-[var(--text-primary)] ${item.rowCls}`}
+                      >
+                        {logShowLineNumbers && (
+                          <span className="w-7 shrink-0 text-right text-[10px] text-[var(--text-muted)] opacity-55">
+                            {item.id}
+                          </span>
+                        )}
+                        {logShowTimestamp && (
+                          <span className="shrink-0 text-[11px] text-[var(--text-muted)] opacity-60">
+                            {item.ts}
+                          </span>
+                        )}
+                        <span
+                          className={`w-7 shrink-0 text-[10px] font-semibold ${item.lvlCls}`}
+                        >
+                          {item.lvl}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate" title={item.msg}>
+                          {item.msg}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={resetLogStyle}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3 py-1.5 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>{t("settings.resetLogStyle")}</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          ) : null}
-          <div hidden={settingsTab !== "kubeconfig"}>
-            <KubeconfigSettings />
+            )}
+
+            {settingsTab === "environment" && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="font-medium text-[var(--text-primary)]">
+                      {t("settings.env.kubectlStatus")}
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        envStatus?.ok
+                          ? "bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
+                          : "bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+                      }`}
+                    >
+                      {envStatus?.ok && <CheckCircle2 className="h-3 w-3" />}
+                      {envStatus?.ok
+                        ? t("settings.env.ready")
+                        : t("settings.env.notReady")}
+                    </span>
+                  </div>
+
+                  {envStatus?.ok && (
+                    <dl className="mt-3 space-y-1.5 border-t border-[var(--border-subtle)] pt-3 text-[11px]">
+                      <div className="flex justify-between gap-3">
+                        <dt className="shrink-0 text-[var(--text-muted)]">
+                          {t("settings.env.detectedPath")}
+                        </dt>
+                        <dd
+                          className="font-mono-log truncate text-[var(--text-primary)]"
+                          data-tooltip={envStatus.kubectlPath ?? ""}
+                        >
+                          {envStatus.kubectlPath ?? "-"}
+                        </dd>
+                      </div>
+                      {envStatus.kubectlVersion && (
+                        <div className="flex justify-between gap-3">
+                          <dt className="shrink-0 text-[var(--text-muted)]">
+                            {t("settings.env.version")}
+                          </dt>
+                          <dd className="font-mono-log text-[var(--text-secondary)]">
+                            {envStatus.kubectlVersion}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void applyKubectlPath(kubectlInput.trim() || null);
+                  }}
+                  className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-4"
+                >
+                  <div>
+                    <label
+                      htmlFor="settings-kubectl-path"
+                      className="font-medium text-[var(--text-primary)]"
+                    >
+                      {t("settings.env.customPath")}
+                    </label>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      {t("settings.env.customPathDesc")}
+                    </p>
+                  </div>
+                  <input
+                    id="settings-kubectl-path"
+                    type="text"
+                    value={kubectlInput}
+                    disabled={savingEnv}
+                    spellCheck={false}
+                    onChange={(e) => setKubectlInput(e.target.value)}
+                    placeholder={t("env.customPathPlaceholder")}
+                    className="font-mono-log w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      {envFeedback ?? ""}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {customKubectlPath && (
+                        <button
+                          type="button"
+                          disabled={savingEnv}
+                          onClick={() => {
+                            setKubectlInput("");
+                            void applyKubectlPath(null);
+                          }}
+                          className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                        >
+                          {t("settings.env.resetAuto")}
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={savingEnv}
+                        className="rounded-lg bg-[var(--text-accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
+                      >
+                        {savingEnv ? t("env.saving") : t("env.saveAndRetry")}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            )}
           </div>
         </div>
       </div>

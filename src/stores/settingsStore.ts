@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { KubeconfigProfile } from "../types/k8s";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type LanguageMode = "system" | "zh-CN" | "en";
@@ -10,13 +11,13 @@ export type LogFontPreset =
   | "fira"
   | "menlo"
   | "custom";
-export type SettingsTab = "general" | "log_style" | "kubeconfig";
-export type ClusterActionKind = "paste_yaml" | "import_file" | "import_system";
-
-export interface ClusterActionIntent {
-  kind: ClusterActionKind;
-  nonce: number;
-}
+export type SettingsTab = "general" | "log_style" | "environment";
+export type ClusterDialogMode =
+  | { kind: "import_system" }
+  | { kind: "import_file" }
+  | { kind: "paste_yaml" }
+  | { kind: "edit"; profile: KubeconfigProfile }
+  | null;
 
 export interface PersistedSettings {
   themeMode: ThemeMode;
@@ -157,7 +158,7 @@ export function applyThemeMode(mode: ThemeMode) {
 interface SettingsStoreState extends PersistedSettings {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
-  clusterAction: ClusterActionIntent | null;
+  clusterDialog: ClusterDialogMode;
 
   setThemeMode: (mode: ThemeMode) => void;
   setLanguage: (lang: LanguageMode) => void;
@@ -170,9 +171,9 @@ interface SettingsStoreState extends PersistedSettings {
   setLogShowTimestamp: (show: boolean) => void;
   resetLogStyle: () => void;
   openSettings: (tab?: SettingsTab) => void;
-  openClusterAction: (kind: ClusterActionKind) => void;
-  consumeClusterAction: () => void;
   closeSettings: () => void;
+  openClusterDialog: (mode: Exclude<ClusterDialogMode, null>) => void;
+  closeClusterDialog: () => void;
 }
 
 const initial = loadSettings();
@@ -195,7 +196,7 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   ...initial,
   settingsOpen: false,
   settingsTab: "general",
-  clusterAction: null,
+  clusterDialog: null,
 
   setThemeMode: (themeMode) => {
     set({ themeMode });
@@ -249,14 +250,8 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     set((s) => ({
       settingsOpen: true,
       settingsTab: tab ?? s.settingsTab,
-      clusterAction: null,
     })),
-  openClusterAction: (kind) =>
-    set((state) => ({
-      settingsOpen: true,
-      settingsTab: "kubeconfig",
-      clusterAction: { kind, nonce: (state.clusterAction?.nonce ?? 0) + 1 },
-    })),
-  consumeClusterAction: () => set({ clusterAction: null }),
-  closeSettings: () => set({ settingsOpen: false, clusterAction: null }),
+  closeSettings: () => set({ settingsOpen: false }),
+  openClusterDialog: (clusterDialog) => set({ clusterDialog }),
+  closeClusterDialog: () => set({ clusterDialog: null }),
 }));
