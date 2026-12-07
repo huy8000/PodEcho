@@ -6,6 +6,7 @@ import { PortForwardsView } from "./components/Overview/PortForwardsView";
 import { ServicesView } from "./components/Overview/ServicesView";
 import { SettingsDialog } from "./components/Settings/SettingsDialog";
 import { Sidebar } from "./components/Sidebar/Sidebar";
+import { HoverTooltip } from "./components/ui/HoverTooltip";
 import { ServiceWorkbench } from "./components/Workbench/ServiceWorkbench";
 import { useI18n } from "./i18n";
 import { useAppStore } from "./stores/appStore";
@@ -153,6 +154,7 @@ export function App() {
           {activeNav === "session" && <ServiceWorkbench />}
           <CommandPalette />
           <SettingsDialog />
+          <HoverTooltip />
         </>
       )}
     </div>
