@@ -374,3 +374,13 @@ export async function stopPortForward(id: number): Promise<void> {
 export async function openLocalForwardUrl(port: number): Promise<void> {
   return invoke("open_local_forward_url", { port });
 }
+
+export const GITHUB_RELEASES_URL = "https://github.com/huy8000/PodEcho/releases";
+
+export async function openExternalUrl(url: string): Promise<void> {
+  return invoke("open_external_url", { url });
+}
+
+export async function cleanupBeforeRelaunch(): Promise<void> {
+  return invoke("cleanup_before_relaunch");
+}

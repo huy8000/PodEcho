@@ -8,6 +8,8 @@ use tauri::{Emitter, Manager, RunEvent};
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState::new())
         .setup(|app| {
             let app_menu = menu::build_app_menu(app.handle())?;
@@ -25,6 +27,9 @@ pub fn run() {
                     }
                     "toggle_sidebar" => {
                         let _ = app_handle.emit("podecho://toggle-sidebar", ());
+                    }
+                    "check_updates" => {
+                        let _ = app_handle.emit("podecho://check-update", ());
                     }
                     _ => {}
                 }
@@ -73,6 +78,8 @@ pub fn run() {
             commands::start_port_forward,
             commands::stop_port_forward,
             commands::open_local_forward_url,
+            commands::open_external_url,
+            commands::cleanup_before_relaunch,
         ])
         .build(tauri::generate_context!())
         .expect("error while building PodEcho");

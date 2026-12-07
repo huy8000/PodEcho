@@ -11,7 +11,7 @@ export type LogFontPreset =
   | "fira"
   | "menlo"
   | "custom";
-export type SettingsTab = "general" | "log_style" | "clusters";
+export type SettingsTab = "general" | "log_style" | "clusters" | "about";
 export type ClusterDialogMode =
   | { kind: "add"; initialImport?: "system" | "file" }
   | { kind: "edit"; profile: KubeconfigProfile }
@@ -21,6 +21,8 @@ export interface PersistedSettings {
   themeMode: ThemeMode;
   language: LanguageMode;
   autoOpenLastCluster: boolean;
+  autoCheckUpdates: boolean;
+  ignoredUpdateVersion: string | null;
   logFontPreset: LogFontPreset;
   logCustomFont: string;
   logFontSize: number;
@@ -36,6 +38,8 @@ const DEFAULT_SETTINGS: PersistedSettings = {
   themeMode: "system",
   language: "system",
   autoOpenLastCluster: false,
+  autoCheckUpdates: true,
+  ignoredUpdateVersion: null,
   logFontPreset: "system",
   logCustomFont: "",
   logFontSize: 12,
@@ -75,6 +79,14 @@ function loadSettings(): PersistedSettings {
         typeof parsed.autoOpenLastCluster === "boolean"
           ? parsed.autoOpenLastCluster
           : DEFAULT_SETTINGS.autoOpenLastCluster,
+      autoCheckUpdates:
+        typeof parsed.autoCheckUpdates === "boolean"
+          ? parsed.autoCheckUpdates
+          : DEFAULT_SETTINGS.autoCheckUpdates,
+      ignoredUpdateVersion:
+        typeof parsed.ignoredUpdateVersion === "string"
+          ? parsed.ignoredUpdateVersion
+          : DEFAULT_SETTINGS.ignoredUpdateVersion,
       logFontPreset:
         parsed.logFontPreset === "system" ||
         parsed.logFontPreset === "sf-mono" ||
@@ -167,6 +179,8 @@ interface SettingsStoreState extends PersistedSettings {
   setThemeMode: (mode: ThemeMode) => void;
   setLanguage: (lang: LanguageMode) => void;
   setAutoOpenLastCluster: (autoOpen: boolean) => void;
+  setAutoCheckUpdates: (enabled: boolean) => void;
+  setIgnoredUpdateVersion: (version: string | null) => void;
   setLogFontPreset: (preset: LogFontPreset) => void;
   setLogCustomFont: (font: string) => void;
   setLogFontSize: (size: number) => void;
@@ -188,6 +202,8 @@ function persistSnapshot(state: PersistedSettings) {
     themeMode: state.themeMode,
     language: state.language,
     autoOpenLastCluster: state.autoOpenLastCluster,
+    autoCheckUpdates: state.autoCheckUpdates,
+    ignoredUpdateVersion: state.ignoredUpdateVersion,
     logFontPreset: state.logFontPreset,
     logCustomFont: state.logCustomFont,
     logFontSize: state.logFontSize,
@@ -214,6 +230,14 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   },
   setAutoOpenLastCluster: (autoOpenLastCluster) => {
     set({ autoOpenLastCluster });
+    persistSnapshot(get());
+  },
+  setAutoCheckUpdates: (autoCheckUpdates) => {
+    set({ autoCheckUpdates });
+    persistSnapshot(get());
+  },
+  setIgnoredUpdateVersion: (ignoredUpdateVersion) => {
+    set({ ignoredUpdateVersion });
     persistSnapshot(get());
   },
   setLogFontPreset: (logFontPreset) => {

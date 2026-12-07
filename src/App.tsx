@@ -9,11 +9,13 @@ import { PortForwardsView } from "./components/Overview/PortForwardsView";
 import { ServicesView } from "./components/Overview/ServicesView";
 import { SettingsDialog } from "./components/Settings/SettingsDialog";
 import { Sidebar } from "./components/Sidebar/Sidebar";
+import { UpdateDialog } from "./components/Update/UpdateDialog";
 import { HoverTooltip } from "./components/ui/HoverTooltip";
 import { ServiceWorkbench } from "./components/Workbench/ServiceWorkbench";
 import { useI18n } from "./i18n";
 import { useAppStore } from "./stores/appStore";
 import { applyThemeMode, useSettingsStore } from "./stores/settingsStore";
+import { useUpdaterStore } from "./stores/updaterStore";
 
 import { requestCurrentScrollTop } from "./components/Workbench/logScroll";
 
@@ -40,6 +42,15 @@ export function App() {
 
   useEffect(() => {
     void initialize();
+    void useUpdaterStore.getState().initAppVersion();
+    if (!useSettingsStore.getState().autoCheckUpdates) return;
+    const timer = window.setTimeout(() => {
+      void useUpdaterStore.getState().checkForUpdates({
+        silent: true,
+        openDialogOnResult: true,
+      });
+    }, 4000);
+    return () => window.clearTimeout(timer);
   }, [initialize]);
 
   useEffect(() => {
@@ -129,6 +140,12 @@ export function App() {
         }
       }),
       listen("podecho://toggle-sidebar", () => toggleSidebar()),
+      listen("podecho://check-update", () =>
+        void useUpdaterStore.getState().checkForUpdates({
+          silent: false,
+          openDialogOnResult: true,
+        }),
+      ),
     ]).then((fns) => {
       unlisteners.push(...fns);
     });
@@ -188,6 +205,7 @@ export function App() {
       )}
       <SettingsDialog />
       <ClusterConfigDialog />
+      <UpdateDialog />
     </div>
   );
 }

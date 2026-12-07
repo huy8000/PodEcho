@@ -305,6 +305,50 @@ const zhCN = {
   "settings.tab.general": "通用",
   "settings.tab.logStyle": "日志样式",
   "settings.tab.clusters": "集群管理",
+  "settings.tab.about": "关于与更新",
+  "settings.about.currentVersion": "当前版本",
+  "settings.about.autoCheck": "启动时自动检查更新",
+  "settings.about.checkNow": "检查更新",
+  "settings.about.checking": "正在检查…",
+  "settings.about.openReleases": "前往 GitHub Releases",
+  "settings.about.upToDate": "已是最新版本",
+  "settings.about.available": "发现新版本 v{version}",
+  "settings.about.viewUpdate": "查看更新",
+  "settings.about.ignoredNote": "已忽略版本 v{version}（手动检查可重新查看）",
+  "settings.about.clearIgnored": "恢复提醒",
+  "update.title": "软件更新",
+  "update.newVersionTitle": "发现新版本 v{version}",
+  "update.versionTransition": "当前 v{current} → 最新 v{latest}",
+  "update.releaseNotes": "更新内容",
+  "update.noReleaseNotes": "暂无更新说明，可前往 GitHub Releases 查看详情。",
+  "update.checking": "正在检查新版本…",
+  "update.upToDateTitle": "当前已是最新版本",
+  "update.upToDateDesc": "您正在使用最新版本 v{version}。",
+  "update.downloading": "正在下载更新包…",
+  "update.downloadedTitle": "更新包已下载完成",
+  "update.downloadedDesc":
+    "点击下方按钮将自动停止当前日志流与端口转发，安装更新并重启 PodEcho。",
+  "update.installing": "正在安装并准备重启…",
+  "update.errorTitle": "更新检查或下载失败",
+  "update.errorHint":
+    "可能是网络受限、缺少目录写权限或当前安装方式不支持原地更新，可重试或前往 GitHub 手动下载。",
+  "update.btn.download": "下载更新",
+  "update.btn.installRestart": "立即安装并重启",
+  "update.btn.ignore": "忽略此版本",
+  "update.btn.later": "稍后提醒",
+  "update.btn.retry": "重试",
+  "update.btn.manualDownload": "手动下载",
+  "update.error.noManifest":
+    "暂未获取到有效的更新清单，可能尚未发布包含自动更新信息的版本，或当前无法访问 GitHub Releases。",
+  "update.error.network":
+    "连接更新服务器失败，请检查网络连接或代理设置后重试。",
+  "update.error.signature":
+    "更新包签名校验未通过，建议前往 GitHub Releases 手动下载安装。",
+  "update.error.permission":
+    "当前安装目录缺少写入权限，无法自动替换，请前往 GitHub Releases 手动更新。",
+  "update.error.generic":
+    "检查或下载更新失败，请稍后重试或前往 GitHub Releases 手动下载。",
+  "update.error.technicalDetails": "查看技术详情",
   "settings.autoOpenLast": "启动时自动打开上次连接",
   "settings.env.kubectlStatus": "kubectl 检测状态",
   "settings.env.ready": "已就绪",
@@ -819,6 +863,52 @@ const en: Record<MessageKey, string> = {
   "settings.showTimestamp": "Show timestamps",
   "settings.preview": "Live Preview",
   "settings.resetLogStyle": "Reset Log Style",
+  "settings.tab.about": "About & Updates",
+  "settings.about.currentVersion": "Current Version",
+  "settings.about.autoCheck": "Check for updates automatically on launch",
+  "settings.about.checkNow": "Check for Updates",
+  "settings.about.checking": "Checking…",
+  "settings.about.openReleases": "Open GitHub Releases",
+  "settings.about.upToDate": "You’re up to date",
+  "settings.about.available": "Update available: v{version}",
+  "settings.about.viewUpdate": "View Update",
+  "settings.about.ignoredNote":
+    "Skipped v{version} (check manually to view again)",
+  "settings.about.clearIgnored": "Restore",
+  "update.title": "Software Update",
+  "update.newVersionTitle": "PodEcho v{version} is available",
+  "update.versionTransition": "Current v{current} → Latest v{latest}",
+  "update.releaseNotes": "Release Notes",
+  "update.noReleaseNotes":
+    "No release notes provided. View details on GitHub Releases.",
+  "update.checking": "Checking for updates…",
+  "update.upToDateTitle": "PodEcho is up to date",
+  "update.upToDateDesc": "You are running the latest version (v{version}).",
+  "update.downloading": "Downloading update…",
+  "update.downloadedTitle": "Update ready to install",
+  "update.downloadedDesc":
+    "Installing will cleanly stop active log streams and port forwards, apply the update, and relaunch PodEcho.",
+  "update.installing": "Installing update and relaunching…",
+  "update.errorTitle": "Update failed",
+  "update.errorHint":
+    "This may be caused by network restrictions, folder permissions, or an unsupported package format. Retry or download manually from GitHub.",
+  "update.btn.download": "Download Update",
+  "update.btn.installRestart": "Install & Relaunch",
+  "update.btn.ignore": "Skip This Version",
+  "update.btn.later": "Remind Me Later",
+  "update.btn.retry": "Retry",
+  "update.btn.manualDownload": "Download Manually",
+  "update.error.noManifest":
+    "Could not load the update manifest. No auto-update release may be published yet, or GitHub Releases is unreachable.",
+  "update.error.network":
+    "Unable to reach the update server. Please check your network or proxy settings and try again.",
+  "update.error.signature":
+    "Update signature verification failed. Please download the update manually from GitHub Releases.",
+  "update.error.permission":
+    "Insufficient permissions to replace the current installation. Please update manually from GitHub Releases.",
+  "update.error.generic":
+    "Failed to check or download the update. Please try again later or download manually from GitHub Releases.",
+  "update.error.technicalDetails": "Technical details",
 };
 
 const MESSAGES: Record<ResolvedLocale, Record<MessageKey, string>> = {

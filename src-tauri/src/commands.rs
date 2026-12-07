@@ -605,28 +605,23 @@ pub async fn stop_port_forward(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn open_local_forward_url(port: u16) -> Result<(), String> {
-    if port == 0 {
-        return Err("无效端口号".to_string());
-    }
-    let url = format!("http://127.0.0.1:{port}");
+fn open_url_in_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = Command::new("/usr/bin/open");
-        c.arg(&url);
+        c.arg(url);
         c
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = Command::new("cmd");
-        c.args(["/C", "start", "", &url]).creation_flags(0x0800_0000);
+        c.args(["/C", "start", "", url]).creation_flags(0x0800_0000);
         c
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = {
         let mut c = Command::new("xdg-open");
-        c.arg(&url);
+        c.arg(url);
         c
     };
     cmd.stdin(Stdio::null())
@@ -634,6 +629,32 @@ pub async fn open_local_forward_url(port: u16) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("打开浏览器失败: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_local_forward_url(port: u16) -> Result<(), String> {
+    if port == 0 {
+        return Err("无效端口号".to_string());
+    }
+    let url = format!("http://127.0.0.1:{port}");
+    open_url_in_browser(&url)
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://github.com/huy8000/PodEcho") {
+        return Err("仅允许打开 PodEcho GitHub 仓库链接".to_string());
+    }
+    open_url_in_browser(trimmed)
+}
+
+#[tauri::command]
+pub async fn cleanup_before_relaunch(state: State<'_, AppState>) -> Result<(), String> {
+    state.port_forward_manager.stop_all().await;
+    state.rollout_tracker.stop().await;
+    state.stream_manager.stop().await;
     Ok(())
 }
 

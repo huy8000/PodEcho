@@ -10,7 +10,27 @@ permissions:
   contents: write
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify updater signing key & pubkey config
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Missing GitHub Secret TAURI_SIGNING_PRIVATE_KEY. Generate a keypair with 'npx tauri signer generate -w ~/.tauri/podecho.key' and add it to repository Secrets."
+            exit 1
+          fi
+          if grep -q "REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY" src-tauri/tauri.conf.json; then
+            echo "::error::src-tauri/tauri.conf.json still contains REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY. Replace it with your generated .pub key before releasing."
+            exit 1
+          fi
+
   publish-tauri:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
@@ -55,10 +75,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Build and publish Tauri release
+      - name: Build and upload Tauri release artifacts
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
         with:
           tagName: ${{ github.ref_name }}
@@ -73,6 +95,36 @@ jobs:
               - 首次打开若提示未公证，请执行：`xattr -cr /Applications/PodEcho.app`
             - **Windows (x64)**: `.msi` / `-setup.exe`
             - **Linux (x64)**: `.AppImage` / `.deb` / `.rpm`
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
+
+  finalize-release:
+    needs: publish-tauri
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify latest.json and publish draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          rm -f latest.json
+          gh release download "$TAG" -p latest.json --clobber
+          node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync("latest.json", "utf8"));
+            if (!data.version) {
+              throw new Error("latest.json missing version");
+            }
+            const required = ["darwin-aarch64", "darwin-x86_64", "windows-x86_64", "linux-x86_64"];
+            for (const key of required) {
+              const entry = data.platforms && data.platforms[key];
+              if (!entry || !entry.url || !entry.signature) {
+                throw new Error(`latest.json missing complete updater entry for ${key}`);
+              }
+            }
+            console.log(`Verified latest.json v${data.version} for all ${required.length} platforms.`);
+          '
+          gh release edit "$TAG" --draft=false
