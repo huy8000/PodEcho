@@ -165,7 +165,7 @@ export function PortForwardsView() {
   };
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-window)]">
       <header
         data-tauri-drag-region
         className={`flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 ${

@@ -248,7 +248,7 @@ export function ServicesView() {
         ).length;
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-window)]">
       {/* 顶部栏 */}
       <header
         data-tauri-drag-region
@@ -556,9 +556,9 @@ export function ServicesView() {
                                       initialTab: "logs",
                                     })
                                   }
-                                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-35"
+                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-35"
                                 >
-                                  <ScrollText className="h-3 w-3" />
+                                  <ScrollText className="h-3 w-3 shrink-0" />
                                   <span>{t("services.logs")}</span>
                                 </button>
 
@@ -578,10 +578,10 @@ export function ServicesView() {
                                       remotePort: row.firstPort,
                                     })
                                   }
-                                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-0 transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] group-hover:opacity-100 disabled:pointer-events-none"
+                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-0 transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] group-hover:opacity-100 disabled:pointer-events-none"
                                   title={t("services.forwardTooltip")}
                                 >
-                                  <ArrowRightLeft className="h-3 w-3" />
+                                  <ArrowRightLeft className="h-3 w-3 shrink-0" />
                                   <span>{t("services.forward")}</span>
                                 </button>
 
@@ -783,9 +783,9 @@ export function ServicesView() {
                                     initialTab: "logs",
                                   })
                                 }
-                                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100"
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100"
                               >
-                                <ScrollText className="h-3 w-3" />
+                                <ScrollText className="h-3 w-3 shrink-0" />
                                 <span>{t("services.logs")}</span>
                               </button>
 
@@ -798,10 +798,10 @@ export function ServicesView() {
                                     remotePort: firstPort,
                                   })
                                 }
-                                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-0 transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-0 transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] group-hover:opacity-100"
                                 title={t("services.forwardPodTooltip")}
                               >
-                                <ArrowRightLeft className="h-3 w-3" />
+                                <ArrowRightLeft className="h-3 w-3 shrink-0" />
                                 <span>{t("services.forward")}</span>
                               </button>
 

@@ -133,7 +133,7 @@ export function ServiceWorkbench() {
       ?.containerPort ?? null;
 
   return (
-    <div className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
+    <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-window)]">
       {/* 单层极简顶栏（无冗余页签切换） */}
       <header
         data-tauri-drag-region
