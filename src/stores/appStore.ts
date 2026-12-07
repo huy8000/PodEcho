@@ -894,7 +894,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     forceNewTab = false,
   }) => {
     const state = get();
-    const { selectedContext, selectedNamespace, tabs, activeTabId } = state;
+    const { selectedContext, selectedNamespace, tabs } = state;
     if (!selectedContext || !selectedNamespace || pods.length === 0) return;
 
     // 若已存在同目标会话且非强制新开：直接切回该会话，不重复拉流
@@ -907,9 +907,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           t.selectedTarget?.name === name,
       );
       if (existing) {
-        if (existing.id !== activeTabId) {
-          await get().switchTab(existing.id);
-        }
+        await get().switchTab(existing.id);
         get().setWorkbenchTab(initialTab);
         if (
           podName &&
