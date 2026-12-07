@@ -256,8 +256,8 @@ const zhCN = {
   "restart.menu": "重启…",
   "restart.btn": "重启",
   "restart.title": "确认重启",
-  "restart.mode.rollout": "滚动重启（默认）",
-  "restart.mode.direct": "直接重启 Pod",
+  "restart.mode.rollout": "滚动重启",
+  "restart.mode.direct": "直接重启",
   "restart.multiPods": "{count} 个副本 Pod",
   "restart.standaloneWarn":
     "检测到包含独立 Pod（无控制器托管），删除后不会自动重建。",
@@ -561,8 +561,8 @@ const en: Record<MessageKey, string> = {
   "restart.menu": "Restart…",
   "restart.btn": "Restart",
   "restart.title": "Confirm Restart",
-  "restart.mode.rollout": "Rolling Restart (Default)",
-  "restart.mode.direct": "Restart Pod Directly",
+  "restart.mode.rollout": "Rolling Restart",
+  "restart.mode.direct": "Direct Restart",
   "restart.multiPods": "{count} Pods",
   "restart.standaloneWarn":
     "Includes standalone Pod(s) without an owning controller; deleting them will NOT recreate them.",
