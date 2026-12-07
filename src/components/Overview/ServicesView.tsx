@@ -361,7 +361,6 @@ export function ServicesView() {
             onClick={() => void refreshResources()}
             disabled={loadingResources}
             className="flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            title={t("services.refreshTooltip")}
           >
             <RefreshCw
               className={`h-3 w-3 ${loadingResources ? "animate-spin" : ""}`}
@@ -429,16 +428,16 @@ export function ServicesView() {
                         <th className="py-2.5 pl-4 pr-3 font-medium">
                           {t("services.col.serviceName")}
                         </th>
-                        <th className="w-36 px-3 py-2.5 font-medium">
+                        <th className="w-32 px-3 py-2.5 font-medium">
                           {t("services.col.replicaStatus")}
                         </th>
-                        <th className="w-20 px-3 py-2.5 font-medium">
+                        <th className="w-16 px-3 py-2.5 text-center font-medium">
                           {t("services.col.restarts")}
                         </th>
                         <th className="px-3 py-2.5 font-medium">
                           {t("services.col.image")}
                         </th>
-                        <th className="w-40 py-2.5 pl-3 pr-4 text-right font-medium">
+                        <th className="w-[176px] py-2.5 pl-3 pr-4 text-right font-medium">
                           {t("services.col.actions")}
                         </th>
                       </tr>
@@ -474,7 +473,7 @@ export function ServicesView() {
                                 : "opacity-65"
                             }`}
                           >
-                            <td className="py-3 pl-4 pr-3">
+                            <td className="max-w-[300px] py-2.5 pl-4 pr-3">
                               <div className="flex items-center gap-2.5">
                                 <span
                                   className={`h-2 w-2 shrink-0 rounded-full ${
@@ -486,19 +485,19 @@ export function ServicesView() {
                                   }`}
                                 />
                                 <span
-                                  className="font-medium text-[var(--text-primary)]"
+                                  className="min-w-0 truncate font-medium text-[var(--text-primary)]"
                                   title={row.name}
                                 >
                                   {row.name}
                                 </span>
-                                <span className="rounded-md bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                                <span className="shrink-0 rounded-md bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                                   {KIND_SHORT[row.kind]}
                                 </span>
                               </div>
                             </td>
 
-                            <td className="px-3 py-3">
-                              <div className="flex items-center gap-1.5">
+                            <td className="px-3 py-2.5">
+                              <div className="flex items-center gap-1.5 whitespace-nowrap">
                                 <span
                                   className={`font-mono-log font-medium ${
                                     row.readyReplicas < row.desiredReplicas
@@ -521,7 +520,7 @@ export function ServicesView() {
                               </div>
                             </td>
 
-                            <td className="px-3 py-3">
+                            <td className="px-3 py-2.5 text-center">
                               <span
                                 className={`font-mono-log ${
                                   row.totalRestarts > 0
@@ -533,7 +532,7 @@ export function ServicesView() {
                               </span>
                             </td>
 
-                            <td className="max-w-[260px] px-3 py-3">
+                            <td className="max-w-[260px] px-3 py-2.5">
                               <span
                                 className="font-mono-log block truncate text-[11px] text-[var(--text-secondary)]"
                                 title={row.fullImage || "-"}
@@ -543,10 +542,10 @@ export function ServicesView() {
                             </td>
 
                             <td
-                              className="py-2.5 pl-3 pr-4 text-right"
+                              className="py-2 pl-3 pr-4 text-right"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <div className="inline-flex items-center justify-end gap-1">
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
                                   disabled={!hasPods}
@@ -562,7 +561,7 @@ export function ServicesView() {
                                       initialTab: "logs",
                                     })
                                   }
-                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-35"
+                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] disabled:pointer-events-none disabled:opacity-35"
                                 >
                                   <ScrollText className="h-3 w-3 shrink-0" />
                                   <span>{t("services.logs")}</span>
@@ -584,8 +583,7 @@ export function ServicesView() {
                                       remotePort: row.firstPort,
                                     })
                                   }
-                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-0 transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] group-hover:opacity-100 disabled:pointer-events-none"
-                                  title={t("services.forwardTooltip")}
+                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-35"
                                 >
                                   <ArrowRightLeft className="h-3 w-3 shrink-0" />
                                   <span>{t("services.forward")}</span>
@@ -603,8 +601,8 @@ export function ServicesView() {
                                   }
                                   className={`rounded-md p-1 transition ${
                                     isPinned
-                                      ? "text-amber-500 opacity-100"
-                                      : "text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-window)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                                      ? "text-amber-500"
+                                      : "text-[var(--text-muted)] hover:bg-[var(--bg-window)] hover:text-[var(--text-primary)]"
                                   }`}
                                   title={
                                     isPinned
@@ -648,7 +646,7 @@ export function ServicesView() {
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-window)]/60 text-[11px] font-medium text-[var(--text-muted)]">
-                      <th className="min-w-[220px] max-w-[320px] py-2.5 pl-4 pr-3 font-medium">
+                      <th className="py-2.5 pl-4 pr-3 font-medium">
                         {t("services.col.podName")}
                       </th>
                       <th className="px-3 py-2.5 font-medium">
@@ -657,13 +655,13 @@ export function ServicesView() {
                       <th className="w-36 px-3 py-2.5 font-medium">
                         {t("services.col.status")}
                       </th>
-                      <th className="w-16 px-3 py-2.5 font-medium">
+                      <th className="w-16 px-3 py-2.5 text-center font-medium">
                         {t("services.col.restarts")}
                       </th>
                       <th className="px-3 py-2.5 font-medium">
                         {t("services.col.imageAndVersion")}
                       </th>
-                      <th className="w-36 py-2.5 pl-3 pr-4 text-right font-medium">
+                      <th className="w-[176px] py-2.5 pl-3 pr-4 text-right font-medium">
                         {t("services.col.actions")}
                       </th>
                     </tr>
@@ -701,7 +699,7 @@ export function ServicesView() {
                           }
                           className="group cursor-pointer transition hover:bg-[var(--bg-hover)]/65"
                         >
-                          <td className="py-3 pl-4 pr-3">
+                          <td className="max-w-[280px] py-2.5 pl-4 pr-3">
                             <div className="flex items-center gap-2.5">
                               <span
                                 className={`h-2 w-2 shrink-0 rounded-full ${
@@ -713,7 +711,7 @@ export function ServicesView() {
                                 }`}
                               />
                               <span
-                                className="font-mono-log font-medium text-[var(--text-primary)]"
+                                className="font-mono-log min-w-0 truncate font-medium text-[var(--text-primary)]"
                                 title={pod.name}
                               >
                                 {pod.name}
@@ -721,14 +719,23 @@ export function ServicesView() {
                             </div>
                           </td>
 
-                          <td className="px-3 py-3 text-[11px] text-[var(--text-secondary)]">
-                            {pod.ownerKind && pod.ownerName
-                              ? `${pod.ownerKind}/${pod.ownerName}`
-                              : t("services.standalonePod")}
+                          <td className="max-w-[200px] px-3 py-2.5 text-[11px] text-[var(--text-secondary)]">
+                            <span
+                              className="block truncate"
+                              title={
+                                pod.ownerKind && pod.ownerName
+                                  ? `${pod.ownerKind}/${pod.ownerName}`
+                                  : t("services.standalonePod")
+                              }
+                            >
+                              {pod.ownerKind && pod.ownerName
+                                ? `${pod.ownerKind}/${pod.ownerName}`
+                                : t("services.standalonePod")}
+                            </span>
                           </td>
 
-                          <td className="px-3 py-3">
-                            <div className="flex items-center gap-1.5">
+                          <td className="px-3 py-2.5">
+                            <div className="flex items-center gap-1.5 whitespace-nowrap">
                               <span className="font-mono-log text-[11px] text-[var(--text-primary)]">
                                 {pod.phase} · {pod.readyContainers}/
                                 {pod.totalContainers}
@@ -741,7 +748,7 @@ export function ServicesView() {
                             </div>
                           </td>
 
-                          <td className="px-3 py-3">
+                          <td className="px-3 py-2.5 text-center">
                             <span
                               className={`font-mono-log ${
                                 pod.restartCount > 0
@@ -753,7 +760,7 @@ export function ServicesView() {
                             </span>
                           </td>
 
-                          <td className="max-w-[260px] px-3 py-3">
+                          <td className="max-w-[240px] px-3 py-2.5">
                             <div className="flex items-center gap-1.5 truncate">
                               <span
                                 className="font-mono-log truncate text-[11px] text-[var(--text-secondary)]"
@@ -773,10 +780,10 @@ export function ServicesView() {
                           </td>
 
                           <td
-                            className="py-2.5 pl-3 pr-4 text-right"
+                            className="py-2 pl-3 pr-4 text-right"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <div className="inline-flex items-center justify-end gap-1">
+                            <div className="inline-flex items-center justify-end gap-1.5">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -792,7 +799,7 @@ export function ServicesView() {
                                     initialTab: "logs",
                                   })
                                 }
-                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] opacity-80 transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] group-hover:opacity-100"
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-primary)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
                               >
                                 <ScrollText className="h-3 w-3 shrink-0" />
                                 <span>{t("services.logs")}</span>
@@ -807,8 +814,7 @@ export function ServicesView() {
                                     remotePort: firstPort,
                                   })
                                 }
-                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-0 transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] group-hover:opacity-100"
-                                title={t("services.forwardPodTooltip")}
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                               >
                                 <ArrowRightLeft className="h-3 w-3 shrink-0" />
                                 <span>{t("services.forward")}</span>
@@ -826,8 +832,8 @@ export function ServicesView() {
                                 }
                                 className={`rounded-md p-1 transition ${
                                   isPinned
-                                    ? "text-amber-500 opacity-100"
-                                    : "text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-window)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                                    ? "text-amber-500"
+                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-window)] hover:text-[var(--text-primary)]"
                                 }`}
                                 title={
                                   isPinned

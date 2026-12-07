@@ -255,7 +255,6 @@ export function ServiceWorkbench() {
               )
             }
             className="flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            title={t("wb.forwardTooltip")}
           >
             <ArrowRightLeft className="h-3 w-3" />
             <span>{t("wb.forward")}</span>

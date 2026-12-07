@@ -56,6 +56,24 @@ export function HoverTooltip() {
         return;
       }
 
+      const visibleText = target.textContent?.trim() ?? "";
+      if (text === visibleText) {
+        let isOverflowing = target.scrollWidth > target.clientWidth + 1;
+        if (!isOverflowing) {
+          const truncatedChild = target.querySelector<HTMLElement>(".truncate");
+          if (
+            truncatedChild &&
+            truncatedChild.scrollWidth > truncatedChild.clientWidth + 1
+          ) {
+            isOverflowing = true;
+          }
+        }
+        if (!isOverflowing) {
+          hideAll();
+          return;
+        }
+      }
+
       if (activeTargetRef.current === target) return;
 
       clearTimer();
