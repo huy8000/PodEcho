@@ -53,7 +53,7 @@ No cluster-side components required, and no local Docker or container runtime de
 - [`kubectl`](https://kubernetes.io/docs/tasks/tools/) installed locally and accessible in your `PATH` (or configured via **Settings → General**).
 
 ### Download
-Grab the latest release from [GitHub Releases](https://github.com/huy8000/PodEcho/releases).
+Grab the latest installer for macOS, Windows, or Linux from [GitHub Releases](https://github.com/huy8000/PodEcho/releases).
 
 > **macOS First-Launch Note**: Releases are not notarized with an Apple Developer certificate yet. If macOS reports the app as damaged or from an unidentified developer, run:
 > ```bash
@@ -64,3 +64,7 @@ Grab the latest release from [GitHub Releases](https://github.com/huy8000/PodEch
 - **Runs Locally**: All cluster connections are made directly from your machine; no configs or logs are ever uploaded.
 - **Config Isolation**: Managed cluster profiles are stored separately without altering your system kubeconfig.
 - **Secret Protection**: The runtime info view displays only environment variable names and sources, never their values.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

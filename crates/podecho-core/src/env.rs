@@ -43,8 +43,14 @@ pub async fn resolve_environment(options: &KubectlOptions) -> Result<ResolvedEnv
     #[cfg(not(unix))]
     let shell_env_loaded = false;
 
+    let path_key = env_vars
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case("PATH"))
+        .cloned()
+        .unwrap_or_else(|| "PATH".to_string());
+
     let mut search_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(path_val) = env_vars.get("PATH") {
+    if let Some(path_val) = env_vars.get(&path_key) {
         for p in std::env::split_paths(path_val) {
             if !search_dirs.contains(&p) {
                 search_dirs.push(p);
@@ -59,7 +65,7 @@ pub async fn resolve_environment(options: &KubectlOptions) -> Result<ResolvedEnv
     }
 
     if let Ok(joined) = std::env::join_paths(&search_dirs) {
-        env_vars.insert("PATH".to_string(), joined.to_string_lossy().into_owned());
+        env_vars.insert(path_key, joined.to_string_lossy().into_owned());
     }
 
     let searched_paths: Vec<String> = search_dirs
@@ -132,6 +138,8 @@ pub async fn check_environment_status(options: &KubectlOptions) -> EnvironmentSt
 
 async fn probe_kubectl_client_version(env: &ResolvedEnv) -> Option<String> {
     let mut cmd = Command::new(&env.kubectl_path);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
     cmd.args(["version", "--client", "-o", "json"])
         .env_clear()
         .envs(&env.env_vars)
@@ -194,6 +202,7 @@ async fn merge_login_shell_env(env_vars: &mut HashMap<String, String>) -> bool {
 }
 
 fn common_kubectl_dirs(env_vars: &HashMap<String, String>) -> Vec<PathBuf> {
+    #[cfg(unix)]
     let mut dirs = vec![
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
@@ -203,6 +212,28 @@ fn common_kubectl_dirs(env_vars: &HashMap<String, String>) -> Vec<PathBuf> {
         PathBuf::from("/usr/local/share/google-cloud-sdk/bin"),
     ];
 
+    #[cfg(not(unix))]
+    let mut dirs: Vec<PathBuf> = Vec::new();
+
+    #[cfg(windows)]
+    {
+        if let Some(pf) = env_vars.get("ProgramFiles") {
+            dirs.push(PathBuf::from(pf).join("Docker/Docker/resources/bin"));
+        }
+        if let Some(local) = env_vars.get("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("Microsoft/WinGet/Links"));
+        }
+        if let Some(pdata) = env_vars.get("ProgramData") {
+            dirs.push(PathBuf::from(pdata).join("chocolatey/bin"));
+        }
+        if let Some(profile) = env_vars.get("USERPROFILE").map(PathBuf::from).or_else(dirs::home_dir) {
+            dirs.push(profile.join("scoop/shims"));
+            dirs.push(profile.join(".kube"));
+            dirs.push(profile.join("bin"));
+        }
+    }
+
+    #[cfg(unix)]
     if let Some(home) = env_vars
         .get("HOME")
         .map(PathBuf::from)

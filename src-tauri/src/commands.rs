@@ -346,7 +346,7 @@ pub async fn copy_log_selection(
         return Ok(result);
     }
 
-    write_to_macos_clipboard(&text).await?;
+    write_to_clipboard(&text).await?;
     Ok(result)
 }
 
@@ -394,7 +394,7 @@ pub async fn save_exclude_terms(
 
 #[tauri::command]
 pub async fn copy_plain_text(text: String) -> Result<(), String> {
-    write_to_macos_clipboard(&text).await
+    write_to_clipboard(&text).await
 }
 
 #[tauri::command]
@@ -611,9 +611,25 @@ pub async fn open_local_forward_url(port: u16) -> Result<(), String> {
         return Err("无效端口号".to_string());
     }
     let url = format!("http://127.0.0.1:{port}");
-    Command::new("/usr/bin/open")
-        .arg(&url)
-        .stdin(Stdio::null())
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("/usr/bin/open");
+        c.arg(&url);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", &url]).creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(&url);
+        c
+    };
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -621,13 +637,52 @@ pub async fn open_local_forward_url(port: u16) -> Result<(), String> {
     Ok(())
 }
 
-async fn write_to_macos_clipboard(text: &str) -> Result<(), String> {
-    let mut child = Command::new("/usr/bin/pbcopy")
+async fn write_to_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        run_clipboard_cmd("/usr/bin/pbcopy", &[], text).await
+    }
+    #[cfg(target_os = "windows")]
+    {
+        run_clipboard_cmd(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+            ],
+            text,
+        )
+        .await
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for (bin, args) in [
+            ("wl-copy", &[][..]),
+            ("xclip", &["-selection", "clipboard"][..]),
+            ("xsel", &["--clipboard", "--input"][..]),
+        ] {
+            if run_clipboard_cmd(bin, args, text).await.is_ok() {
+                return Ok(());
+            }
+        }
+        Err("写入剪贴板失败：未检测到 wl-copy、xclip 或 xsel".to_string())
+    }
+}
+
+async fn run_clipboard_cmd(program: &str, args: &[&str], text: &str) -> Result<(), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+
+    let mut child = cmd
         .spawn()
-        .map_err(|e| format!("启动 pbcopy 失败: {e}"))?;
+        .map_err(|e| format!("启动 {program} 失败: {e}"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin
@@ -639,11 +694,11 @@ async fn write_to_macos_clipboard(text: &str) -> Result<(), String> {
     let out = child
         .wait_with_output()
         .await
-        .map_err(|e| format!("等待 pbcopy 完成失败: {e}"))?;
+        .map_err(|e| format!("等待 {program} 完成失败: {e}"))?;
 
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("pbcopy 执行失败: {err}"));
+        return Err(format!("{program} 执行失败: {err}"));
     }
     Ok(())
 }

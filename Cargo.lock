@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "podecho"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "dirs 6.0.0",
  "podecho-core",
@@ -2339,7 +2339,7 @@ dependencies = [
 
 [[package]]
 name = "podecho-core"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "dirs 6.0.0",
  "libc",

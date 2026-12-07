@@ -51,6 +51,8 @@ pub fn build_args(target: Option<&KubectlTarget>, sub_args: &[&str]) -> Vec<Stri
 
 fn kubectl_command(env: &ResolvedEnv) -> Command {
     let mut cmd = Command::new(&env.kubectl_path);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
     if let Some(path) = &env.kubeconfig_path {
         cmd.arg("--kubeconfig").arg(path);
     }

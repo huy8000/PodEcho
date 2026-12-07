@@ -53,7 +53,7 @@ PodEcho 专注于日常开发与测试环境排障中最核心的工作流：
 - 本机已安装 [`kubectl`](https://kubernetes.io/docs/tasks/tools/) 并可在命令行正常调用（也可以在应用内「设置 → 通用」中手动指定 `kubectl` 路径）。
 
 ### 下载安装
-前往 [GitHub Releases](https://github.com/huy8000/PodEcho/releases) 下载对应版本的安装包。
+前往 [GitHub Releases](https://github.com/huy8000/PodEcho/releases) 下载对应平台（macOS / Windows / Linux）的安装包。
 
 > **macOS 首次打开提示**：由于当前安装包尚未进行 Apple 开发者公证，首次打开若提示「已损坏」或「无法验证开发者」，可在终端运行以下命令后重新打开：
 > ```bash
@@ -64,3 +64,7 @@ PodEcho 专注于日常开发与测试环境排障中最核心的工作流：
 - **纯本地运行**：所有请求直接由本机发起，不上传任何配置或日志数据。
 - **配置隔离**：集群配置由 PodEcho 独立保存，不会覆盖或污染系统默认配置文件。
 - **敏感信息保护**：运行信息面板仅展示环境变量名称与来源，不展示变量值。
+
+## 开源协议
+
+本项目基于 [Apache License 2.0](LICENSE) 开源。
