@@ -11,6 +11,8 @@ pub struct AppPreferences {
     pub last_namespace_by_context: HashMap<String, String>,
     #[serde(default)]
     pub custom_namespaces_by_context: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub exclude_terms_by_target: HashMap<String, Vec<String>>,
     pub custom_kubectl_path: Option<String>,
 }
 

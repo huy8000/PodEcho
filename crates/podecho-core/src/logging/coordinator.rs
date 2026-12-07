@@ -10,8 +10,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::env::{ResolvedEnv, resolve_environment};
 use crate::k8s::models::{
-    CopySelectionResult, LogEntry, LogEntryKind, LogSourceTarget, LogStreamEvent, LogStreamRequest,
-    StreamStatus,
+    ContextWindowResult, CopySelectionResult, LogEntry, LogEntryKind, LogFilterCriteria,
+    LogSourceTarget, LogStreamEvent, LogStreamRequest, StreamStatus,
 };
 use crate::kubectl::error::KubectlError;
 use crate::kubectl::executor::{KubectlTarget, StreamOutput, stream_lines};
@@ -101,19 +101,24 @@ impl LogStreamManager {
         &self,
         start_id: u64,
         end_id: u64,
-        query: Option<&str>,
-        case_sensitive: bool,
-        only_matching: bool,
+        criteria: &LogFilterCriteria,
         include_source: bool,
     ) -> (String, CopySelectionResult) {
-        self.buffer.lock().await.extract_selection(
-            start_id,
-            end_id,
-            query,
-            case_sensitive,
-            only_matching,
-            include_source,
-        )
+        self.buffer
+            .lock()
+            .await
+            .extract_selection(start_id, end_id, criteria, include_source)
+    }
+
+    pub async fn get_same_container_context(
+        &self,
+        anchor_id: u64,
+        radius: usize,
+    ) -> Option<ContextWindowResult> {
+        self.buffer
+            .lock()
+            .await
+            .get_same_container_context(anchor_id, radius)
     }
 
     /// 启动单路或多路（多副本 / 多容器）并发日志会话，或加载 `--previous` 上次运行日志。

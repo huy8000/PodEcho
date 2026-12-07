@@ -29,6 +29,9 @@ mod tests {
             container_name: "c".into(),
             message: "ERROR Database Timeout".into(),
             kind: LogEntryKind::Stdout,
+            level: crate::k8s::models::LogLevel::Error,
+            is_json: false,
+            json_summary: None,
         };
         assert!(matches_entry(&entry, "error", false));
         assert!(!matches_entry(&entry, "error", true));

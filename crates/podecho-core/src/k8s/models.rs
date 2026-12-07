@@ -135,6 +135,54 @@ pub struct CopySelectionResult {
     pub truncated_from_start: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevelFilter {
+    #[default]
+    All,
+    WarnAndAbove,
+    ErrorOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogFieldFilter {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogFilterCriteria {
+    pub query: Option<String>,
+    pub case_sensitive: bool,
+    pub only_matching: bool,
+    pub level_filter: LogLevelFilter,
+    #[serde(default)]
+    pub exclude_terms: Vec<String>,
+    pub field_filter: Option<LogFieldFilter>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextWindowResult {
+    pub anchor_id: u64,
+    pub pod_name: String,
+    pub container_name: String,
+    pub entries: Vec<LogEntry>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogEntryKind {
@@ -153,6 +201,9 @@ pub struct LogEntry {
     pub container_name: String,
     pub message: String,
     pub kind: LogEntryKind,
+    pub level: LogLevel,
+    pub is_json: bool,
+    pub json_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -21,6 +21,7 @@ export interface AppPreferences {
   lastContext: string | null;
   lastNamespaceByContext: Record<string, string>;
   customNamespacesByContext: Record<string, string[]>;
+  excludeTermsByTarget: Record<string, string[]>;
   customKubectlPath: string | null;
 }
 
@@ -146,6 +147,31 @@ export interface RolloutProgressEvent {
   finished: boolean;
 }
 
+export type LogLevel = "error" | "warn" | "info" | "debug" | "unknown";
+
+export type LogLevelFilter = "all" | "warn_and_above" | "error_only";
+
+export interface LogFieldFilter {
+  key: string;
+  value: string;
+}
+
+export interface LogFilterCriteria {
+  query: string | null;
+  caseSensitive: boolean;
+  onlyMatching: boolean;
+  levelFilter: LogLevelFilter;
+  excludeTerms: string[];
+  fieldFilter: LogFieldFilter | null;
+}
+
+export interface ContextWindowResult {
+  anchorId: number;
+  podName: string;
+  containerName: string;
+  entries: LogEntry[];
+}
+
 export type LogEntryKind =
   | "stdout"
   | "system_info"
@@ -159,6 +185,9 @@ export interface LogEntry {
   containerName: string;
   message: string;
   kind: LogEntryKind;
+  level: LogLevel;
+  isJson: boolean;
+  jsonSummary: string | null;
 }
 
 export type StreamStatus =

@@ -5,11 +5,14 @@ import {
   checkDeploymentRestartPermission,
   checkEnvironment,
   copyLogSelection,
+  copyPlainText,
+  getLogContextWindow,
   getPreferences,
   listContexts,
   listNamespaces,
   listResources,
   listTargetEvents,
+  saveExcludeTerms,
   saveLastSelection,
   setKubectlPath,
   startLogStream,
@@ -20,11 +23,15 @@ import {
   ALL_CONTAINERS_SCOPE,
   ALL_PODS_SCOPE,
   type AppPreferences,
+  type ContextWindowResult,
   type EnvironmentStatus,
   type K8sEventItem,
   type KubeContext,
   type KubectlError,
   type LogEntry,
+  type LogFieldFilter,
+  type LogFilterCriteria,
+  type LogLevelFilter,
   type LogSourceTarget,
   type LogStreamEvent,
   type NamespaceResourcesSnapshot,
@@ -77,6 +84,7 @@ interface AppStoreState {
   connectionError: KubectlError | null;
 
   sidebarFilter: string;
+  sidebarCollapsed: boolean;
   commandPaletteOpen: boolean;
 
   selectedTarget: SelectedTarget | null;
@@ -89,11 +97,20 @@ interface AppStoreState {
   streamStatusReason: string | null;
   streamError: KubectlError | null;
 
-  // 搜索与过滤
+  // 搜索、级别、排除词、字段精确匹配与排版
   searchQuery: string;
   searchCaseSensitive: boolean;
   onlyMatching: boolean;
   activeMatchIndex: number;
+  levelFilter: LogLevelFilter;
+  excludeTerms: string[];
+  fieldFilter: LogFieldFilter | null;
+  wrapLines: boolean;
+  structuredJsonMode: boolean;
+
+  // JSON 详情抽屉与同副本上下文窗口
+  inspectedLogEntry: LogEntry | null;
+  contextWindow: ContextWindowResult | null;
 
   // 稳定行 ID 选区与剪贴板反馈
   selectionAnchorId: number | null;
@@ -120,6 +137,7 @@ interface AppStoreState {
   addManualNamespace: (namespace: string) => Promise<void>;
   refreshResources: () => Promise<void>;
   setSidebarFilter: (val: string) => void;
+  toggleSidebar: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
 
   openTargetLogs: (params: {
@@ -148,6 +166,16 @@ interface AppStoreState {
   toggleCaseSensitive: () => void;
   toggleOnlyMatching: () => void;
   setActiveMatchIndex: (idx: number) => void;
+  setLevelFilter: (levelFilter: LogLevelFilter) => void;
+  addExcludeTerm: (term: string) => Promise<void>;
+  removeExcludeTerm: (term: string) => Promise<void>;
+  setFieldFilter: (filter: LogFieldFilter | null) => void;
+  toggleWrapLines: () => void;
+  toggleStructuredJsonMode: () => void;
+  openJsonInspector: (entry: LogEntry | null) => void;
+  openContextWindow: (anchorId: number) => Promise<void>;
+  closeContextWindow: () => void;
+  copyTextToClipboard: (text: string, toastLabel?: string) => Promise<void>;
 
   selectLine: (id: number, extendShift: boolean) => void;
   setSelectionRange: (anchorId: number, focusId: number) => void;
@@ -178,6 +206,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   connectionError: null,
 
   sidebarFilter: "",
+  sidebarCollapsed: false,
   commandPaletteOpen: false,
 
   selectedTarget: null,
@@ -194,6 +223,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   searchCaseSensitive: false,
   onlyMatching: false,
   activeMatchIndex: 0,
+  levelFilter: "all",
+  excludeTerms: [],
+  fieldFilter: null,
+  wrapLines: true,
+  structuredJsonMode: true,
+
+  inspectedLogEntry: null,
+  contextWindow: null,
 
   selectionAnchorId: null,
   selectionFocusId: null,
@@ -379,6 +416,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   setSidebarFilter: (val) => set({ sidebarFilter: val }),
+  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 
   openTargetLogs: async ({
@@ -425,6 +463,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const resolved = resolveLogTargets(nextTarget);
     if (resolved.length === 0) return;
 
+    const targetKey = `${selectedContext}/${selectedNamespace}/${kind}/${name}`;
+    const savedExcludes = get().preferences?.excludeTermsByTarget?.[targetKey] ?? [];
+
     await cancelRolloutTracking().catch(() => {});
     set({
       selectedTarget: nextTarget,
@@ -435,6 +476,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       selectionAnchorId: null,
       selectionFocusId: null,
       activeMatchIndex: 0,
+      excludeTerms: savedExcludes,
+      fieldFilter: null,
+      inspectedLogEntry: null,
+      contextWindow: null,
       streamError: null,
       streamStatusReason: null,
       eventsState: null,
@@ -622,6 +667,89 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       activeMatchIndex: 0,
     })),
   setActiveMatchIndex: (idx) => set({ activeMatchIndex: idx }),
+  setLevelFilter: (levelFilter) => set({ levelFilter, activeMatchIndex: 0 }),
+
+  addExcludeTerm: async (term) => {
+    const cleaned = term.trim();
+    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget, preferences } = get();
+    if (!cleaned || excludeTerms.includes(cleaned)) return;
+    const next = [...excludeTerms, cleaned];
+    set({ excludeTerms: next, activeMatchIndex: 0 });
+    if (selectedContext && selectedNamespace && selectedTarget) {
+      const targetKey = `${selectedContext}/${selectedNamespace}/${selectedTarget.kind}/${selectedTarget.name}`;
+      await saveExcludeTerms(targetKey, next).catch(() => {});
+      if (preferences) {
+        set({
+          preferences: {
+            ...preferences,
+            excludeTermsByTarget: {
+              ...preferences.excludeTermsByTarget,
+              [targetKey]: next,
+            },
+          },
+        });
+      }
+    }
+  },
+
+  removeExcludeTerm: async (term) => {
+    const { excludeTerms, selectedContext, selectedNamespace, selectedTarget, preferences } = get();
+    const next = excludeTerms.filter((t) => t !== term);
+    set({ excludeTerms: next, activeMatchIndex: 0 });
+    if (selectedContext && selectedNamespace && selectedTarget) {
+      const targetKey = `${selectedContext}/${selectedNamespace}/${selectedTarget.kind}/${selectedTarget.name}`;
+      await saveExcludeTerms(targetKey, next).catch(() => {});
+      if (preferences) {
+        set({
+          preferences: {
+            ...preferences,
+            excludeTermsByTarget: {
+              ...preferences.excludeTermsByTarget,
+              [targetKey]: next,
+            },
+          },
+        });
+      }
+    }
+  },
+
+  setFieldFilter: (fieldFilter) => set({ fieldFilter, activeMatchIndex: 0 }),
+  toggleWrapLines: () => set((s) => ({ wrapLines: !s.wrapLines })),
+  toggleStructuredJsonMode: () => set((s) => ({ structuredJsonMode: !s.structuredJsonMode })),
+  openJsonInspector: (entry) => set({ inspectedLogEntry: entry }),
+
+  openContextWindow: async (anchorId) => {
+    try {
+      const res = await getLogContextWindow(anchorId, 20);
+      if (res) {
+        set({ contextWindow: res });
+      }
+    } catch {
+      // 忽略单次提取异常
+    }
+  },
+
+  closeContextWindow: () => set({ contextWindow: null }),
+
+  copyTextToClipboard: async (text, toastLabel = "已复制") => {
+    try {
+      await copyPlainText(text);
+      set({ copyToast: toastLabel });
+      setTimeout(() => {
+        if (get().copyToast === toastLabel) {
+          set({ copyToast: null });
+        }
+      }, 2200);
+    } catch (err) {
+      const msg = `复制失败：${String(err)}`;
+      set({ copyToast: msg });
+      setTimeout(() => {
+        if (get().copyToast === msg) {
+          set({ copyToast: null });
+        }
+      }, 2800);
+    }
+  },
 
   selectLine: (id, extendShift) =>
     set((state) => {
@@ -643,21 +771,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       searchQuery,
       searchCaseSensitive,
       onlyMatching,
+      levelFilter,
+      excludeTerms,
+      fieldFilter,
       selectedTarget,
+      forceShowLogSource,
     } = get();
 
     if (selectionAnchorId === null || selectionFocusId === null || !selectedTarget) {
       return;
     }
 
-    const includeSource = resolveLogTargets(selectedTarget).length > 1;
+    const includeSource = forceShowLogSource || resolveLogTargets(selectedTarget).length > 1;
+    const criteria: LogFilterCriteria = {
+      query: searchQuery.trim() || null,
+      caseSensitive: searchCaseSensitive,
+      onlyMatching,
+      levelFilter,
+      excludeTerms,
+      fieldFilter,
+    };
     try {
       const res = await copyLogSelection({
         startId: selectionAnchorId,
         endId: selectionFocusId,
-        query: searchQuery.trim() || null,
-        caseSensitive: searchCaseSensitive,
-        onlyMatching,
+        criteria,
         includeSource,
       });
       const msg = res.truncatedFromStart

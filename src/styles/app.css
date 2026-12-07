@@ -3,16 +3,19 @@
 :root {
   color-scheme: light dark;
 
-  --bg-window: light-dark(#f8f9fb, #141619);
-  --bg-sidebar: light-dark(#f1f3f6, #1a1d21);
-  --bg-surface: light-dark(#ffffff, #1e2126);
-  --bg-hover: light-dark(#e7ebf0, #272b32);
-  --bg-selected: light-dark(#e0ecff, #1f3352);
+  --bg-window: light-dark(#f9fafb, #121417);
+  --bg-sidebar: light-dark(#f3f4f6, #181b20);
+  --bg-surface: light-dark(#ffffff, #1c2026);
+  --bg-hover: light-dark(#eceff4, #252a32);
+  --bg-selected: light-dark(#e3eeff, #1e3250);
 
-  --border-subtle: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.08));
-  --border-strong: light-dark(rgba(15, 23, 42, 0.14), rgba(255, 255, 255, 0.15));
+  --bg-log-error: light-dark(rgba(220, 38, 38, 0.055), rgba(248, 113, 113, 0.08));
+  --bg-log-warn: light-dark(rgba(217, 119, 6, 0.045), rgba(251, 191, 36, 0.065));
 
-  --text-primary: light-dark(#111827, #f1f5f9);
+  --border-subtle: light-dark(rgba(15, 23, 42, 0.07), rgba(255, 255, 255, 0.07));
+  --border-strong: light-dark(rgba(15, 23, 42, 0.13), rgba(255, 255, 255, 0.14));
+
+  --text-primary: light-dark(#111827, #eceff4);
   --text-secondary: light-dark(#4b5563, #9ca3af);
   --text-muted: light-dark(#6b7280, #6b7280);
   --text-accent: light-dark(#1d4ed8, #60a5fa);
@@ -21,7 +24,7 @@
   --status-warn: light-dark(#b45309, #fbbf24);
   --status-danger: light-dark(#b91c1c, #f87171);
 
-  --scrollbar-thumb: light-dark(rgba(15, 23, 42, 0.22), rgba(255, 255, 255, 0.24));
+  --scrollbar-thumb: light-dark(rgba(15, 23, 42, 0.2), rgba(255, 255, 255, 0.22));
   --scrollbar-track: transparent;
 }
 

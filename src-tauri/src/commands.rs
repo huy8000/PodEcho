@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use podecho_core::env::EnvironmentStatus;
 use podecho_core::k8s::models::{
-    CopySelectionResult, K8sEventItem, KubeContext, LogSourceTarget, LogStreamEvent,
-    LogStreamRequest, NamespaceListResult, NamespaceResourcesSnapshot, ResourceLoadState,
-    RestartPermissionStatus, RolloutProgressEvent,
+    ContextWindowResult, CopySelectionResult, K8sEventItem, KubeContext, LogFilterCriteria,
+    LogSourceTarget, LogStreamEvent, LogStreamRequest, NamespaceListResult,
+    NamespaceResourcesSnapshot, ResourceLoadState, RestartPermissionStatus, RolloutProgressEvent,
 };
 use podecho_core::k8s::rollout::{
     RolloutTracker, check_deployment_restart_permission as core_check_restart_permission,
@@ -243,21 +243,12 @@ pub async fn copy_log_selection(
     state: State<'_, AppState>,
     start_id: u64,
     end_id: u64,
-    query: Option<String>,
-    case_sensitive: bool,
-    only_matching: bool,
+    criteria: LogFilterCriteria,
     include_source: bool,
 ) -> Result<CopySelectionResult, String> {
     let (text, result) = state
         .stream_manager
-        .extract_selection(
-            start_id,
-            end_id,
-            query.as_deref(),
-            case_sensitive,
-            only_matching,
-            include_source,
-        )
+        .extract_selection(start_id, end_id, &criteria, include_source)
         .await;
 
     if result.line_count == 0 {
@@ -266,6 +257,39 @@ pub async fn copy_log_selection(
 
     write_to_macos_clipboard(&text).await?;
     Ok(result)
+}
+
+#[tauri::command]
+pub async fn get_log_context_window(
+    state: State<'_, AppState>,
+    anchor_id: u64,
+    radius: Option<usize>,
+) -> Result<Option<ContextWindowResult>, String> {
+    Ok(state
+        .stream_manager
+        .get_same_container_context(anchor_id, radius.unwrap_or(20))
+        .await)
+}
+
+#[tauri::command]
+pub async fn save_exclude_terms(
+    state: State<'_, AppState>,
+    target_key: String,
+    terms: Vec<String>,
+) -> Result<(), String> {
+    let mut prefs = state.prefs.lock().await;
+    if terms.is_empty() {
+        prefs.exclude_terms_by_target.remove(&target_key);
+    } else {
+        prefs.exclude_terms_by_target.insert(target_key, terms);
+    }
+    state.persist(&prefs);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn copy_plain_text(text: String) -> Result<(), String> {
+    write_to_macos_clipboard(&text).await
 }
 
 #[tauri::command]

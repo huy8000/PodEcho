@@ -10,8 +10,10 @@ export function App() {
   const {
     envStatus,
     loadingContexts,
+    sidebarCollapsed,
     initialize,
     updateKubectlPath,
+    toggleSidebar,
     setCommandPaletteOpen,
   } = useAppStore();
 
@@ -24,6 +26,9 @@ export function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen(true);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("podecho://focus-search"));
@@ -49,7 +54,7 @@ export function App() {
       window.removeEventListener("keydown", handleKeyDown);
       if (unlisten) unlisten();
     };
-  }, [setCommandPaletteOpen]);
+  }, [setCommandPaletteOpen, toggleSidebar]);
 
   if (envStatus && !envStatus.ok) {
     return (
@@ -68,7 +73,7 @@ export function App() {
         </div>
       ) : (
         <>
-          <Sidebar />
+          {!sidebarCollapsed && <Sidebar />}
           <LogViewer />
           <CommandPalette />
         </>

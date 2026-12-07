@@ -1,10 +1,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppPreferences,
+  ContextWindowResult,
   CopySelectionResult,
   EnvironmentStatus,
   K8sEventItem,
   KubeContext,
+  LogFilterCriteria,
   LogSourceTarget,
   LogStreamEvent,
   NamespaceListResult,
@@ -101,12 +103,31 @@ export async function stopLogStream(): Promise<void> {
 export async function copyLogSelection(params: {
   startId: number;
   endId: number;
-  query: string | null;
-  caseSensitive: boolean;
-  onlyMatching: boolean;
+  criteria: LogFilterCriteria;
   includeSource: boolean;
 }): Promise<CopySelectionResult> {
   return invoke<CopySelectionResult>("copy_log_selection", params);
+}
+
+export async function getLogContextWindow(
+  anchorId: number,
+  radius = 20,
+): Promise<ContextWindowResult | null> {
+  return invoke<ContextWindowResult | null>("get_log_context_window", {
+    anchorId,
+    radius,
+  });
+}
+
+export async function saveExcludeTerms(
+  targetKey: string,
+  terms: string[],
+): Promise<void> {
+  return invoke("save_exclude_terms", { targetKey, terms });
+}
+
+export async function copyPlainText(text: string): Promise<void> {
+  return invoke("copy_plain_text", { text });
 }
 
 export async function checkDeploymentRestartPermission(
