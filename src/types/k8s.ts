@@ -48,6 +48,9 @@ export interface ContainerInfo {
   ready: boolean;
   restartCount: number;
   state: string;
+  stateReason: string | null;
+  lastTerminationReason: string | null;
+  lastExitCode: number | null;
 }
 
 export type WorkloadKind = "Deployment" | "StatefulSet" | "Job" | "Pod";
@@ -73,6 +76,7 @@ export interface WorkloadItem {
   desiredReplicas: number;
   readyReplicas: number;
   pods: PodItem[];
+  relatedUids: string[];
 }
 
 export interface NamespaceResourcesSnapshot {
@@ -86,6 +90,29 @@ export interface NamespaceResourcesSnapshot {
   standalonePods: PodItem[];
   allPods: PodItem[];
   warnings: string[];
+}
+
+export interface K8sEventItem {
+  uid: string;
+  eventType: string;
+  reason: string;
+  message: string;
+  count: number;
+  timestamp: string | null;
+  involvedKind: string;
+  involvedName: string;
+  involvedUid: string;
+}
+
+export interface LogSourceTarget {
+  podName: string;
+  containerName: string;
+}
+
+export interface CopySelectionResult {
+  lineCount: number;
+  charCount: number;
+  truncatedFromStart: boolean;
 }
 
 export type LogEntryKind =
@@ -103,7 +130,12 @@ export interface LogEntry {
   kind: LogEntryKind;
 }
 
-export type StreamStatus = "connecting" | "streaming" | "disconnected" | "stopped";
+export type StreamStatus =
+  | "connecting"
+  | "streaming"
+  | "completed"
+  | "disconnected"
+  | "stopped";
 
 export type LogStreamEvent =
   | { type: "reset"; sessionId: number }
@@ -116,12 +148,20 @@ export type LogStreamEvent =
       error: KubectlError | null;
     };
 
+export const ALL_PODS_SCOPE = "__ALL__";
+export const ALL_CONTAINERS_SCOPE = "__ALL__";
+
 export interface SelectedTarget {
+  uid: string;
   kind: WorkloadKind;
   name: string;
   pods: PodItem[];
+  relatedUids: string[];
+  desiredReplicas?: number;
+  readyReplicas?: number;
   selectedPodName: string;
   selectedContainerName: string;
+  previousMode: boolean;
 }
 
 export function formatKubectlError(err: KubectlError): { title: string; detail: string } {

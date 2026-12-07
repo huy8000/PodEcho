@@ -1,9 +1,11 @@
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
 
 use podecho_core::env::EnvironmentStatus;
 use podecho_core::k8s::models::{
-    KubeContext, LogStreamEvent, NamespaceListResult, NamespaceResourcesSnapshot,
+    CopySelectionResult, K8sEventItem, KubeContext, LogSourceTarget, LogStreamEvent,
+    LogStreamRequest, NamespaceListResult, NamespaceResourcesSnapshot, ResourceLoadState,
 };
 use podecho_core::kubectl::error::KubectlError;
 use podecho_core::logging::coordinator::LogStreamManager;
@@ -13,6 +15,8 @@ use podecho_core::state::{
 };
 use tauri::State;
 use tauri::ipc::Channel;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 use tokio::sync::Mutex;
 
 pub struct AppState {
@@ -173,35 +177,51 @@ pub async fn list_resources(
     provider.list_namespace_resources(&context, &namespace).await
 }
 
+#[tauri::command]
+pub async fn list_target_events(
+    state: State<'_, AppState>,
+    context: String,
+    namespace: String,
+    involved_uids: Vec<String>,
+) -> Result<ResourceLoadState<Vec<K8sEventItem>>, KubectlError> {
+    let provider = state.provider().await;
+    provider
+        .list_target_events(&context, &namespace, &involved_uids)
+        .await
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn start_log_stream(
     state: State<'_, AppState>,
     context: String,
     namespace: String,
-    pod_name: String,
-    container_name: String,
+    targets: Vec<LogSourceTarget>,
     tail_lines: Option<u32>,
+    previous: Option<bool>,
     since_time: Option<String>,
     preserve_existing: Option<bool>,
     on_event: Channel<LogStreamEvent>,
 ) -> Result<u64, String> {
     let custom_path = state.custom_kubectl_path().await;
+    let is_previous = previous.unwrap_or(false);
+    let default_tail = if is_previous { 2000 } else { 500 };
+
+    let request = LogStreamRequest {
+        context,
+        namespace,
+        targets,
+        tail_lines: tail_lines.unwrap_or(default_tail),
+        previous: is_previous,
+        since_time,
+        preserve_existing: preserve_existing.unwrap_or(false),
+    };
+
     let session_id = state
         .stream_manager
-        .start_single_container_stream(
-            custom_path,
-            context,
-            namespace,
-            pod_name,
-            container_name,
-            tail_lines.unwrap_or(500),
-            since_time,
-            preserve_existing.unwrap_or(false),
-            move |event| {
-                let _ = on_event.send(event);
-            },
-        )
+        .start_log_session(custom_path, request, move |event| {
+            let _ = on_event.send(event);
+        })
         .await;
     Ok(session_id)
 }
@@ -209,5 +229,62 @@ pub async fn start_log_stream(
 #[tauri::command]
 pub async fn stop_log_stream(state: State<'_, AppState>) -> Result<(), String> {
     state.stream_manager.stop().await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn copy_log_selection(
+    state: State<'_, AppState>,
+    start_id: u64,
+    end_id: u64,
+    query: Option<String>,
+    case_sensitive: bool,
+    only_matching: bool,
+    include_source: bool,
+) -> Result<CopySelectionResult, String> {
+    let (text, result) = state
+        .stream_manager
+        .extract_selection(
+            start_id,
+            end_id,
+            query.as_deref(),
+            case_sensitive,
+            only_matching,
+            include_source,
+        )
+        .await;
+
+    if result.line_count == 0 {
+        return Ok(result);
+    }
+
+    write_to_macos_clipboard(&text).await?;
+    Ok(result)
+}
+
+async fn write_to_macos_clipboard(text: &str) -> Result<(), String> {
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("启动 pbcopy 失败: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .await
+            .map_err(|e| format!("写入剪贴板失败: {e}"))?;
+    }
+
+    let out = child
+        .wait_with_output()
+        .await
+        .map_err(|e| format!("等待 pbcopy 完成失败: {e}"))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("pbcopy 执行失败: {err}"));
+    }
     Ok(())
 }

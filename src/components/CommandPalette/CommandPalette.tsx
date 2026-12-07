@@ -5,10 +5,14 @@ import type { PodItem, WorkloadKind } from "../../types/k8s";
 
 interface SearchCandidate {
   id: string;
+  uid: string;
   kind: WorkloadKind;
   name: string;
   subtitle: string;
   pods: PodItem[];
+  relatedUids: string[];
+  desiredReplicas?: number;
+  readyReplicas?: number;
 }
 
 export function CommandPalette() {
@@ -35,10 +39,14 @@ export function CommandPalette() {
         if (d.pods.length > 0) {
           list.push({
             id: `deploy:${d.uid}`,
+            uid: d.uid,
             kind: "Deployment",
             name: d.name,
             subtitle: `Deployment · ${d.readyReplicas}/${d.desiredReplicas} 就绪 · ${d.pods.length} 个 Pod`,
             pods: d.pods,
+            relatedUids: d.relatedUids,
+            desiredReplicas: d.desiredReplicas,
+            readyReplicas: d.readyReplicas,
           });
         }
       }
@@ -48,10 +56,14 @@ export function CommandPalette() {
         if (s.pods.length > 0) {
           list.push({
             id: `sts:${s.uid}`,
+            uid: s.uid,
             kind: "StatefulSet",
             name: s.name,
             subtitle: `StatefulSet · ${s.readyReplicas}/${s.desiredReplicas} 就绪 · ${s.pods.length} 个 Pod`,
             pods: s.pods,
+            relatedUids: s.relatedUids,
+            desiredReplicas: s.desiredReplicas,
+            readyReplicas: s.readyReplicas,
           });
         }
       }
@@ -61,10 +73,14 @@ export function CommandPalette() {
         if (j.pods.length > 0) {
           list.push({
             id: `job:${j.uid}`,
+            uid: j.uid,
             kind: "Job",
             name: j.name,
             subtitle: `Job · ${j.pods.length} 个 Pod`,
             pods: j.pods,
+            relatedUids: j.relatedUids,
+            desiredReplicas: j.desiredReplicas,
+            readyReplicas: j.readyReplicas,
           });
         }
       }
@@ -72,10 +88,12 @@ export function CommandPalette() {
     for (const p of resources.allPods) {
       list.push({
         id: `pod:${p.uid}`,
+        uid: p.uid,
         kind: "Pod",
         name: p.name,
         subtitle: `Pod · ${p.phase} · ${p.readyContainers}/${p.totalContainers} 容器${p.ownerName ? ` · 属于 ${p.ownerKind}/${p.ownerName}` : ""}`,
         pods: [p],
+        relatedUids: [p.uid],
       });
     }
     return list;
@@ -115,9 +133,13 @@ export function CommandPalette() {
   const handleSelect = async (item: SearchCandidate) => {
     setCommandPaletteOpen(false);
     await openTargetLogs({
+      uid: item.uid,
       kind: item.kind,
       name: item.name,
       pods: item.pods,
+      relatedUids: item.relatedUids,
+      desiredReplicas: item.desiredReplicas,
+      readyReplicas: item.readyReplicas,
     });
   };
 

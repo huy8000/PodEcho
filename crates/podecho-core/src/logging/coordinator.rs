@@ -4,16 +4,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, mpsc};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::env::resolve_environment;
-use crate::k8s::models::{LogEntry, LogEntryKind, LogStreamEvent, StreamStatus};
+use crate::k8s::models::{
+    CopySelectionResult, LogEntry, LogEntryKind, LogStreamEvent, LogStreamRequest, StreamStatus,
+};
+use crate::kubectl::error::KubectlError;
 use crate::kubectl::executor::{KubectlTarget, StreamOutput, stream_lines};
 use crate::logging::buffer::LogBuffer;
 
 const BATCH_MAX_LINES: usize = 200;
 const BATCH_INTERVAL_MS: u64 = 40;
+
+enum MergedStreamMsg {
+    Line {
+        pod_name: String,
+        container_name: String,
+        raw: String,
+    },
+    StreamEnded {
+        pod_name: String,
+        container_name: String,
+        result: Result<(), KubectlError>,
+    },
+}
 
 pub struct LogStreamManager {
     active_cancel: Mutex<Option<CancellationToken>>,
@@ -47,17 +63,30 @@ impl LogStreamManager {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn start_single_container_stream<F>(
+    pub async fn extract_selection(
+        &self,
+        start_id: u64,
+        end_id: u64,
+        query: Option<&str>,
+        case_sensitive: bool,
+        only_matching: bool,
+        include_source: bool,
+    ) -> (String, CopySelectionResult) {
+        self.buffer.lock().await.extract_selection(
+            start_id,
+            end_id,
+            query,
+            case_sensitive,
+            only_matching,
+            include_source,
+        )
+    }
+
+    /// 启动单路或多路（多副本 / 多容器）并发日志会话，或加载 `--previous` 上次运行日志。
+    pub async fn start_log_session<F>(
         &self,
         custom_kubectl_path: Option<PathBuf>,
-        context: String,
-        namespace: String,
-        pod_name: String,
-        container_name: String,
-        tail_lines: u32,
-        since_time: Option<String>,
-        preserve_existing: bool,
+        request: LogStreamRequest,
         emit: F,
     ) -> u64
     where
@@ -69,9 +98,19 @@ impl LogStreamManager {
         let cancel = CancellationToken::new();
         *self.active_cancel.lock().await = Some(cancel.clone());
 
-        if !preserve_existing {
+        if !request.preserve_existing {
             self.buffer.lock().await.clear();
             emit(LogStreamEvent::Reset { session_id });
+        }
+
+        if request.targets.is_empty() {
+            emit(LogStreamEvent::StatusChanged {
+                session_id,
+                status: StreamStatus::Stopped,
+                reason: Some("未选定任何 Pod 或容器".to_string()),
+                error: None,
+            });
+            return session_id;
         }
 
         let buffer = Arc::clone(&self.buffer);
@@ -96,29 +135,85 @@ impl LogStreamManager {
                 }
             };
 
-            let target = KubectlTarget::namespaced(context, namespace);
-            let tail_arg = format!("--tail={tail_lines}");
-            let mut owned_args = vec![
-                "logs".to_string(),
-                pod_name.clone(),
-                "-c".to_string(),
-                container_name.clone(),
-                tail_arg,
-                "--timestamps=true".to_string(),
-                "-f".to_string(),
-            ];
-            if let Some(since) = since_time {
-                owned_args.push(format!("--since-time={since}"));
-            }
+            let target = KubectlTarget::namespaced(&request.context, &request.namespace);
+            let total_streams = request.targets.len();
+            let mut remaining_streams = total_streams;
+            let mut succeeded_streams = 0usize;
+            let mut first_error: Option<KubectlError> = None;
 
-            let (tx, mut rx) = mpsc::channel::<StreamOutput>(1024);
-            let stream_cancel = cancel.clone();
-            let pod_for_task = pod_name.clone();
-            let stream_task = tokio::spawn(async move {
-                let refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
-                let hint = format!("pod/{pod_for_task}");
-                stream_lines(&env, &target, &refs, &hint, stream_cancel, tx).await;
-            });
+            let (tx, mut rx) = mpsc::channel::<MergedStreamMsg>(2048);
+            let mut join_set = JoinSet::new();
+
+            for src in &request.targets {
+                let env_cloned = env.clone();
+                let target_cloned = target.clone();
+                let pod = src.pod_name.clone();
+                let container = src.container_name.clone();
+                let tail_lines = request.tail_lines;
+                let previous = request.previous;
+                let since_time = request.since_time.clone();
+                let child_cancel = cancel.clone();
+                let merged_tx = tx.clone();
+
+                join_set.spawn(async move {
+                    let mut args = vec![
+                        "logs".to_string(),
+                        pod.clone(),
+                        "-c".to_string(),
+                        container.clone(),
+                        format!("--tail={tail_lines}"),
+                        "--timestamps=true".to_string(),
+                    ];
+                    if previous {
+                        args.push("--previous".to_string());
+                    } else {
+                        args.push("-f".to_string());
+                        if let Some(since) = since_time {
+                            args.push(format!("--since-time={since}"));
+                        }
+                    }
+
+                    let (sub_tx, mut sub_rx) = mpsc::channel::<StreamOutput>(512);
+                    let pod_hint = format!("pod/{pod}");
+                    let sub_cancel = child_cancel.clone();
+                    let sub_task = tokio::spawn(async move {
+                        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                        stream_lines(&env_cloned, &target_cloned, &refs, &pod_hint, sub_cancel, sub_tx)
+                            .await;
+                    });
+
+                    while let Some(out) = sub_rx.recv().await {
+                        match out {
+                            StreamOutput::Line(raw) => {
+                                if merged_tx
+                                    .send(MergedStreamMsg::Line {
+                                        pod_name: pod.clone(),
+                                        container_name: container.clone(),
+                                        raw,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            StreamOutput::Ended(res) => {
+                                let _ = merged_tx
+                                    .send(MergedStreamMsg::StreamEnded {
+                                        pod_name: pod.clone(),
+                                        container_name: container.clone(),
+                                        result: res,
+                                    })
+                                    .await;
+                                break;
+                            }
+                        }
+                    }
+
+                    let _ = sub_task.await;
+                });
+            }
+            drop(tx);
 
             emit(LogStreamEvent::StatusChanged {
                 session_id,
@@ -149,12 +244,12 @@ impl LogStreamManager {
                     }
                     msg = rx.recv() => {
                         match msg {
-                            Some(StreamOutput::Line(raw)) => {
+                            Some(MergedStreamMsg::Line { pod_name, container_name, raw }) => {
                                 let (ts, body) = parse_k8s_log_line(&raw);
                                 let entry = buffer.lock().await.push(
                                     ts,
-                                    pod_name.clone(),
-                                    container_name.clone(),
+                                    pod_name,
+                                    container_name,
                                     body,
                                     LogEntryKind::Stdout,
                                 );
@@ -169,7 +264,9 @@ impl LogStreamManager {
                                     });
                                 }
                             }
-                            Some(StreamOutput::Ended(res)) => {
+                            Some(MergedStreamMsg::StreamEnded { pod_name, container_name, result }) => {
+                                remaining_streams = remaining_streams.saturating_sub(1);
+
                                 if !pending.is_empty() {
                                     let dropped = buffer.lock().await.dropped_count();
                                     let batch = std::mem::take(&mut pending);
@@ -179,33 +276,91 @@ impl LogStreamManager {
                                         dropped_count: dropped,
                                     });
                                 }
+
                                 if cancel.is_cancelled() {
                                     break;
                                 }
-                                let (reason, err_opt) = match res {
-                                    Ok(()) => ("日志流已结束（容器可能已退出）".to_string(), None),
-                                    Err(e) => (e.to_string(), Some(e)),
-                                };
-                                let disconnect_entry = buffer.lock().await.push(
-                                    None,
-                                    pod_name.clone(),
-                                    container_name.clone(),
-                                    format!("── 连接已中断：{reason} ──"),
-                                    LogEntryKind::SystemDisconnect,
-                                );
-                                let dropped = buffer.lock().await.dropped_count();
-                                emit(LogStreamEvent::Batch {
-                                    session_id,
-                                    entries: vec![disconnect_entry],
-                                    dropped_count: dropped,
-                                });
-                                emit(LogStreamEvent::StatusChanged {
-                                    session_id,
-                                    status: StreamStatus::Disconnected,
-                                    reason: Some(reason),
-                                    error: err_opt,
-                                });
-                                break;
+
+                                match result {
+                                    Ok(()) => {
+                                        succeeded_streams += 1;
+                                        if !request.previous && remaining_streams > 0 {
+                                            let info_entry = buffer.lock().await.push(
+                                                None,
+                                                pod_name.clone(),
+                                                container_name.clone(),
+                                                format!("── [{pod_name}/{container_name}] 日志流已结束 ──"),
+                                                LogEntryKind::SystemInfo,
+                                            );
+                                            let dropped = buffer.lock().await.dropped_count();
+                                            emit(LogStreamEvent::Batch {
+                                                session_id,
+                                                entries: vec![info_entry],
+                                                dropped_count: dropped,
+                                            });
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let reason = err.to_string();
+                                        if first_error.is_none() {
+                                            first_error = Some(err);
+                                        }
+                                        let kind = if request.previous {
+                                            LogEntryKind::SystemInfo
+                                        } else {
+                                            LogEntryKind::SystemDisconnect
+                                        };
+                                        let entry = buffer.lock().await.push(
+                                            None,
+                                            pod_name.clone(),
+                                            container_name.clone(),
+                                            format!("── [{pod_name}/{container_name}] {reason} ──"),
+                                            kind,
+                                        );
+                                        let dropped = buffer.lock().await.dropped_count();
+                                        emit(LogStreamEvent::Batch {
+                                            session_id,
+                                            entries: vec![entry],
+                                            dropped_count: dropped,
+                                        });
+                                    }
+                                }
+
+                                if remaining_streams == 0 {
+                                    if request.previous {
+                                        if succeeded_streams > 0 {
+                                            emit(LogStreamEvent::StatusChanged {
+                                                session_id,
+                                                status: StreamStatus::Completed,
+                                                reason: None,
+                                                error: None,
+                                            });
+                                        } else {
+                                            let reason = first_error
+                                                .as_ref()
+                                                .map(ToString::to_string)
+                                                .unwrap_or_else(|| "无法获取上一次运行日志".to_string());
+                                            emit(LogStreamEvent::StatusChanged {
+                                                session_id,
+                                                status: StreamStatus::Disconnected,
+                                                reason: Some(reason),
+                                                error: first_error.take(),
+                                            });
+                                        }
+                                    } else {
+                                        let reason = first_error
+                                            .as_ref()
+                                            .map(ToString::to_string)
+                                            .unwrap_or_else(|| "所有日志流已结束".to_string());
+                                        emit(LogStreamEvent::StatusChanged {
+                                            session_id,
+                                            status: StreamStatus::Disconnected,
+                                            reason: Some(reason),
+                                            error: first_error.take(),
+                                        });
+                                    }
+                                    break;
+                                }
                             }
                             None => break,
                         }
@@ -213,7 +368,7 @@ impl LogStreamManager {
                 }
             }
 
-            let _ = stream_task.await;
+            while join_set.join_next().await.is_some() {}
         });
 
         *self.active_task.lock().await = Some(handle);

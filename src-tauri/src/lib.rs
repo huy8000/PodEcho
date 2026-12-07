@@ -27,8 +27,10 @@ pub fn run() {
             commands::list_contexts,
             commands::list_namespaces,
             commands::list_resources,
+            commands::list_target_events,
             commands::start_log_stream,
             commands::stop_log_stream,
+            commands::copy_log_selection,
         ])
         .build(tauri::generate_context!())
         .expect("error while building PodEcho");

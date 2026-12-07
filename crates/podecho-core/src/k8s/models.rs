@@ -35,6 +35,9 @@ pub struct ContainerInfo {
     pub ready: bool,
     pub restart_count: u32,
     pub state: String,
+    pub state_reason: Option<String>,
+    pub last_termination_reason: Option<String>,
+    pub last_exit_code: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +74,7 @@ pub struct WorkloadItem {
     pub desired_replicas: u32,
     pub ready_replicas: u32,
     pub pods: Vec<PodItem>,
+    pub related_uids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +90,47 @@ pub struct NamespaceResourcesSnapshot {
     pub standalone_pods: Vec<PodItem>,
     pub all_pods: Vec<PodItem>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sEventItem {
+    pub uid: String,
+    pub event_type: String,
+    pub reason: String,
+    pub message: String,
+    pub count: u32,
+    pub timestamp: Option<String>,
+    pub involved_kind: String,
+    pub involved_name: String,
+    pub involved_uid: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogSourceTarget {
+    pub pod_name: String,
+    pub container_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogStreamRequest {
+    pub context: String,
+    pub namespace: String,
+    pub targets: Vec<LogSourceTarget>,
+    pub tail_lines: u32,
+    pub previous: bool,
+    pub since_time: Option<String>,
+    pub preserve_existing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopySelectionResult {
+    pub line_count: usize,
+    pub char_count: usize,
+    pub truncated_from_start: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +158,7 @@ pub struct LogEntry {
 pub enum StreamStatus {
     Connecting,
     Streaming,
+    Completed,
     Disconnected,
     Stopped,
 }
@@ -163,6 +209,8 @@ pub struct K8sObjectMeta {
     pub name: String,
     #[serde(default)]
     pub namespace: String,
+    #[serde(default)]
+    pub creation_timestamp: Option<String>,
     #[serde(default)]
     pub owner_references: Vec<K8sOwnerReference>,
 }
@@ -267,4 +315,35 @@ pub struct K8sContainerStatus {
     #[serde(default)]
     pub restart_count: u32,
     pub state: Option<serde_json::Value>,
+    pub last_state: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sRawEvent {
+    pub metadata: K8sObjectMeta,
+    #[serde(rename = "type")]
+    pub event_type: Option<String>,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+    pub count: Option<u32>,
+    pub last_timestamp: Option<String>,
+    pub event_time: Option<String>,
+    pub series: Option<K8sEventSeries>,
+    pub involved_object: Option<K8sInvolvedObject>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sEventSeries {
+    pub count: Option<u32>,
+    pub last_observed_time: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sInvolvedObject {
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    pub uid: Option<String>,
 }

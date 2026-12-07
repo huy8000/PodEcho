@@ -238,9 +238,13 @@ export function Sidebar() {
             isSelected={(item) => isTargetSelected(item.kind, item.name)}
             onSelect={(item) =>
               openTargetLogs({
+                uid: item.uid,
                 kind: item.kind,
                 name: item.name,
                 pods: item.pods,
+                relatedUids: item.relatedUids,
+                desiredReplicas: item.desiredReplicas,
+                readyReplicas: item.readyReplicas,
               })
             }
           />
@@ -253,9 +257,13 @@ export function Sidebar() {
             isSelected={(item) => isTargetSelected(item.kind, item.name)}
             onSelect={(item) =>
               openTargetLogs({
+                uid: item.uid,
                 kind: item.kind,
                 name: item.name,
                 pods: item.pods,
+                relatedUids: item.relatedUids,
+                desiredReplicas: item.desiredReplicas,
+                readyReplicas: item.readyReplicas,
               })
             }
           />
@@ -268,9 +276,13 @@ export function Sidebar() {
             isSelected={(item) => isTargetSelected(item.kind, item.name)}
             onSelect={(item) =>
               openTargetLogs({
+                uid: item.uid,
                 kind: item.kind,
                 name: item.name,
                 pods: item.pods,
+                relatedUids: item.relatedUids,
+                desiredReplicas: item.desiredReplicas,
+                readyReplicas: item.readyReplicas,
               })
             }
           />
@@ -290,9 +302,11 @@ export function Sidebar() {
                     type="button"
                     onClick={() =>
                       openTargetLogs({
+                        uid: pod.uid,
                         kind: "Pod",
                         name: pod.name,
                         pods: [pod],
+                        relatedUids: [pod.uid],
                         podName: pod.name,
                       })
                     }

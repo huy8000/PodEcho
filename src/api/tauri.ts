@@ -1,11 +1,15 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppPreferences,
+  CopySelectionResult,
   EnvironmentStatus,
+  K8sEventItem,
   KubeContext,
+  LogSourceTarget,
   LogStreamEvent,
   NamespaceListResult,
   NamespaceResourcesSnapshot,
+  ResourceLoadState,
 } from "../types/k8s";
 
 export async function checkEnvironment(): Promise<EnvironmentStatus> {
@@ -52,12 +56,24 @@ export async function listResources(
   return invoke<NamespaceResourcesSnapshot>("list_resources", { context, namespace });
 }
 
+export async function listTargetEvents(
+  context: string,
+  namespace: string,
+  involvedUids: string[],
+): Promise<ResourceLoadState<K8sEventItem[]>> {
+  return invoke<ResourceLoadState<K8sEventItem[]>>("list_target_events", {
+    context,
+    namespace,
+    involvedUids,
+  });
+}
+
 export async function startLogStream(params: {
   context: string;
   namespace: string;
-  podName: string;
-  containerName: string;
+  targets: LogSourceTarget[];
   tailLines?: number;
+  previous?: boolean;
   sinceTime?: string | null;
   preserveExisting?: boolean;
   onEvent: (event: LogStreamEvent) => void;
@@ -67,9 +83,9 @@ export async function startLogStream(params: {
   return invoke<number>("start_log_stream", {
     context: params.context,
     namespace: params.namespace,
-    podName: params.podName,
-    containerName: params.containerName,
-    tailLines: params.tailLines ?? 500,
+    targets: params.targets,
+    tailLines: params.tailLines ?? (params.previous ? 2000 : 500),
+    previous: params.previous ?? false,
     sinceTime: params.sinceTime ?? null,
     preserveExisting: params.preserveExisting ?? false,
     onEvent: channel,
@@ -78,4 +94,15 @@ export async function startLogStream(params: {
 
 export async function stopLogStream(): Promise<void> {
   return invoke("stop_log_stream");
+}
+
+export async function copyLogSelection(params: {
+  startId: number;
+  endId: number;
+  query: string | null;
+  caseSensitive: boolean;
+  onlyMatching: boolean;
+  includeSource: boolean;
+}): Promise<CopySelectionResult> {
+  return invoke<CopySelectionResult>("copy_log_selection", params);
 }

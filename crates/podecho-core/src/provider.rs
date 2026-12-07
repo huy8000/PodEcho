@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -7,8 +8,9 @@ use serde::Deserialize;
 
 use crate::env::{EnvironmentStatus, check_environment_status, resolve_environment};
 use crate::k8s::models::{
-    K8sDeployment, K8sJob, K8sList, K8sPod, K8sReplicaSet, K8sStatefulSet, KubeContext,
-    NamespaceListResult, NamespaceResourcesSnapshot, ResourceLoadState,
+    K8sDeployment, K8sEventItem, K8sJob, K8sList, K8sPod, K8sRawEvent, K8sReplicaSet,
+    K8sStatefulSet, KubeContext, NamespaceListResult, NamespaceResourcesSnapshot,
+    ResourceLoadState,
 };
 use crate::k8s::ownership::resolve_ownership;
 use crate::kubectl::error::KubectlError;
@@ -31,6 +33,12 @@ pub trait ClusterProvider: Send + Sync {
         context: &'a str,
         namespace: &'a str,
     ) -> BoxFuture<'a, Result<NamespaceResourcesSnapshot, KubectlError>>;
+    fn list_target_events<'a>(
+        &'a self,
+        context: &'a str,
+        namespace: &'a str,
+        involved_uids: &'a [String],
+    ) -> BoxFuture<'a, Result<ResourceLoadState<Vec<K8sEventItem>>, KubectlError>>;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -157,6 +165,91 @@ impl ClusterProvider for KubectlProvider {
             ))
         })
     }
+
+    fn list_target_events<'a>(
+        &'a self,
+        context: &'a str,
+        namespace: &'a str,
+        involved_uids: &'a [String],
+    ) -> BoxFuture<'a, Result<ResourceLoadState<Vec<K8sEventItem>>, KubectlError>> {
+        Box::pin(async move {
+            let env = resolve_environment(self.custom_kubectl_path.as_deref()).await?;
+            let target = KubectlTarget::namespaced(context, namespace);
+            match run_command(
+                &env,
+                Some(&target),
+                &["get", "events", "-o", "json"],
+                Duration::from_secs(12),
+                "events",
+                "list",
+            )
+            .await
+            {
+                Ok(raw) => match parse_and_filter_events(&raw, involved_uids) {
+                    Ok(events) => Ok(ResourceLoadState::Loaded(events)),
+                    Err(err) => Ok(ResourceLoadState::Error(err)),
+                },
+                Err(KubectlError::PermissionDenied { detail, .. }) => {
+                    Ok(ResourceLoadState::Forbidden(detail))
+                }
+                Err(err) => Ok(ResourceLoadState::Error(err)),
+            }
+        })
+    }
+}
+
+pub fn parse_and_filter_events(
+    raw_json: &str,
+    involved_uids: &[String],
+) -> Result<Vec<K8sEventItem>, KubectlError> {
+    let parsed: K8sList<K8sRawEvent> =
+        serde_json::from_str(raw_json).map_err(|e| KubectlError::CommandFailed {
+            exit_code: None,
+            detail: format!("解析 Events JSON 失败: {e}"),
+        })?;
+
+    let uid_set: HashSet<&str> = involved_uids.iter().map(String::as_str).collect();
+    let filter_by_uid = !uid_set.is_empty();
+
+    let mut events: Vec<K8sEventItem> = parsed
+        .items
+        .into_iter()
+        .filter_map(|ev| {
+            let involved = ev.involved_object?;
+            let involved_uid = involved.uid.unwrap_or_default();
+            if filter_by_uid && !uid_set.contains(involved_uid.as_str()) {
+                return None;
+            }
+            let timestamp = ev
+                .series
+                .as_ref()
+                .and_then(|s| s.last_observed_time.clone())
+                .or(ev.last_timestamp)
+                .or(ev.event_time)
+                .or(ev.metadata.creation_timestamp);
+
+            let count = ev
+                .series
+                .and_then(|s| s.count)
+                .or(ev.count)
+                .unwrap_or(1);
+
+            Some(K8sEventItem {
+                uid: ev.metadata.uid,
+                event_type: ev.event_type.unwrap_or_else(|| "Normal".to_string()),
+                reason: ev.reason.unwrap_or_else(|| "Unknown".to_string()),
+                message: ev.message.unwrap_or_default(),
+                count,
+                timestamp,
+                involved_kind: involved.kind.unwrap_or_default(),
+                involved_name: involved.name.unwrap_or_default(),
+                involved_uid,
+            })
+        })
+        .collect();
+
+    events.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    Ok(events)
 }
 
 async fn fetch_resource_list<T: serde::de::DeserializeOwned>(
@@ -244,4 +337,46 @@ pub fn parse_kubeconfig_contexts(raw_json: &str) -> Result<Vec<KubeContext>, Kub
 
 pub fn validate_kubectl_path(path: &Path) -> bool {
     path.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_and_sorts_events_by_involved_uid() {
+        let json = r#"{
+          "items": [
+            {
+              "metadata": { "uid": "ev-1", "name": "e1" },
+              "type": "Normal",
+              "reason": "Scheduled",
+              "message": "ok",
+              "lastTimestamp": "2026-12-07T01:00:00Z",
+              "involvedObject": { "kind": "Pod", "name": "p1", "uid": "pod-1" }
+            },
+            {
+              "metadata": { "uid": "ev-2", "name": "e2" },
+              "type": "Warning",
+              "reason": "BackOff",
+              "message": "crash",
+              "lastTimestamp": "2026-12-07T02:00:00Z",
+              "involvedObject": { "kind": "Pod", "name": "p1", "uid": "pod-1" }
+            },
+            {
+              "metadata": { "uid": "ev-3", "name": "e3" },
+              "type": "Warning",
+              "reason": "Other",
+              "message": "ignore",
+              "lastTimestamp": "2026-12-07T03:00:00Z",
+              "involvedObject": { "kind": "Pod", "name": "p2", "uid": "pod-other" }
+            }
+          ]
+        }"#;
+
+        let res = parse_and_filter_events(json, &["pod-1".to_string()]).unwrap();
+        assert_eq!(res.len(), 2);
+        assert_eq!(res[0].reason, "BackOff");
+        assert_eq!(res[1].reason, "Scheduled");
+    }
 }

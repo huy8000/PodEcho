@@ -2,30 +2,59 @@ import { create } from "zustand";
 import {
   addCustomNamespace,
   checkEnvironment,
+  copyLogSelection,
   getPreferences,
   listContexts,
   listNamespaces,
   listResources,
+  listTargetEvents,
   saveLastSelection,
   setKubectlPath,
   startLogStream,
   stopLogStream,
 } from "../api/tauri";
-import type {
-  AppPreferences,
-  EnvironmentStatus,
-  KubeContext,
-  KubectlError,
-  LogEntry,
-  LogStreamEvent,
-  NamespaceResourcesSnapshot,
-  PodItem,
-  SelectedTarget,
-  StreamStatus,
-  WorkloadKind,
+import {
+  ALL_CONTAINERS_SCOPE,
+  ALL_PODS_SCOPE,
+  type AppPreferences,
+  type EnvironmentStatus,
+  type K8sEventItem,
+  type KubeContext,
+  type KubectlError,
+  type LogEntry,
+  type LogSourceTarget,
+  type LogStreamEvent,
+  type NamespaceResourcesSnapshot,
+  type PodItem,
+  type ResourceLoadState,
+  type SelectedTarget,
+  type StreamStatus,
+  type WorkloadKind,
 } from "../types/k8s";
 
 const MAX_CLIENT_LINES = 50_000;
+
+export function resolveLogTargets(target: SelectedTarget): LogSourceTarget[] {
+  const pods =
+    target.selectedPodName === ALL_PODS_SCOPE
+      ? target.pods
+      : target.pods.filter((p) => p.name === target.selectedPodName);
+
+  const result: LogSourceTarget[] = [];
+  for (const pod of pods) {
+    if (target.selectedContainerName === ALL_CONTAINERS_SCOPE) {
+      for (const c of pod.containers) {
+        result.push({ podName: pod.name, containerName: c.name });
+      }
+    } else if (pod.containers.some((c) => c.name === target.selectedContainerName)) {
+      result.push({
+        podName: pod.name,
+        containerName: target.selectedContainerName,
+      });
+    }
+  }
+  return result;
+}
 
 interface AppStoreState {
   envStatus: EnvironmentStatus | null;
@@ -55,6 +84,22 @@ interface AppStoreState {
   streamStatusReason: string | null;
   streamError: KubectlError | null;
 
+  // 搜索与过滤
+  searchQuery: string;
+  searchCaseSensitive: boolean;
+  onlyMatching: boolean;
+  activeMatchIndex: number;
+
+  // 稳定行 ID 选区与剪贴板反馈
+  selectionAnchorId: number | null;
+  selectionFocusId: number | null;
+  copyToast: string | null;
+
+  // 可展开状态与事件面板
+  inspectorOpen: boolean;
+  eventsState: ResourceLoadState<K8sEventItem[]> | null;
+  loadingEvents: boolean;
+
   initialize: () => Promise<void>;
   updateKubectlPath: (path: string | null) => Promise<void>;
   selectContext: (contextName: string) => Promise<void>;
@@ -65,16 +110,39 @@ interface AppStoreState {
   setCommandPaletteOpen: (open: boolean) => void;
 
   openTargetLogs: (params: {
+    uid: string;
     kind: WorkloadKind;
     name: string;
     pods: PodItem[];
+    relatedUids: string[];
+    desiredReplicas?: number;
+    readyReplicas?: number;
     podName?: string;
     containerName?: string;
+    previousMode?: boolean;
   }) => Promise<void>;
   switchPodOrContainer: (podName: string, containerName?: string) => Promise<void>;
+  setPreviousMode: (
+    previous: boolean,
+    podName?: string,
+    containerName?: string,
+  ) => Promise<void>;
   reconnectStream: () => Promise<void>;
   setFollowing: (following: boolean) => void;
   jumpToBottom: () => void;
+
+  setSearchQuery: (query: string) => void;
+  toggleCaseSensitive: () => void;
+  toggleOnlyMatching: () => void;
+  setActiveMatchIndex: (idx: number) => void;
+
+  selectLine: (id: number, extendShift: boolean) => void;
+  setSelectionRange: (anchorId: number, focusId: number) => void;
+  clearSelection: () => void;
+  copySelectedLogs: () => Promise<void>;
+
+  toggleInspector: () => void;
+  loadTargetEvents: () => Promise<void>;
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -104,6 +172,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   streamStatus: "stopped",
   streamStatusReason: null,
   streamError: null,
+
+  searchQuery: "",
+  searchCaseSensitive: false,
+  onlyMatching: false,
+  activeMatchIndex: 0,
+
+  selectionAnchorId: null,
+  selectionFocusId: null,
+  copyToast: null,
+
+  inspectorOpen: false,
+  eventsState: null,
+  loadingEvents: false,
 
   initialize: async () => {
     set({ loadingContexts: true, connectionError: null });
@@ -160,6 +241,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       selectedTarget: null,
       logs: [],
       droppedCount: 0,
+      selectionAnchorId: null,
+      selectionFocusId: null,
+      eventsState: null,
       streamStatus: "stopped",
       connectionError: null,
       loadingResources: true,
@@ -204,6 +288,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       selectedTarget: null,
       logs: [],
       droppedCount: 0,
+      selectionAnchorId: null,
+      selectionFocusId: null,
+      eventsState: null,
       streamStatus: "stopped",
       connectionError: null,
       loadingResources: true,
@@ -258,42 +345,73 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setSidebarFilter: (val) => set({ sidebarFilter: val }),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 
-  openTargetLogs: async ({ kind, name, pods, podName, containerName }) => {
-    const { selectedContext, selectedNamespace } = get();
+  openTargetLogs: async ({
+    uid,
+    kind,
+    name,
+    pods,
+    relatedUids,
+    desiredReplicas,
+    readyReplicas,
+    podName,
+    containerName,
+    previousMode = false,
+  }) => {
+    const { selectedContext, selectedNamespace, inspectorOpen } = get();
     if (!selectedContext || !selectedNamespace || pods.length === 0) return;
 
-    const chosenPod =
-      (podName ? pods.find((p) => p.name === podName) : undefined) ?? pods[0];
-    const chosenContainer =
-      (containerName
-        ? chosenPod.containers.find((c) => c.name === containerName)?.name
-        : undefined) ??
-      chosenPod.containers[0]?.name ??
-      "";
+    const defaultPod =
+      podName ?? (pods.length > 1 ? ALL_PODS_SCOPE : pods[0].name);
+    const allContainerNames = new Set(
+      pods.flatMap((p) => p.containers.map((c) => c.name)),
+    );
+    const defaultContainer =
+      containerName ??
+      (allContainerNames.size > 1
+        ? ALL_CONTAINERS_SCOPE
+        : (pods[0].containers[0]?.name ?? ""));
 
-    if (!chosenContainer) return;
+    if (!defaultContainer) return;
+
+    const nextTarget: SelectedTarget = {
+      uid,
+      kind,
+      name,
+      pods,
+      relatedUids,
+      desiredReplicas,
+      readyReplicas,
+      selectedPodName: defaultPod,
+      selectedContainerName: defaultContainer,
+      previousMode,
+    };
+
+    const resolved = resolveLogTargets(nextTarget);
+    if (resolved.length === 0) return;
 
     set({
-      selectedTarget: {
-        kind,
-        name,
-        pods,
-        selectedPodName: chosenPod.name,
-        selectedContainerName: chosenContainer,
-      },
-      following: true,
+      selectedTarget: nextTarget,
+      following: !previousMode,
       unreadWhilePaused: 0,
       logs: [],
       droppedCount: 0,
+      selectionAnchorId: null,
+      selectionFocusId: null,
+      activeMatchIndex: 0,
       streamError: null,
       streamStatusReason: null,
+      eventsState: null,
     });
+
+    if (inspectorOpen) {
+      void get().loadTargetEvents();
+    }
 
     await launchStream(
       selectedContext,
       selectedNamespace,
-      chosenPod.name,
-      chosenContainer,
+      resolved,
+      previousMode,
       false,
       null,
       set,
@@ -305,26 +423,38 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const { selectedTarget, selectedContext, selectedNamespace } = get();
     if (!selectedTarget || !selectedContext || !selectedNamespace) return;
 
-    const pod =
-      selectedTarget.pods.find((p) => p.name === podName) ?? selectedTarget.pods[0];
-    if (!pod) return;
+    let nextContainer = containerName ?? selectedTarget.selectedContainerName;
+    if (podName !== ALL_PODS_SCOPE) {
+      const pod = selectedTarget.pods.find((p) => p.name === podName);
+      if (
+        pod &&
+        nextContainer !== ALL_CONTAINERS_SCOPE &&
+        !pod.containers.some((c) => c.name === nextContainer)
+      ) {
+        nextContainer =
+          pod.containers.length > 1
+            ? ALL_CONTAINERS_SCOPE
+            : (pod.containers[0]?.name ?? "");
+      }
+    }
 
-    const container =
-      (containerName && pod.containers.some((c) => c.name === containerName)
-        ? containerName
-        : pod.containers[0]?.name) ?? "";
-    if (!container) return;
+    const nextTarget: SelectedTarget = {
+      ...selectedTarget,
+      selectedPodName: podName,
+      selectedContainerName: nextContainer,
+    };
+    const resolved = resolveLogTargets(nextTarget);
+    if (resolved.length === 0) return;
 
     set({
-      selectedTarget: {
-        ...selectedTarget,
-        selectedPodName: pod.name,
-        selectedContainerName: container,
-      },
-      following: true,
+      selectedTarget: nextTarget,
+      following: !nextTarget.previousMode,
       unreadWhilePaused: 0,
       logs: [],
       droppedCount: 0,
+      selectionAnchorId: null,
+      selectionFocusId: null,
+      activeMatchIndex: 0,
       streamError: null,
       streamStatusReason: null,
     });
@@ -332,8 +462,46 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await launchStream(
       selectedContext,
       selectedNamespace,
-      pod.name,
-      container,
+      resolved,
+      nextTarget.previousMode,
+      false,
+      null,
+      set,
+      get,
+    );
+  },
+
+  setPreviousMode: async (previous, podName, containerName) => {
+    const { selectedTarget, selectedContext, selectedNamespace } = get();
+    if (!selectedTarget || !selectedContext || !selectedNamespace) return;
+
+    const nextTarget: SelectedTarget = {
+      ...selectedTarget,
+      selectedPodName: podName ?? selectedTarget.selectedPodName,
+      selectedContainerName: containerName ?? selectedTarget.selectedContainerName,
+      previousMode: previous,
+    };
+    const resolved = resolveLogTargets(nextTarget);
+    if (resolved.length === 0) return;
+
+    set({
+      selectedTarget: nextTarget,
+      following: !previous,
+      unreadWhilePaused: 0,
+      logs: [],
+      droppedCount: 0,
+      selectionAnchorId: null,
+      selectionFocusId: null,
+      activeMatchIndex: 0,
+      streamError: null,
+      streamStatusReason: null,
+    });
+
+    await launchStream(
+      selectedContext,
+      selectedNamespace,
+      resolved,
+      previous,
       false,
       null,
       set,
@@ -345,16 +513,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const { selectedTarget, selectedContext, selectedNamespace, logs } = get();
     if (!selectedTarget || !selectedContext || !selectedNamespace) return;
 
-    const lastTs = [...logs]
-      .reverse()
-      .find((l) => l.kind === "stdout" && l.timestamp)?.timestamp ?? null;
+    const resolved = resolveLogTargets(selectedTarget);
+    if (resolved.length === 0) return;
+
+    const lastTs =
+      !selectedTarget.previousMode
+        ? ([...logs]
+            .reverse()
+            .find((l) => l.kind === "stdout" && l.timestamp)?.timestamp ?? null)
+        : null;
 
     await launchStream(
       selectedContext,
       selectedNamespace,
-      selectedTarget.selectedPodName,
-      selectedTarget.selectedContainerName,
-      true,
+      resolved,
+      selectedTarget.previousMode,
+      !selectedTarget.previousMode,
       lastTs,
       set,
       get,
@@ -372,13 +546,111 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       following: true,
       unreadWhilePaused: 0,
     }),
+
+  setSearchQuery: (query) => set({ searchQuery: query, activeMatchIndex: 0 }),
+  toggleCaseSensitive: () =>
+    set((state) => ({
+      searchCaseSensitive: !state.searchCaseSensitive,
+      activeMatchIndex: 0,
+    })),
+  toggleOnlyMatching: () =>
+    set((state) => ({
+      onlyMatching: !state.onlyMatching,
+      activeMatchIndex: 0,
+    })),
+  setActiveMatchIndex: (idx) => set({ activeMatchIndex: idx }),
+
+  selectLine: (id, extendShift) =>
+    set((state) => {
+      if (extendShift && state.selectionAnchorId !== null) {
+        return { selectionFocusId: id };
+      }
+      return { selectionAnchorId: id, selectionFocusId: id };
+    }),
+
+  setSelectionRange: (anchorId, focusId) =>
+    set({ selectionAnchorId: anchorId, selectionFocusId: focusId }),
+
+  clearSelection: () => set({ selectionAnchorId: null, selectionFocusId: null }),
+
+  copySelectedLogs: async () => {
+    const {
+      selectionAnchorId,
+      selectionFocusId,
+      searchQuery,
+      searchCaseSensitive,
+      onlyMatching,
+      selectedTarget,
+    } = get();
+
+    if (selectionAnchorId === null || selectionFocusId === null || !selectedTarget) {
+      return;
+    }
+
+    const includeSource = resolveLogTargets(selectedTarget).length > 1;
+    try {
+      const res = await copyLogSelection({
+        startId: selectionAnchorId,
+        endId: selectionFocusId,
+        query: searchQuery.trim() || null,
+        caseSensitive: searchCaseSensitive,
+        onlyMatching,
+        includeSource,
+      });
+      const msg = res.truncatedFromStart
+        ? `已复制 ${res.lineCount} 行（部分早期行已超出内存上限）`
+        : `已复制 ${res.lineCount} 行`;
+      set({ copyToast: msg });
+      setTimeout(() => {
+        if (get().copyToast === msg) {
+          set({ copyToast: null });
+        }
+      }, 2400);
+    } catch (err) {
+      const msg = `复制失败：${String(err)}`;
+      set({ copyToast: msg });
+      setTimeout(() => {
+        if (get().copyToast === msg) {
+          set({ copyToast: null });
+        }
+      }, 3000);
+    }
+  },
+
+  toggleInspector: () => {
+    const nextOpen = !get().inspectorOpen;
+    set({ inspectorOpen: nextOpen });
+    if (nextOpen && get().selectedTarget && !get().eventsState) {
+      void get().loadTargetEvents();
+    }
+  },
+
+  loadTargetEvents: async () => {
+    const { selectedContext, selectedNamespace, selectedTarget } = get();
+    if (!selectedContext || !selectedNamespace || !selectedTarget) return;
+
+    set({ loadingEvents: true });
+    try {
+      const state = await listTargetEvents(
+        selectedContext,
+        selectedNamespace,
+        selectedTarget.relatedUids,
+      );
+      set({ eventsState: state, loadingEvents: false });
+    } catch (err) {
+      set({
+        eventsState: { status: "error", data: asKubectlError(err) },
+        loadingEvents: false,
+      });
+    }
+  },
 }));
 
 async function launchStream(
   context: string,
   namespace: string,
-  podName: string,
-  containerName: string,
+  targets: LogSourceTarget[],
+  previous: boolean,
   preserveExisting: boolean,
   sinceTime: string | null,
   set: (
@@ -391,9 +663,9 @@ async function launchStream(
   const sessionId = await startLogStream({
     context,
     namespace,
-    podName,
-    containerName,
-    tailLines: 500,
+    targets,
+    tailLines: previous ? 2000 : 500,
+    previous,
     sinceTime,
     preserveExisting,
     onEvent: (ev: LogStreamEvent) => {

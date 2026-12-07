@@ -1,15 +1,62 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Filter,
   Pause,
   Play,
   RefreshCw,
+  Search,
   Terminal,
   WifiOff,
+  X,
 } from "lucide-react";
-import { useAppStore } from "../../stores/appStore";
-import { formatKubectlError } from "../../types/k8s";
+import { resolveLogTargets, useAppStore } from "../../stores/appStore";
+import {
+  ALL_CONTAINERS_SCOPE,
+  ALL_PODS_SCOPE,
+  formatKubectlError,
+  type LogEntry,
+} from "../../types/k8s";
+import { StatusEventsPanel } from "../Inspector/StatusEventsPanel";
+
+const POD_BADGE_COLORS = [
+  "text-sky-600 dark:text-sky-400",
+  "text-emerald-600 dark:text-emerald-400",
+  "text-violet-600 dark:text-violet-400",
+  "text-amber-600 dark:text-amber-400",
+  "text-rose-600 dark:text-rose-400",
+  "text-cyan-600 dark:text-cyan-400",
+];
+
+function podBadgeColor(podName: string): string {
+  let hash = 0;
+  for (let i = 0; i < podName.length; i++) {
+    hash = (hash * 31 + podName.charCodeAt(i)) | 0;
+  }
+  return POD_BADGE_COLORS[Math.abs(hash) % POD_BADGE_COLORS.length];
+}
+
+function formatPodShort(podName: string): string {
+  if (podName.length <= 22) return podName;
+  return `…${podName.slice(-18)}`;
+}
+
+function matchesSearch(
+  entry: LogEntry,
+  query: string,
+  caseSensitive: boolean,
+): boolean {
+  const q = query.trim();
+  if (!q) return true;
+  if (caseSensitive) {
+    return entry.message.includes(q);
+  }
+  return entry.message.toLowerCase().includes(q.toLowerCase());
+}
 
 export function LogViewer() {
   const {
@@ -24,28 +71,198 @@ export function LogViewer() {
     streamStatusReason,
     streamError,
     connectionError,
+    searchQuery,
+    searchCaseSensitive,
+    onlyMatching,
+    activeMatchIndex,
+    selectionAnchorId,
+    selectionFocusId,
+    copyToast,
     switchPodOrContainer,
+    setPreviousMode,
     reconnectStream,
     setFollowing,
     jumpToBottom,
+    setSearchQuery,
+    toggleCaseSensitive,
+    toggleOnlyMatching,
+    setActiveMatchIndex,
+    selectLine,
+    setSelectionRange,
+    clearSelection,
+    copySelectedLogs,
     setCommandPaletteOpen,
   } = useAppStore();
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const draggingRef = useRef(false);
+  const dragAnchorRef = useRef<number | null>(null);
+
+  const trimmedQuery = searchQuery.trim();
+
+  const visibleLogs = useMemo(() => {
+    if (!onlyMatching || !trimmedQuery) return logs;
+    return logs.filter((entry) =>
+      matchesSearch(entry, trimmedQuery, searchCaseSensitive),
+    );
+  }, [logs, onlyMatching, trimmedQuery, searchCaseSensitive]);
+
+  const matchedRowIndices = useMemo(() => {
+    if (!trimmedQuery) return [];
+    const indices: number[] = [];
+    for (let i = 0; i < visibleLogs.length; i++) {
+      if (matchesSearch(visibleLogs[i], trimmedQuery, searchCaseSensitive)) {
+        indices.push(i);
+      }
+    }
+    return indices;
+  }, [visibleLogs, trimmedQuery, searchCaseSensitive]);
+
+  const safeMatchIndex =
+    matchedRowIndices.length === 0
+      ? 0
+      : Math.min(activeMatchIndex, matchedRowIndices.length - 1);
+  const focusedVisibleRowIndex =
+    matchedRowIndices.length > 0 ? matchedRowIndices[safeMatchIndex] : -1;
+
+  const isMergedView = useMemo(() => {
+    if (!selectedTarget) return false;
+    return resolveLogTargets(selectedTarget).length > 1;
+  }, [selectedTarget]);
+
+  const containerOptions = useMemo(() => {
+    if (!selectedTarget) return [];
+    if (selectedTarget.selectedPodName === ALL_PODS_SCOPE) {
+      return Array.from(
+        new Set(
+          selectedTarget.pods.flatMap((p) => p.containers.map((c) => c.name)),
+        ),
+      );
+    }
+    const pod = selectedTarget.pods.find(
+      (p) => p.name === selectedTarget.selectedPodName,
+    );
+    return pod ? pod.containers.map((c) => c.name) : [];
+  }, [selectedTarget]);
+
+  const selectionRange = useMemo(() => {
+    if (selectionAnchorId === null || selectionFocusId === null) return null;
+    return {
+      lo: Math.min(selectionAnchorId, selectionFocusId),
+      hi: Math.max(selectionAnchorId, selectionFocusId),
+    };
+  }, [selectionAnchorId, selectionFocusId]);
+
+  const selectedLineCount = useMemo(() => {
+    if (!selectionRange) return 0;
+    let count = 0;
+    for (const entry of visibleLogs) {
+      if (entry.id >= selectionRange.lo && entry.id <= selectionRange.hi) {
+        count++;
+      }
+    }
+    return count;
+  }, [visibleLogs, selectionRange]);
 
   const virtualizer = useVirtualizer({
-    count: logs.length,
+    count: visibleLogs.length,
     getScrollElement: () => scrollParentRef.current,
     estimateSize: () => 22,
-    overscan: 20,
-    getItemKey: (index) => logs[index]?.id ?? index,
+    overscan: 24,
+    getItemKey: (index) => visibleLogs[index]?.id ?? index,
   });
 
   useEffect(() => {
-    if (following && logs.length > 0) {
-      virtualizer.scrollToIndex(logs.length - 1, { align: "end" });
+    if (following && visibleLogs.length > 0 && !onlyMatching) {
+      virtualizer.scrollToIndex(visibleLogs.length - 1, { align: "end" });
     }
-  }, [following, logs.length, virtualizer]);
+  }, [following, visibleLogs.length, onlyMatching, virtualizer]);
+
+  // 监听聚焦搜索框与全局 ⌘G / ⌘A / ⌘C 交互
+  useEffect(() => {
+    const onFocusSearch = () => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    };
+    const onStepMatch = (e: Event) => {
+      const delta = (e as CustomEvent<number>).detail;
+      if (matchedRowIndices.length === 0) return;
+      const next =
+        (safeMatchIndex + delta + matchedRowIndices.length) %
+        matchedRowIndices.length;
+      setActiveMatchIndex(next);
+      setFollowing(false);
+      virtualizer.scrollToIndex(matchedRowIndices[next], { align: "center" });
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const activeTag = document.activeElement?.tagName;
+      const inInput = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !inInput) {
+        if (visibleLogs.length > 0) {
+          e.preventDefault();
+          setSelectionRange(
+            visibleLogs[0].id,
+            visibleLogs[visibleLogs.length - 1].id,
+          );
+        }
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c" && !inInput) {
+        const nativeSelection = window.getSelection()?.toString();
+        if (!nativeSelection && selectionRange) {
+          e.preventDefault();
+          void copySelectedLogs();
+        }
+      } else if (e.key === "Escape" && !inInput && selectionRange) {
+        clearSelection();
+      }
+    };
+
+    window.addEventListener("podecho://focus-search", onFocusSearch);
+    window.addEventListener("podecho://step-match", onStepMatch);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("podecho://focus-search", onFocusSearch);
+      window.removeEventListener("podecho://step-match", onStepMatch);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [
+    matchedRowIndices,
+    safeMatchIndex,
+    visibleLogs,
+    selectionRange,
+    setActiveMatchIndex,
+    setFollowing,
+    setSelectionRange,
+    clearSelection,
+    copySelectedLogs,
+    virtualizer,
+  ]);
+
+  // 拖拽行号槽自动滚屏连选
+  useEffect(() => {
+    const onMouseUp = () => {
+      draggingRef.current = false;
+      dragAnchorRef.current = null;
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      if (!draggingRef.current || dragAnchorRef.current === null) return;
+      const el = scrollParentRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (e.clientY < rect.top + 24) {
+        el.scrollTop -= 24;
+      } else if (e.clientY > rect.bottom - 24) {
+        el.scrollTop += 24;
+      }
+    };
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("mousemove", onMouseMove);
+    return () => {
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("mousemove", onMouseMove);
+    };
+  }, []);
 
   const handleScroll = () => {
     const el = scrollParentRef.current;
@@ -54,6 +271,16 @@ export function LogViewer() {
     if (distanceToBottom > 36 && following) {
       setFollowing(false);
     }
+  };
+
+  const stepMatch = (delta: number) => {
+    if (matchedRowIndices.length === 0) return;
+    const next =
+      (safeMatchIndex + delta + matchedRowIndices.length) %
+      matchedRowIndices.length;
+    setActiveMatchIndex(next);
+    setFollowing(false);
+    virtualizer.scrollToIndex(matchedRowIndices[next], { align: "center" });
   };
 
   if (connectionError && !selectedTarget) {
@@ -85,7 +312,11 @@ export function LogViewer() {
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <Terminal className="h-9 w-9 text-[var(--text-muted)] opacity-60" />
           <p className="mt-3 text-sm font-medium text-[var(--text-primary)]">
-            按 <kbd className="rounded border border-[var(--border-strong)] px-1.5 py-0.5 text-xs">⌘K</kbd> 快速查找服务或 Pod
+            按{" "}
+            <kbd className="rounded border border-[var(--border-strong)] px-1.5 py-0.5 text-xs">
+              ⌘K
+            </kbd>{" "}
+            快速查找服务或 Pod
           </p>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
             也可以从左侧导航栏直接点击任意工作负载或 Pod 打开实时日志流
@@ -102,17 +333,12 @@ export function LogViewer() {
     );
   }
 
-  const currentPod =
-    selectedTarget.pods.find((p) => p.name === selectedTarget.selectedPodName) ??
-    selectedTarget.pods[0];
-  const containers = currentPod?.containers ?? [];
-
   return (
     <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
-      {/* 头部：目标与 Pod / Container 选择 */}
+      {/* 头部：目标、Pod/容器范围、实时/上次日志切换 */}
       <header
         data-tauri-drag-region
-        className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4"
+        className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4"
       >
         <div className="flex min-w-0 items-center gap-2 text-xs">
           <span className="truncate text-[var(--text-secondary)]">
@@ -124,14 +350,17 @@ export function LogViewer() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {selectedTarget.pods.length > 1 && (
             <select
               value={selectedTarget.selectedPodName}
               onChange={(e) => void switchPodOrContainer(e.target.value)}
-              className="max-w-[220px] rounded border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none"
-              title="选择 Pod"
+              className="max-w-[200px] rounded border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none"
+              title="选择观察的副本范围"
             >
+              <option value={ALL_PODS_SCOPE}>
+                全部副本 ({selectedTarget.pods.length})
+              </option>
               {selectedTarget.pods.map((p) => (
                 <option key={p.uid} value={p.name}>
                   {p.name}
@@ -140,7 +369,7 @@ export function LogViewer() {
             </select>
           )}
 
-          {containers.length > 0 && (
+          {containerOptions.length > 0 && (
             <select
               value={selectedTarget.selectedContainerName}
               onChange={(e) =>
@@ -149,56 +378,95 @@ export function LogViewer() {
                   e.target.value,
                 )
               }
-              className="max-w-[160px] rounded border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none"
+              className="max-w-[150px] rounded border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none"
               title="选择容器"
             >
-              {containers.map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.name}
+              {containerOptions.length > 1 && (
+                <option value={ALL_CONTAINERS_SCOPE}>
+                  全部容器 ({containerOptions.length})
+                </option>
+              )}
+              {containerOptions.map((c) => (
+                <option key={c} value={c}>
+                  {c}
                 </option>
               ))}
             </select>
           )}
 
+          {/* 实时 / 上次运行日志切换 */}
+          <div className="flex overflow-hidden rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] text-[11px]">
+            <button
+              type="button"
+              onClick={() => void setPreviousMode(false)}
+              className={`px-2 py-1 transition ${
+                !selectedTarget.previousMode
+                  ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              实时日志
+            </button>
+            <button
+              type="button"
+              onClick={() => void setPreviousMode(true)}
+              className={`border-l border-[var(--border-strong)] px-2 py-1 transition ${
+                selectedTarget.previousMode
+                  ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+              title="查看容器重启前的上一次运行日志 (--previous)"
+            >
+              上次运行
+            </button>
+          </div>
+
           <StreamStatusBadge status={streamStatus} />
         </div>
       </header>
 
-      {/* 工具栏 */}
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-xs">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setFollowing(!following)}
-            className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 transition ${
-              following
-                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            }`}
-          >
-            {following ? (
-              <>
-                <Pause className="h-3 w-3" />
-                <span>暂停滚动</span>
-              </>
-            ) : (
-              <>
-                <Play className="h-3 w-3" />
-                <span>跟随滚动</span>
-              </>
-            )}
-          </button>
+      {/* 可展开状态与事件面板 */}
+      <StatusEventsPanel />
 
-          {!following && (
+      {/* 日志工具栏 */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-xs">
+        <div className="flex items-center gap-1.5">
+          {!selectedTarget.previousMode && (
+            <button
+              type="button"
+              onClick={() => setFollowing(!following)}
+              className={`flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+                following
+                  ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
+                  : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              {following ? (
+                <>
+                  <Pause className="h-3 w-3" />
+                  <span>暂停</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-3 w-3" />
+                  <span>跟随</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {!selectedTarget.previousMode && !following && (
             <button
               type="button"
               onClick={() => {
                 jumpToBottom();
-                if (logs.length > 0) {
-                  virtualizer.scrollToIndex(logs.length - 1, { align: "end" });
+                if (visibleLogs.length > 0) {
+                  virtualizer.scrollToIndex(visibleLogs.length - 1, {
+                    align: "end",
+                  });
                 }
               }}
-              className="flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               <ArrowDown className="h-3 w-3" />
               <span>
@@ -211,20 +479,122 @@ export function LogViewer() {
             <button
               type="button"
               onClick={() => void reconnectStream()}
-              className="flex items-center gap-1 rounded-md bg-[var(--status-danger)] px-2.5 py-1 font-medium text-white hover:opacity-90"
+              className="flex items-center gap-1 rounded-md bg-[var(--status-danger)] px-2 py-1 font-medium text-white hover:opacity-90"
             >
               <RefreshCw className="h-3 w-3" />
-              <span>重新连接</span>
+              <span>重连</span>
             </button>
           )}
         </div>
 
-        <div className="text-[11px] text-[var(--text-muted)]">
-          已缓存 {logs.length.toLocaleString()} 行（单容器最近 500 行起）
+        {/* 搜索、匹配跳转与仅看匹配 */}
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
+          <div className="relative flex w-72 max-w-full items-center">
+            <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  stepMatch(e.shiftKey ? -1 : 1);
+                }
+              }}
+              placeholder="搜索日志 (⌘F)..."
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] py-1 pl-7 pr-6 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                title="清除搜索"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={toggleCaseSensitive}
+            className={`rounded border px-1.5 py-1 font-mono-log text-[11px] transition ${
+              searchCaseSensitive
+                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
+                : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            }`}
+            title="区分大小写"
+          >
+            Aa
+          </button>
+
+          {trimmedQuery && (
+            <span className="min-w-[48px] text-center text-[11px] text-[var(--text-secondary)]">
+              {matchedRowIndices.length === 0
+                ? "0/0"
+                : `${safeMatchIndex + 1}/${matchedRowIndices.length}`}
+            </span>
+          )}
+
+          <button
+            type="button"
+            disabled={matchedRowIndices.length === 0}
+            onClick={() => stepMatch(-1)}
+            className="rounded border border-[var(--border-strong)] bg-[var(--bg-window)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            title="上一个匹配 (⇧⌘G)"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={matchedRowIndices.length === 0}
+            onClick={() => stepMatch(1)}
+            className="rounded border border-[var(--border-strong)] bg-[var(--bg-window)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            title="下一个匹配 (⌘G)"
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleOnlyMatching}
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+              onlyMatching
+                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
+                : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            }`}
+            title="仅显示匹配行"
+          >
+            <Filter className="h-3 w-3" />
+            <span>仅匹配</span>
+          </button>
+        </div>
+
+        {/* 右侧：跨屏选区复制 */}
+        <div className="flex shrink-0 items-center gap-2">
+          {copyToast && (
+            <span className="text-[11px] font-medium text-[var(--status-ok)]">
+              {copyToast}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={selectedLineCount === 0}
+            onClick={() => void copySelectedLogs()}
+            className="flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] px-2.5 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            title="从缓冲区复制完整选中行 (⌘C)；行内局部选词可直接 ⌘C"
+          >
+            <Copy className="h-3 w-3" />
+            <span>
+              {selectedLineCount > 0 ? `复制 (${selectedLineCount})` : "复制选中"}
+            </span>
+          </button>
         </div>
       </div>
 
-      {/* 缓冲丢行提示 & 断线详情 */}
+      {/* 缓冲丢行提示 & 断线/上次运行失败提示 */}
       {droppedCount > 0 && (
         <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-1 text-[11px] text-[var(--status-warn)]">
           内存缓冲已达上限，已从头部自动淘汰最早的 {droppedCount.toLocaleString()} 行旧日志。
@@ -241,15 +611,17 @@ export function LogViewer() {
       <div
         ref={scrollParentRef}
         onScroll={handleScroll}
-        className="scroller font-mono-log relative flex-1 overflow-y-auto px-3 py-2 text-[12px] leading-[20px]"
+        className="scroller font-mono-log relative flex-1 overflow-y-auto px-2 py-2 text-[12px] leading-[20px]"
       >
-        {logs.length === 0 ? (
-          <div className="py-8 text-center font-sans text-xs text-[var(--text-muted)]">
-            {streamStatus === "connecting"
-              ? "正在连接日志流..."
-              : streamStatus === "streaming"
-                ? "已连接，等待日志输出..."
-                : "暂无日志"}
+        {visibleLogs.length === 0 ? (
+          <div className="py-10 text-center font-sans text-xs text-[var(--text-muted)]">
+            {onlyMatching && trimmedQuery
+              ? "没有匹配当前搜索条件的日志行"
+              : streamStatus === "connecting"
+                ? "正在连接日志流..."
+                : streamStatus === "streaming"
+                  ? "已连接，等待日志输出..."
+                  : "暂无日志"}
           </div>
         ) : (
           <div
@@ -260,14 +632,25 @@ export function LogViewer() {
             }}
           >
             {virtualizer.getVirtualItems().map((vRow) => {
-              const entry = logs[vRow.index];
+              const entry = visibleLogs[vRow.index];
               if (!entry) return null;
               const isSystem = entry.kind !== "stdout";
+              const isSelected =
+                selectionRange !== null &&
+                entry.id >= selectionRange.lo &&
+                entry.id <= selectionRange.hi;
+              const isFocusedMatch = vRow.index === focusedVisibleRowIndex;
+
               return (
                 <div
                   key={vRow.key}
                   data-index={vRow.index}
                   ref={virtualizer.measureElement}
+                  onMouseEnter={() => {
+                    if (draggingRef.current && dragAnchorRef.current !== null) {
+                      setSelectionRange(dragAnchorRef.current, entry.id);
+                    }
+                  }}
                   style={{
                     position: "absolute",
                     top: 0,
@@ -275,19 +658,62 @@ export function LogViewer() {
                     width: "100%",
                     transform: `translateY(${vRow.start}px)`,
                   }}
-                  className={`flex items-baseline gap-2.5 rounded px-1.5 py-0.5 hover:bg-[var(--bg-hover)] ${
+                  className={`flex items-baseline gap-2 rounded px-1.5 py-0.5 ${
+                    isFocusedMatch
+                      ? "bg-[var(--bg-selected)] ring-1 ring-[var(--text-accent)]"
+                      : isSelected
+                        ? "bg-[var(--bg-selected)]"
+                        : entry.kind === "system_disconnect"
+                          ? "bg-[var(--bg-sidebar)] text-[var(--status-danger)]"
+                          : "hover:bg-[var(--bg-hover)]"
+                  } ${
                     entry.kind === "system_disconnect"
-                      ? "bg-[var(--bg-sidebar)] text-[var(--status-danger)]"
+                      ? "text-[var(--status-danger)]"
                       : isSystem
                         ? "text-[var(--text-secondary)]"
                         : "text-[var(--text-primary)]"
                   }`}
                 >
-                  <span className="w-[155px] shrink-0 select-none text-[11px] text-[var(--text-muted)]">
+                  {/* 左侧稳定 ID 选区槽：支持点击、Shift+点击、拖拽连选 */}
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      if (e.button !== 0) return;
+                      if (e.shiftKey) {
+                        selectLine(entry.id, true);
+                      } else {
+                        draggingRef.current = true;
+                        dragAnchorRef.current = entry.id;
+                        selectLine(entry.id, false);
+                      }
+                    }}
+                    className="w-11 shrink-0 select-none text-right text-[10px] text-[var(--text-muted)] hover:text-[var(--text-accent)]"
+                    title="点击或拖拽选择多行；Shift+点击可跨屏连选"
+                  >
+                    {entry.id}
+                  </button>
+
+                  <span className="w-[104px] shrink-0 select-none text-[11px] text-[var(--text-muted)]">
                     {formatShortTime(entry.timestamp)}
                   </span>
+
+                  {isMergedView && !isSystem && (
+                    <span
+                      className={`max-w-[190px] shrink-0 truncate select-none text-[11px] font-medium ${podBadgeColor(entry.podName)}`}
+                      title={`${entry.podName}/${entry.containerName}`}
+                    >
+                      [{formatPodShort(entry.podName)}/{entry.containerName}]
+                    </span>
+                  )}
+
                   <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
-                    {entry.message}
+                    {trimmedQuery
+                      ? renderHighlighted(
+                          entry.message,
+                          trimmedQuery,
+                          searchCaseSensitive,
+                        )
+                      : entry.message}
                   </span>
                 </div>
               );
@@ -299,15 +725,51 @@ export function LogViewer() {
   );
 }
 
+function renderHighlighted(
+  text: string,
+  query: string,
+  caseSensitive: boolean,
+): ReactNode {
+  if (!query) return text;
+  const hay = caseSensitive ? text : text.toLowerCase();
+  const needle = caseSensitive ? query : query.toLowerCase();
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  let idx = hay.indexOf(needle, cursor);
+  let key = 0;
+
+  while (idx !== -1) {
+    if (idx > cursor) {
+      parts.push(text.slice(cursor, idx));
+    }
+    parts.push(
+      <mark
+        key={key++}
+        className="rounded-xs bg-amber-300/70 px-0.5 text-inherit dark:bg-amber-500/45"
+      >
+        {text.slice(idx, idx + query.length)}
+      </mark>,
+    );
+    cursor = idx + query.length;
+    idx = hay.indexOf(needle, cursor);
+  }
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor));
+  }
+  return parts.length > 0 ? parts : text;
+}
+
 function StreamStatusBadge({ status }: { status: string }) {
   const cfg =
     status === "streaming"
       ? { label: "实时接收中", dot: "bg-[var(--status-ok)]" }
-      : status === "connecting"
-        ? { label: "连接中...", dot: "bg-[var(--status-warn)]" }
-        : status === "disconnected"
-          ? { label: "已断开", dot: "bg-[var(--status-danger)]" }
-          : { label: "已停止", dot: "bg-[var(--text-muted)]" };
+      : status === "completed"
+        ? { label: "已加载上次日志", dot: "bg-[var(--text-accent)]" }
+        : status === "connecting"
+          ? { label: "连接中...", dot: "bg-[var(--status-warn)]" }
+          : status === "disconnected"
+            ? { label: "已断开", dot: "bg-[var(--status-danger)]" }
+            : { label: "已停止", dot: "bg-[var(--text-muted)]" };
 
   return (
     <span className="flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">

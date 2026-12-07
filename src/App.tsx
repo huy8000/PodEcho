@@ -24,6 +24,16 @@ export function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen(true);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("podecho://focus-search"));
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        window.dispatchEvent(
+          new CustomEvent("podecho://step-match", {
+            detail: e.shiftKey ? -1 : 1,
+          }),
+        );
       }
     };
     window.addEventListener("keydown", handleKeyDown);
