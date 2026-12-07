@@ -265,11 +265,6 @@ pub async fn add_cluster_manual(
     commit(&state, next, None).await
 }
 
-#[tauri::command]
-pub async fn get_kubeconfig_yaml(state: State<'_, AppState>, id: u64) -> Result<String, String> {
-    read_kubeconfig_source(&state, id).await
-}
-
 async fn read_kubeconfig_source(state: &AppState, id: u64) -> Result<String, String> {
     let _source = state.source_lock.read().await;
     let path = {

@@ -2327,10 +2327,8 @@ dependencies = [
 name = "podecho"
 version = "1.0.0"
 dependencies = [
- "dirs 6.0.0",
  "podecho-core",
  "serde",
- "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

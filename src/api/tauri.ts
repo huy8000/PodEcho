@@ -99,10 +99,6 @@ export function addClusterManual(
   });
 }
 
-export function getKubeconfigYaml(id: number): Promise<string> {
-  return invoke("get_kubeconfig_yaml", { id });
-}
-
 export function exportClusterPreview(
   sourcePath: string | null,
   contextName: string,

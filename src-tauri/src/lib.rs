@@ -5,7 +5,6 @@ mod menu;
 use commands::AppState;
 use tauri::{Emitter, Manager, RunEvent};
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -42,7 +41,6 @@ pub fn run() {
             kubeconfig::import_clusters,
             kubeconfig::add_cluster_from_yaml,
             kubeconfig::add_cluster_manual,
-            kubeconfig::get_kubeconfig_yaml,
             kubeconfig::export_cluster_preview,
             kubeconfig::get_kubeconfig_detail,
             kubeconfig::test_cluster_connection,
