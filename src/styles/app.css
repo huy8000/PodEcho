@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  --bg-window: light-dark(#f8f9fb, #141619);
+  --bg-sidebar: light-dark(#f1f3f6, #1a1d21);
+  --bg-surface: light-dark(#ffffff, #1e2126);
+  --bg-hover: light-dark(#e7ebf0, #272b32);
+  --bg-selected: light-dark(#e0ecff, #1f3352);
+
+  --border-subtle: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.08));
+  --border-strong: light-dark(rgba(15, 23, 42, 0.14), rgba(255, 255, 255, 0.15));
+
+  --text-primary: light-dark(#111827, #f1f5f9);
+  --text-secondary: light-dark(#4b5563, #9ca3af);
+  --text-muted: light-dark(#6b7280, #6b7280);
+  --text-accent: light-dark(#1d4ed8, #60a5fa);
+
+  --status-ok: light-dark(#15803d, #4ade80);
+  --status-warn: light-dark(#b45309, #fbbf24);
+  --status-danger: light-dark(#b91c1c, #f87171);
+
+  --scrollbar-thumb: light-dark(rgba(15, 23, 42, 0.22), rgba(255, 255, 255, 0.24));
+  --scrollbar-track: transparent;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-window);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-log {
+  font-family: "SF Mono", "Menlo", "Monaco", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.scroller {
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
+}
+
+@supports not (scrollbar-color: auto) {
+  .scroller {
+    scrollbar-width: auto;
+  }
+  .scroller::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scroller::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 4px;
+  }
+  .scroller::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 0;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+}
+
+dialog::backdrop {
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}

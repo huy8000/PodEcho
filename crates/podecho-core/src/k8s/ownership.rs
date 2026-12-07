@@ -1,0 +1,433 @@
+use std::collections::HashMap;
+
+use crate::k8s::models::{
+    ContainerInfo, K8sDeployment, K8sJob, K8sPod, K8sReplicaSet, K8sStatefulSet,
+    NamespaceResourcesSnapshot, PodItem, ResourceLoadState, WorkloadItem, WorkloadKind,
+};
+
+/// 严格依据 Kubernetes `metadata.ownerReferences[].uid` 解析工作负载到 Pod 的真实归属关系，
+/// 并在某类资源无权限（403）或出错时按资源独立降级，绝不整页失败。
+pub fn resolve_ownership(
+    context: &str,
+    namespace: &str,
+    deployments_state: ResourceLoadState<Vec<K8sDeployment>>,
+    statefulsets_state: ResourceLoadState<Vec<K8sStatefulSet>>,
+    jobs_state: ResourceLoadState<Vec<K8sJob>>,
+    replicasets_state: ResourceLoadState<Vec<K8sReplicaSet>>,
+    pods_state: ResourceLoadState<Vec<K8sPod>>,
+) -> NamespaceResourcesSnapshot {
+    let mut warnings = Vec::new();
+
+    // 1. 建立 ReplicaSet UID -> 所属 Deployment (UID, Name) 映射
+    let mut rs_to_deploy: HashMap<String, (String, String)> = HashMap::new();
+    let replicasets_forbidden = match &replicasets_state {
+        ResourceLoadState::Loaded(rs_list) => {
+            for rs in rs_list {
+                for owner in &rs.metadata.owner_references {
+                    if owner.kind == "Deployment" {
+                        rs_to_deploy.insert(
+                            rs.metadata.uid.clone(),
+                            (owner.uid.clone(), owner.name.clone()),
+                        );
+                        break;
+                    }
+                }
+            }
+            false
+        }
+        ResourceLoadState::Forbidden(_) => {
+            warnings.push("缺少 ReplicaSet 权限，无法按 Deployment 聚合 Pod".to_string());
+            true
+        }
+        ResourceLoadState::Error(err) => {
+            warnings.push(format!("ReplicaSet 加载失败（无法聚合 Deployment）：{err}"));
+            false
+        }
+    };
+
+    // 2. 收集已知 Workload UID 集合以便准确判定归属
+    let mut deploy_uids: HashMap<String, String> = HashMap::new();
+    if let ResourceLoadState::Loaded(deploys) = &deployments_state {
+        for d in deploys {
+            deploy_uids.insert(d.metadata.uid.clone(), d.metadata.name.clone());
+        }
+    }
+    let mut sts_uids: HashMap<String, String> = HashMap::new();
+    if let ResourceLoadState::Loaded(stss) = &statefulsets_state {
+        for s in stss {
+            sts_uids.insert(s.metadata.uid.clone(), s.metadata.name.clone());
+        }
+    }
+    let mut job_uids: HashMap<String, String> = HashMap::new();
+    if let ResourceLoadState::Loaded(jobs) = &jobs_state {
+        for j in jobs {
+            job_uids.insert(j.metadata.uid.clone(), j.metadata.name.clone());
+        }
+    }
+
+    // 3. 解析 Pod 并按 ownerReferences[].uid 归组
+    let mut pods_by_owner_uid: HashMap<String, Vec<PodItem>> = HashMap::new();
+    let mut standalone_pods = Vec::new();
+    let mut all_pods = Vec::new();
+
+    let resolved_pods_state = match pods_state {
+        ResourceLoadState::Loaded(raw_pods) => {
+            for raw in raw_pods {
+                let (owner_uid, owner_kind, owner_name) =
+                    find_pod_owner(&raw, &rs_to_deploy, &deploy_uids, &sts_uids, &job_uids);
+                let pod_item = convert_pod(raw, owner_kind, owner_name);
+                all_pods.push(pod_item.clone());
+                if let Some(uid) = owner_uid {
+                    pods_by_owner_uid.entry(uid).or_default().push(pod_item);
+                } else {
+                    standalone_pods.push(pod_item);
+                }
+            }
+            all_pods.sort_by(|a, b| a.name.cmp(&b.name));
+            standalone_pods.sort_by(|a, b| a.name.cmp(&b.name));
+            ResourceLoadState::Loaded(all_pods.clone())
+        }
+        ResourceLoadState::Forbidden(msg) => {
+            warnings.push(format!("无权查看 Pod 列表：{msg}"));
+            ResourceLoadState::Forbidden(msg)
+        }
+        ResourceLoadState::Error(err) => {
+            warnings.push(format!("Pod 列表加载失败：{err}"));
+            ResourceLoadState::Error(err)
+        }
+    };
+
+    // 4. 组装工作负载视图
+    let deployments = match deployments_state {
+        ResourceLoadState::Loaded(list) => {
+            let mut items: Vec<WorkloadItem> = list
+                .into_iter()
+                .map(|d| {
+                    let mut pods = pods_by_owner_uid
+                        .remove(&d.metadata.uid)
+                        .unwrap_or_default();
+                    pods.sort_by(|a, b| a.name.cmp(&b.name));
+                    WorkloadItem {
+                        uid: d.metadata.uid,
+                        kind: WorkloadKind::Deployment,
+                        name: d.metadata.name,
+                        namespace: d.metadata.namespace,
+                        desired_replicas: d.spec.replicas.unwrap_or(0),
+                        ready_replicas: d.status.ready_replicas.unwrap_or(0),
+                        pods,
+                    }
+                })
+                .collect();
+            items.sort_by(|a, b| a.name.cmp(&b.name));
+            ResourceLoadState::Loaded(items)
+        }
+        ResourceLoadState::Forbidden(msg) => {
+            warnings.push("缺少 Deployment 权限，已跳过 Deployment 分组".to_string());
+            ResourceLoadState::Forbidden(msg)
+        }
+        ResourceLoadState::Error(err) => {
+            warnings.push(format!("Deployment 加载失败：{err}"));
+            ResourceLoadState::Error(err)
+        }
+    };
+
+    let statefulsets = match statefulsets_state {
+        ResourceLoadState::Loaded(list) => {
+            let mut items: Vec<WorkloadItem> = list
+                .into_iter()
+                .map(|s| {
+                    let mut pods = pods_by_owner_uid
+                        .remove(&s.metadata.uid)
+                        .unwrap_or_default();
+                    pods.sort_by(|a, b| a.name.cmp(&b.name));
+                    WorkloadItem {
+                        uid: s.metadata.uid,
+                        kind: WorkloadKind::StatefulSet,
+                        name: s.metadata.name,
+                        namespace: s.metadata.namespace,
+                        desired_replicas: s.spec.replicas.unwrap_or(0),
+                        ready_replicas: s.status.ready_replicas.unwrap_or(0),
+                        pods,
+                    }
+                })
+                .collect();
+            items.sort_by(|a, b| a.name.cmp(&b.name));
+            ResourceLoadState::Loaded(items)
+        }
+        ResourceLoadState::Forbidden(msg) => {
+            warnings.push("缺少 StatefulSet 权限，已跳过 StatefulSet 分组".to_string());
+            ResourceLoadState::Forbidden(msg)
+        }
+        ResourceLoadState::Error(err) => {
+            warnings.push(format!("StatefulSet 加载失败：{err}"));
+            ResourceLoadState::Error(err)
+        }
+    };
+
+    let jobs = match jobs_state {
+        ResourceLoadState::Loaded(list) => {
+            let mut items: Vec<WorkloadItem> = list
+                .into_iter()
+                .map(|j| {
+                    let mut pods = pods_by_owner_uid
+                        .remove(&j.metadata.uid)
+                        .unwrap_or_default();
+                    pods.sort_by(|a, b| a.name.cmp(&b.name));
+                    WorkloadItem {
+                        uid: j.metadata.uid,
+                        kind: WorkloadKind::Job,
+                        name: j.metadata.name,
+                        namespace: j.metadata.namespace,
+                        desired_replicas: j.spec.completions.unwrap_or(1),
+                        ready_replicas: j.status.succeeded.unwrap_or(0),
+                        pods,
+                    }
+                })
+                .collect();
+            items.sort_by(|a, b| a.name.cmp(&b.name));
+            ResourceLoadState::Loaded(items)
+        }
+        ResourceLoadState::Forbidden(msg) => {
+            warnings.push("缺少 Job 权限，已跳过 Job 分组".to_string());
+            ResourceLoadState::Forbidden(msg)
+        }
+        ResourceLoadState::Error(err) => {
+            warnings.push(format!("Job 加载失败：{err}"));
+            ResourceLoadState::Error(err)
+        }
+    };
+
+    NamespaceResourcesSnapshot {
+        context: context.to_string(),
+        namespace: namespace.to_string(),
+        deployments,
+        statefulsets,
+        jobs,
+        pods_state: resolved_pods_state,
+        replicasets_forbidden,
+        standalone_pods,
+        all_pods,
+        warnings,
+    }
+}
+
+fn find_pod_owner(
+    pod: &K8sPod,
+    rs_to_deploy: &HashMap<String, (String, String)>,
+    deploy_uids: &HashMap<String, String>,
+    sts_uids: &HashMap<String, String>,
+    job_uids: &HashMap<String, String>,
+) -> (Option<String>, Option<WorkloadKind>, Option<String>) {
+    for owner in &pod.metadata.owner_references {
+        match owner.kind.as_str() {
+            "ReplicaSet" => {
+                if let Some((deploy_uid, deploy_name)) = rs_to_deploy.get(&owner.uid) {
+                    if deploy_uids.contains_key(deploy_uid) || deploy_uids.is_empty() {
+                        return (
+                            Some(deploy_uid.clone()),
+                            Some(WorkloadKind::Deployment),
+                            Some(deploy_name.clone()),
+                        );
+                    }
+                }
+            }
+            "StatefulSet" => {
+                if sts_uids.contains_key(&owner.uid) {
+                    return (
+                        Some(owner.uid.clone()),
+                        Some(WorkloadKind::StatefulSet),
+                        Some(owner.name.clone()),
+                    );
+                }
+            }
+            "Job" => {
+                if job_uids.contains_key(&owner.uid) {
+                    return (
+                        Some(owner.uid.clone()),
+                        Some(WorkloadKind::Job),
+                        Some(owner.name.clone()),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    (None, None, None)
+}
+
+fn convert_pod(
+    pod: K8sPod,
+    owner_kind: Option<WorkloadKind>,
+    owner_name: Option<String>,
+) -> PodItem {
+    let mut status_map: HashMap<&str, _> = HashMap::new();
+    for cs in &pod.status.container_statuses {
+        status_map.insert(cs.name.as_str(), cs);
+    }
+
+    let mut ready_containers = 0u32;
+    let mut restart_count = 0u32;
+    let mut containers = Vec::with_capacity(pod.spec.containers.len());
+
+    for spec in &pod.spec.containers {
+        if let Some(cs) = status_map.get(spec.name.as_str()) {
+            if cs.ready {
+                ready_containers += 1;
+            }
+            restart_count = restart_count.saturating_add(cs.restart_count);
+            containers.push(ContainerInfo {
+                name: spec.name.clone(),
+                ready: cs.ready,
+                restart_count: cs.restart_count,
+                state: extract_container_state(cs.state.as_ref()),
+            });
+        } else {
+            containers.push(ContainerInfo {
+                name: spec.name.clone(),
+                ready: false,
+                restart_count: 0,
+                state: "Pending".to_string(),
+            });
+        }
+    }
+
+    PodItem {
+        uid: pod.metadata.uid,
+        name: pod.metadata.name,
+        namespace: pod.metadata.namespace,
+        phase: pod.status.phase.unwrap_or_else(|| "Unknown".to_string()),
+        ready_containers,
+        total_containers: containers.len() as u32,
+        restart_count,
+        containers,
+        owner_kind,
+        owner_name,
+    }
+}
+
+fn extract_container_state(state: Option<&serde_json::Value>) -> String {
+    let Some(obj) = state.and_then(|v| v.as_object()) else {
+        return "Unknown".to_string();
+    };
+    if obj.contains_key("running") {
+        return "Running".to_string();
+    }
+    if let Some(waiting) = obj.get("waiting") {
+        return waiting
+            .get("reason")
+            .and_then(|r| r.as_str())
+            .unwrap_or("Waiting")
+            .to_string();
+    }
+    if let Some(term) = obj.get("terminated") {
+        return term
+            .get("reason")
+            .and_then(|r| r.as_str())
+            .unwrap_or("Terminated")
+            .to_string();
+    }
+    "Unknown".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::k8s::models::{
+        K8sContainerSpec, K8sObjectMeta, K8sOwnerReference, K8sPodSpec, K8sPodStatus,
+        K8sWorkloadSpec, K8sWorkloadStatus,
+    };
+
+    #[test]
+    fn resolves_ownership_strictly_by_uid_and_degrades_on_replicaset_403() {
+        let deploy = K8sDeployment {
+            metadata: K8sObjectMeta {
+                uid: "dep-uid-1".into(),
+                name: "web".into(),
+                namespace: "default".into(),
+                owner_references: vec![],
+            },
+            spec: K8sWorkloadSpec { replicas: Some(1) },
+            status: K8sWorkloadStatus {
+                ready_replicas: Some(1),
+            },
+        };
+        let rs = K8sReplicaSet {
+            metadata: K8sObjectMeta {
+                uid: "rs-uid-1".into(),
+                name: "web-7d4b".into(),
+                namespace: "default".into(),
+                owner_references: vec![K8sOwnerReference {
+                    kind: "Deployment".into(),
+                    name: "web".into(),
+                    uid: "dep-uid-1".into(),
+                }],
+            },
+        };
+        let owned_pod = K8sPod {
+            metadata: K8sObjectMeta {
+                uid: "pod-uid-1".into(),
+                name: "web-7d4b-abc".into(),
+                namespace: "default".into(),
+                owner_references: vec![K8sOwnerReference {
+                    kind: "ReplicaSet".into(),
+                    name: "web-7d4b".into(),
+                    uid: "rs-uid-1".into(),
+                }],
+            },
+            spec: K8sPodSpec {
+                containers: vec![K8sContainerSpec {
+                    name: "app".into(),
+                }],
+            },
+            status: K8sPodStatus::default(),
+        };
+        // 同前缀名称但无 ownerReference，绝不能误归属到 web Deployment
+        let lookalike_pod = K8sPod {
+            metadata: K8sObjectMeta {
+                uid: "pod-uid-2".into(),
+                name: "web-manual-debug".into(),
+                namespace: "default".into(),
+                owner_references: vec![],
+            },
+            spec: K8sPodSpec {
+                containers: vec![K8sContainerSpec {
+                    name: "sh".into(),
+                }],
+            },
+            status: K8sPodStatus::default(),
+        };
+
+        let snap = resolve_ownership(
+            "ctx",
+            "default",
+            ResourceLoadState::Loaded(vec![deploy.clone()]),
+            ResourceLoadState::Loaded(vec![]),
+            ResourceLoadState::Loaded(vec![]),
+            ResourceLoadState::Loaded(vec![rs]),
+            ResourceLoadState::Loaded(vec![owned_pod.clone(), lookalike_pod.clone()]),
+        );
+
+        let ResourceLoadState::Loaded(deploys) = snap.deployments else {
+            panic!("expected deployments loaded");
+        };
+        assert_eq!(deploys[0].pods.len(), 1);
+        assert_eq!(deploys[0].pods[0].name, "web-7d4b-abc");
+        assert_eq!(snap.standalone_pods.len(), 1);
+        assert_eq!(snap.standalone_pods[0].name, "web-manual-debug");
+
+        // ReplicaSet 403 降级测试：仍保留 all_pods 与 standalone_pods，并提示无法按 Deployment 聚合
+        let degraded = resolve_ownership(
+            "ctx",
+            "default",
+            ResourceLoadState::Loaded(vec![deploy]),
+            ResourceLoadState::Loaded(vec![]),
+            ResourceLoadState::Loaded(vec![]),
+            ResourceLoadState::Forbidden("forbidden".into()),
+            ResourceLoadState::Loaded(vec![owned_pod, lookalike_pod]),
+        );
+        assert!(degraded.replicasets_forbidden);
+        assert_eq!(degraded.all_pods.len(), 2);
+        assert_eq!(degraded.standalone_pods.len(), 2);
+        assert!(degraded.warnings.iter().any(|w| w.contains("ReplicaSet")));
+    }
+}

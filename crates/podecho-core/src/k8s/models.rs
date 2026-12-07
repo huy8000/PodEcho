@@ -1,0 +1,270 @@
+use serde::{Deserialize, Serialize};
+
+use crate::kubectl::error::KubectlError;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubeContext {
+    pub name: String,
+    pub cluster: String,
+    pub user: String,
+    pub default_namespace: Option<String>,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamespaceListResult {
+    pub namespaces: Vec<String>,
+    pub restricted: bool,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "status", content = "data", rename_all = "snake_case")]
+pub enum ResourceLoadState<T> {
+    Loaded(T),
+    Forbidden(String),
+    Error(KubectlError),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerInfo {
+    pub name: String,
+    pub ready: bool,
+    pub restart_count: u32,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodItem {
+    pub uid: String,
+    pub name: String,
+    pub namespace: String,
+    pub phase: String,
+    pub ready_containers: u32,
+    pub total_containers: u32,
+    pub restart_count: u32,
+    pub containers: Vec<ContainerInfo>,
+    pub owner_kind: Option<WorkloadKind>,
+    pub owner_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub enum WorkloadKind {
+    Deployment,
+    StatefulSet,
+    Job,
+    Pod,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkloadItem {
+    pub uid: String,
+    pub kind: WorkloadKind,
+    pub name: String,
+    pub namespace: String,
+    pub desired_replicas: u32,
+    pub ready_replicas: u32,
+    pub pods: Vec<PodItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamespaceResourcesSnapshot {
+    pub context: String,
+    pub namespace: String,
+    pub deployments: ResourceLoadState<Vec<WorkloadItem>>,
+    pub statefulsets: ResourceLoadState<Vec<WorkloadItem>>,
+    pub jobs: ResourceLoadState<Vec<WorkloadItem>>,
+    pub pods_state: ResourceLoadState<Vec<PodItem>>,
+    pub replicasets_forbidden: bool,
+    pub standalone_pods: Vec<PodItem>,
+    pub all_pods: Vec<PodItem>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogEntryKind {
+    Stdout,
+    SystemInfo,
+    SystemDisconnect,
+    RestartBoundary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub id: u64,
+    pub timestamp: Option<String>,
+    pub pod_name: String,
+    pub container_name: String,
+    pub message: String,
+    pub kind: LogEntryKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamStatus {
+    Connecting,
+    Streaming,
+    Disconnected,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum LogStreamEvent {
+    Reset {
+        #[serde(rename = "sessionId")]
+        session_id: u64,
+    },
+    Batch {
+        #[serde(rename = "sessionId")]
+        session_id: u64,
+        entries: Vec<LogEntry>,
+        #[serde(rename = "droppedCount")]
+        dropped_count: u64,
+    },
+    StatusChanged {
+        #[serde(rename = "sessionId")]
+        session_id: u64,
+        status: StreamStatus,
+        reason: Option<String>,
+        error: Option<KubectlError>,
+    },
+}
+
+// --- 内部 kubectl JSON 解码辅助结构 ---
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct K8sList<T> {
+    #[serde(default = "Vec::new")]
+    pub items: Vec<T>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sOwnerReference {
+    pub kind: String,
+    pub name: String,
+    pub uid: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sObjectMeta {
+    pub uid: String,
+    pub name: String,
+    #[serde(default)]
+    pub namespace: String,
+    #[serde(default)]
+    pub owner_references: Vec<K8sOwnerReference>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sDeployment {
+    pub metadata: K8sObjectMeta,
+    #[serde(default)]
+    pub spec: K8sWorkloadSpec,
+    #[serde(default)]
+    pub status: K8sWorkloadStatus,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sStatefulSet {
+    pub metadata: K8sObjectMeta,
+    #[serde(default)]
+    pub spec: K8sWorkloadSpec,
+    #[serde(default)]
+    pub status: K8sWorkloadStatus,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sJob {
+    pub metadata: K8sObjectMeta,
+    #[serde(default)]
+    pub spec: K8sJobSpec,
+    #[serde(default)]
+    pub status: K8sJobStatus,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sReplicaSet {
+    pub metadata: K8sObjectMeta,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sWorkloadSpec {
+    pub replicas: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sWorkloadStatus {
+    pub ready_replicas: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sJobSpec {
+    pub completions: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sJobStatus {
+    pub succeeded: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sPod {
+    pub metadata: K8sObjectMeta,
+    #[serde(default)]
+    pub spec: K8sPodSpec,
+    #[serde(default)]
+    pub status: K8sPodStatus,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sPodSpec {
+    #[serde(default)]
+    pub containers: Vec<K8sContainerSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sContainerSpec {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sPodStatus {
+    pub phase: Option<String>,
+    #[serde(default)]
+    pub container_statuses: Vec<K8sContainerStatus>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sContainerStatus {
+    pub name: String,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub restart_count: u32,
+    pub state: Option<serde_json::Value>,
+}

@@ -1,0 +1,45 @@
+mod commands;
+mod menu;
+
+use commands::AppState;
+use tauri::{Emitter, Manager, RunEvent};
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .manage(AppState::new())
+        .setup(|app| {
+            let app_menu = menu::build_app_menu(app.handle())?;
+            app.set_menu(app_menu)?;
+            app.on_menu_event(|app_handle, event| {
+                if event.id() == "quick_find" {
+                    let _ = app_handle.emit("podecho://quick-find", ());
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::check_environment,
+            commands::set_kubectl_path,
+            commands::get_preferences,
+            commands::save_last_selection,
+            commands::add_custom_namespace,
+            commands::list_contexts,
+            commands::list_namespaces,
+            commands::list_resources,
+            commands::start_log_stream,
+            commands::stop_log_stream,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building PodEcho");
+
+    app.run(|app_handle, event| {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            let state = app_handle.state::<AppState>();
+            let manager = state.stream_manager.clone();
+            tauri::async_runtime::block_on(async move {
+                manager.stop().await;
+            });
+        }
+    });
+}

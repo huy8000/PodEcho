@@ -1,0 +1,170 @@
+export type KubectlError =
+  | { kind: "kubectl_not_found"; searched_paths: string[] }
+  | { kind: "credential_plugin_missing"; plugin: string; detail: string }
+  | { kind: "network_unreachable"; detail: string }
+  | { kind: "auth_failed"; detail: string }
+  | { kind: "permission_denied"; resource: string; verb: string; detail: string }
+  | { kind: "not_found"; resource: string; detail: string }
+  | { kind: "previous_log_unavailable"; reason: string }
+  | { kind: "command_failed"; exit_code: number | null; detail: string };
+
+export interface EnvironmentStatus {
+  ok: boolean;
+  kubectlPath: string | null;
+  kubectlVersion: string | null;
+  searchedPaths: string[];
+  shellEnvLoaded: boolean;
+  error: KubectlError | null;
+}
+
+export interface AppPreferences {
+  lastContext: string | null;
+  lastNamespaceByContext: Record<string, string>;
+  customNamespacesByContext: Record<string, string[]>;
+  customKubectlPath: string | null;
+}
+
+export interface KubeContext {
+  name: string;
+  cluster: string;
+  user: string;
+  defaultNamespace: string | null;
+  isCurrent: boolean;
+}
+
+export interface NamespaceListResult {
+  namespaces: string[];
+  restricted: boolean;
+  warning: string | null;
+}
+
+export type ResourceLoadState<T> =
+  | { status: "loaded"; data: T }
+  | { status: "forbidden"; data: string }
+  | { status: "error"; data: KubectlError };
+
+export interface ContainerInfo {
+  name: string;
+  ready: boolean;
+  restartCount: number;
+  state: string;
+}
+
+export type WorkloadKind = "Deployment" | "StatefulSet" | "Job" | "Pod";
+
+export interface PodItem {
+  uid: string;
+  name: string;
+  namespace: string;
+  phase: string;
+  readyContainers: number;
+  totalContainers: number;
+  restartCount: number;
+  containers: ContainerInfo[];
+  ownerKind: WorkloadKind | null;
+  ownerName: string | null;
+}
+
+export interface WorkloadItem {
+  uid: string;
+  kind: WorkloadKind;
+  name: string;
+  namespace: string;
+  desiredReplicas: number;
+  readyReplicas: number;
+  pods: PodItem[];
+}
+
+export interface NamespaceResourcesSnapshot {
+  context: string;
+  namespace: string;
+  deployments: ResourceLoadState<WorkloadItem[]>;
+  statefulsets: ResourceLoadState<WorkloadItem[]>;
+  jobs: ResourceLoadState<WorkloadItem[]>;
+  podsState: ResourceLoadState<PodItem[]>;
+  replicasetsForbidden: boolean;
+  standalonePods: PodItem[];
+  allPods: PodItem[];
+  warnings: string[];
+}
+
+export type LogEntryKind =
+  | "stdout"
+  | "system_info"
+  | "system_disconnect"
+  | "restart_boundary";
+
+export interface LogEntry {
+  id: number;
+  timestamp: string | null;
+  podName: string;
+  containerName: string;
+  message: string;
+  kind: LogEntryKind;
+}
+
+export type StreamStatus = "connecting" | "streaming" | "disconnected" | "stopped";
+
+export type LogStreamEvent =
+  | { type: "reset"; sessionId: number }
+  | { type: "batch"; sessionId: number; entries: LogEntry[]; droppedCount: number }
+  | {
+      type: "statusChanged";
+      sessionId: number;
+      status: StreamStatus;
+      reason: string | null;
+      error: KubectlError | null;
+    };
+
+export interface SelectedTarget {
+  kind: WorkloadKind;
+  name: string;
+  pods: PodItem[];
+  selectedPodName: string;
+  selectedContainerName: string;
+}
+
+export function formatKubectlError(err: KubectlError): { title: string; detail: string } {
+  switch (err.kind) {
+    case "kubectl_not_found":
+      return {
+        title: "未找到 kubectl 命令",
+        detail: `已搜索路径：${err.searched_paths.slice(0, 6).join("、")}。请安装 kubectl 或在下方手动指定路径。`,
+      };
+    case "credential_plugin_missing":
+      return {
+        title: `找不到登录凭据插件：${err.plugin}`,
+        detail: `请检查本机命令路径（PATH）或凭据登录状态。原始信息：${err.detail}`,
+      };
+    case "network_unreachable":
+      return {
+        title: "无法连接到远程集群",
+        detail: `网络不可达、VPN 未连接或请求超时。${err.detail}`,
+      };
+    case "auth_failed":
+      return {
+        title: "集群认证失败",
+        detail: `凭据可能已过期，请在本机终端重新登录后重试。${err.detail}`,
+      };
+    case "permission_denied":
+      return {
+        title: `权限不足（403）：无权 ${err.verb} ${err.resource}`,
+        detail: err.detail,
+      };
+    case "not_found":
+      return {
+        title: `目标不存在（404）：${err.resource}`,
+        detail: err.detail,
+      };
+    case "previous_log_unavailable":
+      return {
+        title: "无法获取上一次运行日志",
+        detail: err.reason,
+      };
+    case "command_failed":
+      return {
+        title: `kubectl 执行失败${err.exit_code !== null ? ` (退出码 ${err.exit_code})` : ""}`,
+        detail: err.detail,
+      };
+  }
+}
