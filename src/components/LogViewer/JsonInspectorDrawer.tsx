@@ -6,6 +6,7 @@ interface FlattenedField {
   path: string;
   displayValue: string;
   rawScalar: string;
+  valueType: "string" | "number" | "boolean" | "null";
 }
 
 function flattenJson(
@@ -15,17 +16,26 @@ function flattenJson(
 ): FlattenedField[] {
   if (val === null || typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
     const scalar = val === null ? "null" : String(val);
+    const valueType =
+      val === null
+        ? "null"
+        : typeof val === "string"
+          ? "string"
+          : typeof val === "number"
+            ? "number"
+            : "boolean";
     out.push({
       path: prefix || "(root)",
       displayValue: typeof val === "string" ? `"${val}"` : scalar,
       rawScalar: scalar,
+      valueType,
     });
     return out;
   }
 
   if (Array.isArray(val)) {
     if (val.length === 0) {
-      out.push({ path: prefix, displayValue: "[]", rawScalar: "[]" });
+      out.push({ path: prefix, displayValue: "[]", rawScalar: "[]", valueType: "null" });
       return out;
     }
     val.forEach((item, idx) => {
@@ -37,7 +47,7 @@ function flattenJson(
   if (typeof val === "object") {
     const entries = Object.entries(val as Record<string, unknown>);
     if (entries.length === 0 && prefix) {
-      out.push({ path: prefix, displayValue: "{}", rawScalar: "{}" });
+      out.push({ path: prefix, displayValue: "{}", rawScalar: "{}", valueType: "null" });
       return out;
     }
     for (const [k, v] of entries) {
@@ -197,7 +207,17 @@ export function JsonInspectorDrawer() {
                       </button>
                     </div>
                   </div>
-                  <div className="font-mono-log mt-0.5 break-all text-[11px] text-[var(--text-primary)]">
+                  <div
+                    className={`font-mono-log mt-0.5 break-all text-[11px] ${
+                      f.valueType === "number"
+                        ? "text-sky-600 dark:text-sky-400"
+                        : f.valueType === "boolean"
+                          ? "text-violet-600 dark:text-violet-400"
+                          : f.valueType === "null"
+                            ? "text-[var(--text-muted)]"
+                            : "text-[var(--text-primary)]"
+                    }`}
+                  >
                     {f.displayValue}
                   </div>
                 </div>

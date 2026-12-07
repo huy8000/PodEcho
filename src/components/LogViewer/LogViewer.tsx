@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  Activity,
   ArrowDown,
-  ArrowRightLeft,
   Ban,
+  Box,
   Braces,
   ChevronDown,
   ChevronUp,
@@ -17,7 +18,6 @@ import {
   RotateCw,
   Search,
   Star,
-  Terminal,
   WifiOff,
   WrapText,
   X,
@@ -35,10 +35,11 @@ import {
 import { RolloutConfirmDialog } from "../Inspector/RolloutConfirmDialog";
 import { RolloutStatusBanner } from "../Inspector/RolloutStatusBanner";
 import { StatusEventsPanel } from "../Inspector/StatusEventsPanel";
+import { TabBar } from "../TabBar/TabBar";
+import { BrandIcon } from "../ui/BrandIcon";
+import { SelectMenu } from "../ui/SelectMenu";
 import { ContextWindowDialog } from "./ContextWindowDialog";
 import { JsonInspectorDrawer } from "./JsonInspectorDrawer";
-import { PortForwardPopover } from "./PortForwardPopover";
-import { TabBar } from "../TabBar/TabBar";
 
 const POD_BADGE_COLORS = [
   "text-sky-600 dark:text-sky-400",
@@ -164,6 +165,7 @@ export function LogViewer() {
     selectedContext,
     selectedNamespace,
     selectedTarget,
+    resources,
     tabs,
     activeTabId,
     tabRestoreScrollNonce,
@@ -188,15 +190,15 @@ export function LogViewer() {
     selectionAnchorId,
     selectionFocusId,
     copyToast,
+    inspectorOpen,
     restartPermission,
     checkingRestartPermission,
     forceShowLogSource,
     pinnedTargets,
-    portForwards,
-    portForwardOpen,
     togglePinTarget,
-    setPortForwardOpen,
+    toggleInspector,
     refreshResources,
+    openTargetLogs,
     switchPodOrContainer,
     setPreviousMode,
     reconnectStream,
@@ -301,6 +303,36 @@ export function LogViewer() {
     return pod ? pod.containers.map((c) => c.name) : [];
   }, [selectedTarget]);
 
+  const podSelectOptions = useMemo(() => {
+    if (!selectedTarget) return [];
+    const opts = [
+      {
+        value: ALL_PODS_SCOPE,
+        label: `全部副本 (${selectedTarget.pods.length})`,
+      },
+      ...selectedTarget.pods.map((p) => ({
+        value: p.name,
+        label: p.name,
+        hint: `${p.readyContainers}/${p.totalContainers}`,
+      })),
+    ];
+    return opts;
+  }, [selectedTarget]);
+
+  const containerSelectOptions = useMemo(() => {
+    const opts = containerOptions.map((c) => ({ value: c, label: c }));
+    if (containerOptions.length > 1) {
+      return [
+        {
+          value: ALL_CONTAINERS_SCOPE,
+          label: `全部容器 (${containerOptions.length})`,
+        },
+        ...opts,
+      ];
+    }
+    return opts;
+  }, [containerOptions]);
+
   const selectionRange = useMemo(() => {
     if (selectionAnchorId === null || selectionFocusId === null) return null;
     return {
@@ -334,7 +366,6 @@ export function LogViewer() {
     }
   }, [following, visibleLogs.length, onlyMatching, fieldFilter, virtualizer]);
 
-  // 切换标签页后恢复该 Tab 的滚动位置
   useEffect(() => {
     const activeTab = tabs.find((t) => t.id === activeTabId);
     if (!activeTab || activeTab.following || activeTab.scrollTop <= 0) {
@@ -378,7 +409,6 @@ export function LogViewer() {
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [opsMenuOpen, excludePopoverOpen]);
 
-  // 监听聚焦搜索框与全局 ⌘G / ⌘A / ⌘C 交互
   useEffect(() => {
     const onFocusSearch = () => {
       searchInputRef.current?.focus();
@@ -419,7 +449,12 @@ export function LogViewer() {
           e.preventDefault();
           void copySelectedLogs();
         }
-      } else if (e.key === "Escape" && !inInput && selectionRange && !inspectedLogEntry) {
+      } else if (
+        e.key === "Escape" &&
+        !inInput &&
+        selectionRange &&
+        !inspectedLogEntry
+      ) {
         clearSelection();
       }
     };
@@ -446,7 +481,6 @@ export function LogViewer() {
     virtualizer,
   ]);
 
-  // 拖拽行号槽自动滚屏连选
   useEffect(() => {
     const onMouseUp = () => {
       draggingRef.current = false;
@@ -498,49 +532,103 @@ export function LogViewer() {
     setNewExcludeInput("");
   };
 
+  const quickDeployments = useMemo(() => {
+    if (!resources || resources.deployments.status !== "loaded") return [];
+    return resources.deployments.data.filter((d) => d.pods.length > 0).slice(0, 4);
+  }, [resources]);
+
   if (connectionError && !selectedTarget) {
     const formatted = formatKubectlError(connectionError);
     return (
-      <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-        <WifiOff className="h-9 w-9 text-[var(--status-danger)]" />
-        <h2 className="mt-3 text-base font-semibold text-[var(--text-primary)]">
-          {formatted.title}
-        </h2>
-        <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">
-          {formatted.detail}
-        </p>
+      <div className="flex flex-1 flex-col bg-[var(--bg-window)]">
+        <TabBar getScrollTop={() => lastScrollTopRef.current} />
+        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--status-danger)]">
+            <WifiOff className="h-6 w-6" />
+          </div>
+          <h2 className="mt-4 text-base font-semibold text-[var(--text-primary)]">
+            {formatted.title}
+          </h2>
+          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">
+            {formatted.detail}
+          </p>
+        </div>
       </div>
     );
   }
 
   if (!selectedTarget) {
     return (
-      <div className="flex flex-1 flex-col">
+      <div className="flex flex-1 flex-col bg-[var(--bg-window)]">
         <TabBar getScrollTop={() => lastScrollTopRef.current} />
-        <div className="flex h-10 items-center border-b border-[var(--border-subtle)] px-4 text-xs text-[var(--text-secondary)]">
-          <span>
-            {selectedContext || "未选择集群"} / {selectedNamespace || "-"}
-          </span>
-        </div>
+
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <Terminal className="h-9 w-9 text-[var(--text-muted)] opacity-60" />
-          <p className="mt-3 text-sm font-medium text-[var(--text-primary)]">
-            按{" "}
-            <kbd className="rounded border border-[var(--border-strong)] px-1.5 py-0.5 text-xs">
-              ⌘K
-            </kbd>{" "}
-            快速查找服务或 Pod
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-accent)] shadow-sm">
+            <BrandIcon className="h-7 w-7" />
+          </div>
+          <h2 className="mt-4 text-base font-semibold tracking-tight text-[var(--text-primary)]">
+            {selectedContext
+              ? `${selectedContext} / ${selectedNamespace || "-"}`
+              : "欢迎使用 PodEcho"}
+          </h2>
+          <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--text-secondary)]">
+            按快捷键快速直达任意服务日志，或从左侧导航栏点选工作负载与 Pod
           </p>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            也可以从左侧导航栏直接点击任意工作负载或 Pod 打开实时日志流
-          </p>
+
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
-            className="mt-4 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="mt-5 inline-flex items-center gap-2 rounded-full bg-[var(--text-accent)] px-4 py-2 text-xs font-medium text-white shadow-sm transition hover:opacity-90"
           >
-            打开快速搜索 (⌘K)
+            <Search className="h-3.5 w-3.5" />
+            <span>快速查找服务或 Pod</span>
+            <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px]">
+              ⌘K
+            </span>
           </button>
+
+          {quickDeployments.length > 0 && (
+            <div className="mt-6 flex max-w-lg flex-wrap justify-center gap-1.5">
+              {quickDeployments.map((dep) => (
+                <button
+                  key={dep.uid}
+                  type="button"
+                  onClick={() =>
+                    void openTargetLogs({
+                      uid: dep.uid,
+                      kind: dep.kind,
+                      name: dep.name,
+                      pods: dep.pods,
+                      relatedUids: dep.relatedUids,
+                      desiredReplicas: dep.desiredReplicas,
+                      readyReplicas: dep.readyReplicas,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />
+                  <span>{dep.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-8 grid grid-cols-2 gap-2 text-left sm:grid-cols-4">
+            {[
+              { kbd: "⌘K", desc: "快速搜索服务" },
+              { kbd: "⌘T", desc: "新建标签页" },
+              { kbd: "⌘B", desc: "折叠/展开侧栏" },
+              { kbd: "⌘F", desc: "搜索当前日志" },
+            ].map((item) => (
+              <div
+                key={item.kbd}
+                className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11px]"
+              >
+                <span className="kbd-chip">{item.kbd}</span>
+                <span className="text-[var(--text-secondary)]">{item.desc}</span>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -556,21 +644,30 @@ export function LogViewer() {
       p.kind === selectedTarget.kind &&
       p.name === selectedTarget.name,
   );
-  const activeForwardCount = portForwards.filter(
-    (f) => f.status === "active",
+
+  const totalRestarts = selectedTarget.pods.reduce(
+    (sum, p) => sum + p.restartCount,
+    0,
+  );
+  const readyPodsCount = selectedTarget.pods.filter(
+    (p) => p.totalContainers > 0 && p.readyContainers === p.totalContainers,
   ).length;
+  const desiredCount =
+    selectedTarget.desiredReplicas ?? selectedTarget.pods.length;
+  const readyCount = selectedTarget.readyReplicas ?? readyPodsCount;
+  const hasHealthWarning = readyCount < desiredCount || totalRestarts > 0;
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
+    <div className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-window)]">
       <TabBar getScrollTop={() => lastScrollTopRef.current} />
 
-      {/* 头部：目标、Pod/容器范围、实时/上次日志切换、独立操作菜单 */}
-      <header className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4">
+      {/* 极简对象上下文顶栏 */}
+      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4">
         <div className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="truncate text-[var(--text-secondary)]">
+          <span className="truncate text-[var(--text-muted)]">
             {selectedContext} / {selectedNamespace}
           </span>
-          <span className="text-[var(--text-muted)]">/</span>
+          <span className="text-[var(--border-strong)]">/</span>
           <span className="truncate font-semibold text-[var(--text-primary)]">
             {selectedTarget.kind} {selectedTarget.name}
           </span>
@@ -584,10 +681,10 @@ export function LogViewer() {
                 name: selectedTarget.name,
               })
             }
-            className={`shrink-0 rounded p-0.5 transition ${
+            className={`shrink-0 rounded-md p-1 transition ${
               isPinned
                 ? "text-amber-500"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
             title={isPinned ? "取消星标置顶" : "星标置顶此服务"}
           >
@@ -597,57 +694,41 @@ export function LogViewer() {
 
         <div className="flex shrink-0 items-center gap-2">
           {selectedTarget.pods.length > 1 && (
-            <select
+            <SelectMenu
+              variant="pill"
+              align="right"
+              icon={<Box className="h-3 w-3" />}
               value={selectedTarget.selectedPodName}
-              onChange={(e) => void switchPodOrContainer(e.target.value)}
-              className="max-w-[190px] rounded border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none"
+              options={podSelectOptions}
+              onChange={(val) => void switchPodOrContainer(val)}
+              className="max-w-[190px]"
               title="选择观察的副本范围"
-            >
-              <option value={ALL_PODS_SCOPE}>
-                全部副本 ({selectedTarget.pods.length})
-              </option>
-              {selectedTarget.pods.map((p) => (
-                <option key={p.uid} value={p.name}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+            />
           )}
 
           {containerOptions.length > 0 && (
-            <select
+            <SelectMenu
+              variant="pill"
+              align="right"
               value={selectedTarget.selectedContainerName}
-              onChange={(e) =>
-                void switchPodOrContainer(
-                  selectedTarget.selectedPodName,
-                  e.target.value,
-                )
+              options={containerSelectOptions}
+              onChange={(val) =>
+                void switchPodOrContainer(selectedTarget.selectedPodName, val)
               }
-              className="max-w-[140px] rounded border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none"
+              className="max-w-[140px]"
               title="选择容器"
-            >
-              {containerOptions.length > 1 && (
-                <option value={ALL_CONTAINERS_SCOPE}>
-                  全部容器 ({containerOptions.length})
-                </option>
-              )}
-              {containerOptions.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+            />
           )}
 
-          {/* 实时 / 上次运行日志切换 */}
-          <div className="flex overflow-hidden rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] text-[11px]">
+          {/* 实时 / 上次运行分段胶囊 */}
+          <div className="flex h-7 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
             <button
               type="button"
               onClick={() => void setPreviousMode(false)}
-              className={`px-2 py-1 transition ${
+              className={`rounded-full px-2.5 py-0.5 transition ${
                 !selectedTarget.previousMode
-                  ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
               实时
@@ -655,10 +736,10 @@ export function LogViewer() {
             <button
               type="button"
               onClick={() => void setPreviousMode(true)}
-              className={`border-l border-[var(--border-strong)] px-2 py-1 transition ${
+              className={`rounded-full px-2.5 py-0.5 transition ${
                 selectedTarget.previousMode
-                  ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
               title="查看容器重启前的上一次运行日志 (--previous)"
             >
@@ -666,51 +747,50 @@ export function LogViewer() {
             </button>
           </div>
 
-          <StreamStatusBadge status={streamStatus} />
+          {/* 零占高状态/事件/版本抽屉触发胶囊 */}
+          <button
+            type="button"
+            onClick={toggleInspector}
+            className={`flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] transition ${
+              inspectorOpen
+                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                : hasHealthWarning
+                  ? "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--status-warn)] hover:bg-[var(--bg-hover)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            }`}
+            title="展开状态、事件与版本运行信息"
+          >
+            <Activity className="h-3 w-3" />
+            <span className="font-mono-log">
+              {readyCount}/{desiredCount}
+            </span>
+            {totalRestarts > 0 && (
+              <span className="text-[10px]">· {totalRestarts}次重启</span>
+            )}
+          </button>
 
-          {/* 端口转发浮层入口 */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setPortForwardOpen(!portForwardOpen)}
-              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition ${
-                activeForwardCount > 0
-                  ? "border-[var(--status-ok)] bg-[var(--bg-window)] text-[var(--status-ok)]"
-                  : portForwardOpen
-                    ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                    : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              }`}
-              title="本地端口转发 (127.0.0.1)"
-            >
-              <ArrowRightLeft className="h-3.5 w-3.5" />
-              <span>
-                转发{activeForwardCount > 0 ? ` · ${activeForwardCount}` : ""}
-              </span>
-            </button>
-            <PortForwardPopover />
-          </div>
+          <StreamStatusBadge status={streamStatus} />
 
           {/* 独立操作菜单（与日志工具栏物理隔离） */}
           <div ref={menuRef} className="relative">
             <button
               type="button"
               onClick={() => setOpsMenuOpen((v) => !v)}
-              className="flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               title="资源操作菜单"
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
-              <span>操作</span>
             </button>
 
             {opsMenuOpen && (
-              <div className="absolute right-0 top-full z-30 mt-1.5 w-64 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-lg">
+              <div className="glass-panel absolute right-0 top-full z-40 mt-1.5 w-64 rounded-xl border border-[var(--border-strong)] p-1.5">
                 <button
                   type="button"
                   onClick={() => {
                     setOpsMenuOpen(false);
                     void refreshResources();
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
                 >
                   <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   <span>刷新当前命名空间状态</span>
@@ -729,7 +809,7 @@ export function LogViewer() {
                         setOpsMenuOpen(false);
                         setRolloutConfirmOpen(true);
                       }}
-                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:hover:bg-transparent"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--status-danger)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:hover:bg-transparent"
                     >
                       <RotateCw className="h-3.5 w-3.5 shrink-0" />
                       <span>
@@ -759,20 +839,20 @@ export function LogViewer() {
       <RolloutConfirmDialog />
       <ContextWindowDialog />
 
-      {/* 可展开状态与事件面板 */}
+      {/* 按需展开的状态/事件/运行信息抽屉 */}
       <StatusEventsPanel />
 
-      {/* 紧凑单行日志工具栏 */}
+      {/* 极简一体化工具栏 */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs">
         <div className="flex shrink-0 items-center gap-1.5">
           {!selectedTarget.previousMode && (
             <button
               type="button"
               onClick={() => setFollowing(!following)}
-              className={`flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+              className={`flex h-7 items-center gap-1.5 rounded-lg border px-2.5 transition ${
                 following
-                  ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                  : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  ? "border-[var(--text-accent)] bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
               }`}
             >
               {following ? (
@@ -789,54 +869,33 @@ export function LogViewer() {
             </button>
           )}
 
-          {!selectedTarget.previousMode && !following && (
-            <button
-              type="button"
-              onClick={() => {
-                jumpToBottom();
-                if (visibleLogs.length > 0) {
-                  virtualizer.scrollToIndex(visibleLogs.length - 1, {
-                    align: "end",
-                  });
-                }
-              }}
-              className="flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            >
-              <ArrowDown className="h-3 w-3" />
-              <span>
-                跳底{unreadWhilePaused > 0 ? ` (+${unreadWhilePaused})` : ""}
-              </span>
-            </button>
-          )}
-
           {streamStatus === "disconnected" && (
             <button
               type="button"
               onClick={() => void reconnectStream()}
-              className="flex items-center gap-1 rounded-md bg-[var(--status-danger)] px-2 py-1 font-medium text-white hover:opacity-90"
+              className="flex h-7 items-center gap-1 rounded-lg bg-[var(--status-danger)] px-2.5 font-medium text-white transition hover:opacity-90"
             >
               <RefreshCw className="h-3 w-3" />
               <span>重连</span>
             </button>
           )}
 
-          {/* 快捷级别过滤 */}
-          <div className="flex overflow-hidden rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] text-[11px]">
+          <div className="flex h-7 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] p-0.5 text-[11px]">
             {(
               [
                 { id: "all", label: "全部" },
                 { id: "warn_and_above", label: "WARN+" },
                 { id: "error_only", label: "ERROR" },
               ] as const
-            ).map((opt, idx) => (
+            ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => setLevelFilter(opt.id)}
-                className={`px-2 py-1 transition ${idx > 0 ? "border-l border-[var(--border-strong)]" : ""} ${
+                className={`rounded-md px-2 py-0.5 transition ${
                   levelFilter === opt.id
-                    ? "bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 {opt.label}
@@ -845,10 +904,10 @@ export function LogViewer() {
           </div>
         </div>
 
-        {/* 中间：搜索、匹配跳转、仅匹配与排除噪音 */}
-        <div className="flex min-w-0 flex-1 items-center justify-center gap-1">
-          <div className="relative flex w-56 max-w-full items-center">
-            <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
+        {/* 一体化搜索药丸 */}
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
+          <div className="flex h-7 w-[340px] max-w-full items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] pl-2.5 pr-1 transition focus-within:border-[var(--text-accent)]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <input
               ref={searchInputRef}
               type="text"
@@ -860,68 +919,67 @@ export function LogViewer() {
                   stepMatch(e.shiftKey ? -1 : 1);
                 }
               }}
-              placeholder="搜索 (⌘F)..."
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] py-1 pl-7 pr-6 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
+              placeholder="搜索日志 (⌘F)..."
+              className="min-w-0 flex-1 bg-transparent px-2 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
-                className="absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                className="rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 title="清除搜索"
               >
                 <X className="h-3 w-3" />
               </button>
             )}
+            {trimmedQuery && (
+              <span className="font-mono-log px-1.5 text-[10px] text-[var(--text-secondary)]">
+                {matchedRowIndices.length === 0
+                  ? "0/0"
+                  : `${safeMatchIndex + 1}/${matchedRowIndices.length}`}
+              </span>
+            )}
+            <div className="flex items-center border-l border-[var(--border-subtle)] pl-1">
+              <button
+                type="button"
+                onClick={toggleCaseSensitive}
+                className={`rounded px-1 py-0.5 font-mono-log text-[10px] transition ${
+                  searchCaseSensitive
+                    ? "bg-[var(--bg-selected)] font-semibold text-[var(--text-accent)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+                title="区分大小写"
+              >
+                Aa
+              </button>
+              <button
+                type="button"
+                disabled={matchedRowIndices.length === 0}
+                onClick={() => stepMatch(-1)}
+                className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                title="上一个匹配 (⇧⌘G)"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={matchedRowIndices.length === 0}
+                onClick={() => stepMatch(1)}
+                className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                title="下一个匹配 (⌘G)"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           <button
             type="button"
-            onClick={toggleCaseSensitive}
-            className={`rounded border px-1.5 py-1 font-mono-log text-[11px] transition ${
-              searchCaseSensitive
-                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-            }`}
-            title="区分大小写"
-          >
-            Aa
-          </button>
-
-          {trimmedQuery && (
-            <span className="min-w-[40px] text-center text-[11px] text-[var(--text-secondary)]">
-              {matchedRowIndices.length === 0
-                ? "0/0"
-                : `${safeMatchIndex + 1}/${matchedRowIndices.length}`}
-            </span>
-          )}
-
-          <button
-            type="button"
-            disabled={matchedRowIndices.length === 0}
-            onClick={() => stepMatch(-1)}
-            className="rounded border border-[var(--border-strong)] bg-[var(--bg-window)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-            title="上一个匹配 (⇧⌘G)"
-          >
-            <ChevronUp className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={matchedRowIndices.length === 0}
-            onClick={() => stepMatch(1)}
-            className="rounded border border-[var(--border-strong)] bg-[var(--bg-window)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-            title="下一个匹配 (⌘G)"
-          >
-            <ChevronDown className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
             onClick={toggleOnlyMatching}
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+            className={`flex h-7 items-center gap-1 rounded-full border px-2.5 transition ${
               onlyMatching
-                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                ? "border-[var(--text-accent)] bg-[var(--bg-selected)] font-medium text-[var(--text-accent)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             }`}
             title="仅显示匹配行"
           >
@@ -934,19 +992,21 @@ export function LogViewer() {
             <button
               type="button"
               onClick={() => setExcludePopoverOpen((v) => !v)}
-              className={`flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+              className={`flex h-7 items-center gap-1 rounded-full border px-2.5 transition ${
                 excludeTerms.length > 0
-                  ? "border-[var(--status-warn)] bg-[var(--bg-selected)] text-[var(--status-warn)]"
-                  : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  ? "border-[var(--status-warn)] bg-[var(--bg-selected)] font-medium text-[var(--status-warn)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               }`}
               title="排除心跳等噪音日志（按服务记忆）"
             >
               <Ban className="h-3 w-3" />
-              <span>排除{excludeTerms.length > 0 ? ` (${excludeTerms.length})` : ""}</span>
+              <span>
+                排除{excludeTerms.length > 0 ? ` (${excludeTerms.length})` : ""}
+              </span>
             </button>
 
             {excludePopoverOpen && (
-              <div className="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 shadow-lg">
+              <div className="glass-panel absolute right-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-[var(--border-strong)] p-3">
                 <div className="text-xs font-medium text-[var(--text-primary)]">
                   排除噪音关键字（按服务自动记忆）
                 </div>
@@ -956,11 +1016,11 @@ export function LogViewer() {
                     value={newExcludeInput}
                     onChange={(e) => setNewExcludeInput(e.target.value)}
                     placeholder="如 /healthz 或 kube-probe"
-                    className="min-w-0 flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs outline-none focus:border-[var(--text-accent)]"
+                    className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs outline-none focus:border-[var(--text-accent)]"
                   />
                   <button
                     type="submit"
-                    className="rounded bg-[var(--text-accent)] px-2.5 py-1 text-xs text-white"
+                    className="rounded-lg bg-[var(--text-accent)] px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
                   >
                     添加
                   </button>
@@ -977,10 +1037,10 @@ export function LogViewer() {
                             ? removeExcludeTerm(term)
                             : addExcludeTerm(term))
                         }
-                        className={`rounded border px-1.5 py-0.5 text-[11px] transition ${
+                        className={`rounded-full border px-2 py-0.5 text-[11px] transition ${
                           active
                             ? "border-[var(--status-warn)] bg-[var(--bg-selected)] text-[var(--status-warn)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                         }`}
                       >
                         {active ? `✓ ${term}` : `+ ${term}`}
@@ -993,15 +1053,20 @@ export function LogViewer() {
           </div>
         </div>
 
-        {/* 右侧：排版切换与跨屏复制 */}
+        {/* 右侧：JSON 摘要 & 换行切换 & 提示 */}
         <div className="flex shrink-0 items-center gap-1.5">
+          {copyToast && (
+            <span className="rounded-full bg-[var(--bg-selected)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-ok)]">
+              {copyToast}
+            </span>
+          )}
           <button
             type="button"
             onClick={toggleStructuredJsonMode}
-            className={`rounded-md border p-1.5 transition ${
+            className={`flex h-7 w-7 items-center justify-center rounded-lg border transition ${
               structuredJsonMode
                 ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
             }`}
             title={
               structuredJsonMode
@@ -1015,32 +1080,14 @@ export function LogViewer() {
           <button
             type="button"
             onClick={toggleWrapLines}
-            className={`rounded-md border p-1.5 transition ${
+            className={`flex h-7 w-7 items-center justify-center rounded-lg border transition ${
               wrapLines
                 ? "border-[var(--text-accent)] bg-[var(--bg-selected)] text-[var(--text-accent)]"
-                : "border-[var(--border-strong)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-window)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
             }`}
             title={wrapLines ? "当前：自动换行（点击切为单行横滚）" : "当前：单行对齐"}
           >
             <WrapText className="h-3.5 w-3.5" />
-          </button>
-
-          {copyToast && (
-            <span className="text-[11px] font-medium text-[var(--status-ok)]">
-              {copyToast}
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={selectedLineCount === 0}
-            onClick={() => void copySelectedLogs()}
-            className="flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-            title="从缓冲区复制完整选中行 (⌘C)；行内局部选词可直接 ⌘C"
-          >
-            <Copy className="h-3 w-3" />
-            <span>
-              {selectedLineCount > 0 ? `复制 (${selectedLineCount})` : "复制"}
-            </span>
           </button>
         </div>
       </div>
@@ -1049,9 +1096,9 @@ export function LogViewer() {
       {hasActiveFilterBadges && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-window)] px-4 py-1 text-[11px]">
           {fieldFilter && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--text-accent)] bg-[var(--bg-selected)] px-2 py-0.5 text-[var(--text-accent)]">
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--text-accent)] bg-[var(--bg-selected)] px-2.5 py-0.5 text-[var(--text-accent)]">
               <span>
-                字段匹配：{fieldFilter.key} = {fieldFilter.value}
+                字段精确匹配：{fieldFilter.key} = {fieldFilter.value}
               </span>
               <button
                 type="button"
@@ -1066,7 +1113,7 @@ export function LogViewer() {
           {excludeTerms.map((term) => (
             <span
               key={term}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]"
             >
               <span>排除：{term}</span>
               <button
@@ -1095,17 +1142,17 @@ export function LogViewer() {
         </div>
       )}
 
-      {/* 主区域：虚拟日志列表 + 可选右侧 JSON 详情抽屉 */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      {/* 主区域：虚拟日志画布 + 悬浮 HUD + 右侧 JSON 详情抽屉 */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
           ref={scrollParentRef}
           onScroll={handleScroll}
-          className={`scroller font-mono-log relative flex-1 overflow-y-auto px-2 py-2 text-[12px] leading-[20px] ${
+          className={`scroller font-mono-log relative flex-1 overflow-y-auto px-3 py-2.5 text-[12px] leading-[22px] ${
             wrapLines ? "overflow-x-hidden" : "overflow-x-auto"
           }`}
         >
           {visibleLogs.length === 0 ? (
-            <div className="py-10 text-center font-sans text-xs text-[var(--text-muted)]">
+            <div className="py-12 text-center font-sans text-xs text-[var(--text-muted)]">
               {logs.length > 0
                 ? "当前过滤条件下无匹配日志"
                 : streamStatus === "connecting"
@@ -1139,7 +1186,7 @@ export function LogViewer() {
                         width: "100%",
                         transform: `translateY(${vRow.start}px)`,
                       }}
-                      className="my-1 flex items-center gap-3 rounded bg-[var(--bg-selected)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-accent)]"
+                      className="my-1.5 flex items-center gap-3 rounded-lg bg-[var(--bg-selected)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-accent)]"
                     >
                       <span className="h-px flex-1 bg-[var(--border-strong)]" />
                       <span className="shrink-0">{entry.message}</span>
@@ -1156,18 +1203,17 @@ export function LogViewer() {
                 const isFocusedMatch = vRow.index === focusedVisibleRowIndex;
                 const isInspected = inspectedLogEntry?.id === entry.id;
 
-                const levelRowStyle =
-                  isFocusedMatch
-                    ? "bg-[var(--bg-selected)] ring-1 ring-[var(--text-accent)]"
-                    : isSelected || isInspected
-                      ? "bg-[var(--bg-selected)]"
-                      : entry.kind === "system_disconnect"
-                        ? "bg-[var(--bg-sidebar)] text-[var(--status-danger)]"
-                        : entry.level === "error"
-                          ? "border-l-2 border-[var(--status-danger)] bg-[var(--bg-log-error)] hover:brightness-95"
-                          : entry.level === "warn"
-                            ? "border-l-2 border-[var(--status-warn)] bg-[var(--bg-log-warn)] hover:brightness-95"
-                            : "hover:bg-[var(--bg-hover)]";
+                const levelRowStyle = isFocusedMatch
+                  ? "bg-[var(--bg-selected)] ring-1 ring-[var(--text-accent)]"
+                  : isSelected || isInspected
+                    ? "bg-[var(--bg-selected)]"
+                    : entry.kind === "system_disconnect"
+                      ? "bg-[var(--bg-sidebar)] text-[var(--status-danger)]"
+                      : entry.level === "error"
+                        ? "border-l-2 border-[var(--status-danger)] bg-[var(--bg-log-error)] hover:brightness-95"
+                        : entry.level === "warn"
+                          ? "border-l-2 border-[var(--status-warn)] bg-[var(--bg-log-warn)] hover:brightness-95"
+                          : "hover:bg-[var(--bg-hover)]";
 
                 const showStructured =
                   structuredJsonMode && entry.isJson && entry.jsonSummary;
@@ -1193,7 +1239,7 @@ export function LogViewer() {
                       minWidth: "100%",
                       transform: `translateY(${vRow.start}px)`,
                     }}
-                    className={`group flex items-baseline gap-2 rounded px-1.5 py-0.5 ${levelRowStyle} ${
+                    className={`group flex items-baseline gap-2.5 rounded-md px-2 py-0.5 transition-colors ${levelRowStyle} ${
                       entry.kind === "system_disconnect"
                         ? "text-[var(--status-danger)]"
                         : isSystem
@@ -1201,7 +1247,6 @@ export function LogViewer() {
                           : "text-[var(--text-primary)]"
                     }`}
                   >
-                    {/* 左侧稳定 ID 选区槽 */}
                     <button
                       type="button"
                       onMouseDown={(e) => {
@@ -1214,13 +1259,13 @@ export function LogViewer() {
                           selectLine(entry.id, false);
                         }
                       }}
-                      className="w-11 shrink-0 select-none text-right text-[10px] text-[var(--text-muted)] opacity-55 hover:text-[var(--text-accent)] hover:opacity-100"
+                      className="w-10 shrink-0 select-none text-right text-[10px] text-[var(--text-muted)] opacity-45 transition hover:text-[var(--text-accent)] hover:opacity-100"
                       title="点击或拖拽选择多行；Shift+点击可跨屏连选"
                     >
                       {entry.id}
                     </button>
 
-                    <span className="w-[100px] shrink-0 select-none text-[11px] text-[var(--text-muted)] opacity-60">
+                    <span className="w-[96px] shrink-0 select-none text-[11px] text-[var(--text-muted)] opacity-55">
                       {formatShortTime(entry.timestamp)}
                     </span>
 
@@ -1270,14 +1315,13 @@ export function LogViewer() {
                       )}
                     </span>
 
-                    {/* 悬停快捷动作：JSON 详情 & 同副本 ±20 行上下文 */}
                     {!isSystem && (
                       <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
                         {entry.isJson && (
                           <button
                             type="button"
                             onClick={() => openJsonInspector(entry)}
-                            className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-accent)] hover:bg-[var(--bg-hover)]"
+                            className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] font-medium text-[var(--text-accent)] hover:bg-[var(--bg-hover)]"
                             title="展开 JSON 字段详情"
                           >
                             JSON
@@ -1286,7 +1330,7 @@ export function LogViewer() {
                         <button
                           type="button"
                           onClick={() => void openContextWindow(entry.id)}
-                          className="flex items-center gap-0.5 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          className="flex items-center gap-0.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                           title="查看同一个 Pod 实例、同一个容器的前后 ±20 行原始日志"
                         >
                           <History className="h-2.5 w-2.5" />
@@ -1301,6 +1345,55 @@ export function LogViewer() {
           )}
         </div>
 
+        {/* 右下角毛玻璃「跳到底部」悬浮药丸 */}
+        {!selectedTarget.previousMode && !following && (
+          <button
+            type="button"
+            onClick={() => {
+              jumpToBottom();
+              if (visibleLogs.length > 0) {
+                virtualizer.scrollToIndex(visibleLogs.length - 1, {
+                  align: "end",
+                });
+              }
+            }}
+            style={{
+              right: inspectedLogEntry ? "396px" : "20px",
+            }}
+            className="glass-pill absolute bottom-4 z-20 flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
+          >
+            <ArrowDown className="h-3.5 w-3.5" />
+            <span>
+              跳到底部{unreadWhilePaused > 0 ? ` (+${unreadWhilePaused})` : ""}
+            </span>
+          </button>
+        )}
+
+        {/* 底部居中毛玻璃「已选 N 行」悬浮操作条 */}
+        {selectedLineCount > 0 && (
+          <div className="glass-pill absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-xs">
+            <span className="font-medium text-[var(--text-primary)]">
+              已选 {selectedLineCount} 行
+            </span>
+            <button
+              type="button"
+              onClick={() => void copySelectedLogs()}
+              className="flex items-center gap-1 rounded-full bg-[var(--text-accent)] px-2.5 py-0.5 text-[11px] font-medium text-white transition hover:opacity-90"
+            >
+              <Copy className="h-3 w-3" />
+              <span>复制 (⌘C)</span>
+            </button>
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="rounded-full p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              title="取消选区 (Esc)"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         <JsonInspectorDrawer />
       </div>
     </div>
@@ -1308,16 +1401,19 @@ export function LogViewer() {
 }
 
 function LevelBadge({ level }: { level: LogLevel }) {
-  const map: Record<Exclude<LogLevel, "unknown">, { label: string; cls: string }> = {
-    error: { label: "ERR", cls: "text-[var(--status-danger)]" },
-    warn: { label: "WRN", cls: "text-[var(--status-warn)]" },
-    info: { label: "INF", cls: "text-[var(--text-accent)]" },
-    debug: { label: "DBG", cls: "text-[var(--text-muted)]" },
-  };
+  const map: Record<Exclude<LogLevel, "unknown">, { label: string; cls: string }> =
+    {
+      error: { label: "ERR", cls: "text-[var(--status-danger)]" },
+      warn: { label: "WRN", cls: "text-[var(--status-warn)]" },
+      info: { label: "INF", cls: "text-[var(--text-accent)]" },
+      debug: { label: "DBG", cls: "text-[var(--text-muted)]" },
+    };
   if (level === "unknown") return null;
   const cfg = map[level];
   return (
-    <span className={`w-7 shrink-0 select-none text-[10px] font-semibold ${cfg.cls}`}>
+    <span
+      className={`w-7 shrink-0 select-none text-[10px] font-semibold ${cfg.cls}`}
+    >
       {cfg.label}
     </span>
   );
@@ -1360,17 +1456,17 @@ function renderHighlighted(
 function StreamStatusBadge({ status }: { status: string }) {
   const cfg =
     status === "streaming"
-      ? { label: "实时接收中", dot: "bg-[var(--status-ok)]" }
+      ? { label: "实时", dot: "bg-[var(--status-ok)]" }
       : status === "completed"
-        ? { label: "已加载上次日志", dot: "bg-[var(--text-accent)]" }
+        ? { label: "上次日志", dot: "bg-[var(--text-accent)]" }
         : status === "connecting"
-          ? { label: "连接中...", dot: "bg-[var(--status-warn)]" }
+          ? { label: "连接中", dot: "bg-[var(--status-warn)]" }
           : status === "disconnected"
             ? { label: "已断开", dot: "bg-[var(--status-danger)]" }
             : { label: "已停止", dot: "bg-[var(--text-muted)]" };
 
   return (
-    <span className="flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+    <span className="flex h-7 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-[11px] text-[var(--text-secondary)]">
       <span className={`h-1.5 w-1.5 rounded-full ${cfg.dot}`} />
       <span>{cfg.label}</span>
     </span>

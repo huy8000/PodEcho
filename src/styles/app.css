@@ -3,28 +3,31 @@
 :root {
   color-scheme: light dark;
 
-  --bg-window: light-dark(#f9fafb, #121417);
-  --bg-sidebar: light-dark(#f3f4f6, #181b20);
-  --bg-surface: light-dark(#ffffff, #1c2026);
-  --bg-hover: light-dark(#eceff4, #252a32);
-  --bg-selected: light-dark(#e3eeff, #1e3250);
+  /* 静谧双色主题（Warm Alabaster 浅色 / Obsidian Carbon 深色） */
+  --bg-window: light-dark(oklch(0.985 0.002 260), oklch(0.165 0.008 265));
+  --bg-sidebar: light-dark(oklch(0.962 0.004 260), oklch(0.195 0.009 265));
+  --bg-surface: light-dark(oklch(1 0 0), oklch(0.222 0.01 265));
+  --bg-elevated: light-dark(rgba(255, 255, 255, 0.86), rgba(34, 38, 46, 0.84));
+  --bg-hover: light-dark(oklch(0.935 0.006 260), oklch(0.265 0.012 265));
+  --bg-selected: light-dark(oklch(0.935 0.032 262), oklch(0.285 0.055 262));
 
-  --bg-log-error: light-dark(rgba(220, 38, 38, 0.055), rgba(248, 113, 113, 0.08));
-  --bg-log-warn: light-dark(rgba(217, 119, 6, 0.045), rgba(251, 191, 36, 0.065));
+  --bg-log-error: light-dark(rgba(220, 38, 38, 0.052), rgba(248, 113, 113, 0.085));
+  --bg-log-warn: light-dark(rgba(217, 119, 6, 0.042), rgba(251, 191, 36, 0.065));
 
   --border-subtle: light-dark(rgba(15, 23, 42, 0.07), rgba(255, 255, 255, 0.07));
   --border-strong: light-dark(rgba(15, 23, 42, 0.13), rgba(255, 255, 255, 0.14));
+  --ring-inner: light-dark(rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.06));
 
-  --text-primary: light-dark(#111827, #eceff4);
-  --text-secondary: light-dark(#4b5563, #9ca3af);
-  --text-muted: light-dark(#6b7280, #6b7280);
-  --text-accent: light-dark(#1d4ed8, #60a5fa);
+  --text-primary: light-dark(oklch(0.21 0.014 265), oklch(0.94 0.006 260));
+  --text-secondary: light-dark(oklch(0.46 0.014 265), oklch(0.71 0.012 265));
+  --text-muted: light-dark(oklch(0.58 0.012 265), oklch(0.55 0.01 265));
+  --text-accent: light-dark(oklch(0.53 0.19 262), oklch(0.72 0.15 258));
 
-  --status-ok: light-dark(#15803d, #4ade80);
-  --status-warn: light-dark(#b45309, #fbbf24);
-  --status-danger: light-dark(#b91c1c, #f87171);
+  --status-ok: light-dark(oklch(0.52 0.15 150), oklch(0.74 0.15 152));
+  --status-warn: light-dark(oklch(0.60 0.16 68), oklch(0.78 0.14 75));
+  --status-danger: light-dark(oklch(0.55 0.21 25), oklch(0.71 0.17 22));
 
-  --scrollbar-thumb: light-dark(rgba(15, 23, 42, 0.2), rgba(255, 255, 255, 0.22));
+  --scrollbar-thumb: light-dark(rgba(15, 23, 42, 0.16), rgba(255, 255, 255, 0.18));
   --scrollbar-track: transparent;
 }
 
@@ -42,11 +45,51 @@ body,
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 .font-mono-log {
   font-family: "SF Mono", "Menlo", "Monaco", ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
+}
+
+/* 毛玻璃材质与精致微阴影 */
+.glass-panel {
+  background-color: var(--bg-elevated);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.18),
+    0 2px 8px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 var(--ring-inner);
+}
+
+.glass-pill {
+  background-color: var(--bg-elevated);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.14),
+    0 1px 4px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 var(--ring-inner);
+}
+
+.kbd-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.2rem;
+  padding: 0 0.35rem;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-secondary);
+  box-shadow: 0 1px 0 var(--border-subtle);
 }
 
 .scroller {
@@ -59,8 +102,8 @@ body,
     scrollbar-width: auto;
   }
   .scroller::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
   }
   .scroller::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
@@ -71,20 +114,76 @@ body,
   }
 }
 
+/* 原生顶层弹窗与平滑动效 (Modern Web Guidance) */
+dialog {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.16s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog {
+    transform: scale(0.97) translateY(-4px);
+  }
+}
+
+dialog[open] {
+  opacity: 1;
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open] {
+    transform: scale(1) translateY(0);
+    @starting-style {
+      transform: scale(0.97) translateY(-4px);
+    }
+  }
+}
+
 dialog:modal {
   overscroll-behavior: contain;
   margin: auto;
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 0;
-  background-color: var(--bg-surface);
+  background-color: var(--bg-elevated);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
   color: var(--text-primary);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.28),
+    0 4px 16px rgba(0, 0, 0, 0.12),
+    inset 0 1px 0 var(--ring-inner);
 }
 
 dialog::backdrop {
-  background: rgba(15, 23, 42, 0.36);
-  backdrop-filter: blur(4px);
+  background-color: rgba(10, 12, 16, 0);
+  backdrop-filter: blur(0px);
   overflow: hidden;
   overscroll-behavior: contain;
+  transition-property: background-color, backdrop-filter, display, overlay;
+  transition-duration: 0.18s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog[open]::backdrop {
+  background-color: rgba(10, 12, 16, 0.42);
+  backdrop-filter: blur(6px);
+  @starting-style {
+    background-color: rgba(10, 12, 16, 0);
+    backdrop-filter: blur(0px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog,
+  dialog::backdrop {
+    transition-duration: 0.08s;
+  }
 }

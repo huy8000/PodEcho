@@ -10,6 +10,7 @@ import {
 import { probeLocalPort } from "../../api/tauri";
 import { useAppStore } from "../../stores/appStore";
 import type { PortForwardTargetKind, PortProbeResult } from "../../types/k8s";
+import { SelectMenu } from "../ui/SelectMenu";
 
 export function PortForwardPopover() {
   const {
@@ -139,20 +140,20 @@ export function PortForwardPopover() {
   };
 
   return (
-    <div className="absolute right-0 top-full z-40 mt-1.5 w-[410px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 shadow-xl">
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
+    <div className="glass-panel absolute right-0 top-full z-50 mt-2 w-[420px] rounded-2xl border border-[var(--border-strong)] p-4">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
         <div>
           <div className="text-xs font-semibold text-[var(--text-primary)]">
             本地端口转发（仅监听 127.0.0.1）
           </div>
-          <div className="text-[10px] text-[var(--text-muted)]">
+          <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
             Deployment / Service 掉线可重选 Pod；指定 Pod 消失不静默切换
           </div>
         </div>
         <button
           type="button"
           onClick={() => setPortForwardOpen(false)}
-          className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -161,10 +162,18 @@ export function PortForwardPopover() {
       {/* 新建转发表单 */}
       <form onSubmit={handleSubmit} className="mt-3 space-y-2.5 text-xs">
         <div className="grid grid-cols-3 gap-1.5">
-          <select
+          <SelectMenu
+            variant="compact"
             value={targetKind}
-            onChange={(e) => {
-              const nextKind = e.target.value as PortForwardTargetKind;
+            options={[
+              ...(selectedTarget.kind === "Deployment"
+                ? [{ value: "deployment", label: "Deployment" }]
+                : []),
+              { value: "pod", label: "指定 Pod" },
+              { value: "service", label: "Service" },
+            ]}
+            onChange={(val) => {
+              const nextKind = val as PortForwardTargetKind;
               setTargetKind(nextKind);
               if (nextKind === "deployment" && selectedTarget.kind === "Deployment") {
                 setTargetName(selectedTarget.name);
@@ -174,30 +183,17 @@ export function PortForwardPopover() {
                 setTargetName(services[0]?.name ?? "");
               }
             }}
-            className="rounded border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs outline-none"
-          >
-            {selectedTarget.kind === "Deployment" && (
-              <option value="deployment">Deployment</option>
-            )}
-            <option value="pod">指定 Pod</option>
-            <option value="service">Service</option>
-          </select>
+          />
 
-          <select
+          <SelectMenu
+            variant="compact"
+            align="right"
+            className="col-span-2"
             value={targetName}
-            onChange={(e) => setTargetName(e.target.value)}
-            className="col-span-2 rounded border border-[var(--border-strong)] bg-[var(--bg-window)] px-2 py-1 text-xs outline-none"
-          >
-            {targetOptions.length === 0 ? (
-              <option value="">暂无可用目标</option>
-            ) : (
-              targetOptions.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))
-            )}
-          </select>
+            placeholder="暂无可用目标"
+            options={targetOptions.map((name) => ({ value: name, label: name }))}
+            onChange={setTargetName}
+          />
         </div>
 
         <div className="flex items-center gap-2">
