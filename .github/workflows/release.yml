@@ -88,19 +88,26 @@ jobs:
           releaseBody: |
             ## PodEcho ${{ github.ref_name }}
 
-            本次 `v1.3.1` 为 **Windows（及 Linux）原生体验专项优化版本**，同时保留 macOS 既有交互体验。
+            本次 `v1.3.2` **彻底移除对本地 `kubectl` 的强依赖**，全部核心能力切换为纯 Rust `kube-rs` 原生直连引擎，Windows / macOS / Linux 均支持零依赖开箱即用。
 
             ### ✨ 本次更新内容
 
-            #### 1. Windows 界面与菜单栏优化
-            - **移除 Windows/Linux 端冗余菜单栏**：不再显示包含 macOS 专属项（隐藏其他、全部显示）的传统 Win32 菜单条，快捷键全部由应用内统一响应。
-            - **消除无效红绿灯留白**：侧栏、集群首页、服务/网络/资源/端口转发及工作台顶栏仅在 macOS 保留红绿灯安全间距，Windows/Linux 恢复紧凑对齐并在侧栏顶部展示应用标题。
-            - **跨平台快捷键与字体适配**：Windows/Linux 自动将所有 `⌘` / `⇧⌘` 快捷键提示转换为 `Ctrl+` / `Ctrl+Shift+`；正文字体与日志等宽字体补充 `Segoe UI`、`Microsoft YaHei UI`、`Cascadia Mono` 与 `Consolas`。
+            #### 1. 彻底告别 `kubectl` 强依赖，全量切换纯 Rust `kube-rs` 原生直连
+            - **零前置依赖开箱即用**：移除启动时的 `kubectl` 缺失阻断页，安装打开即可直接导入并管理集群；设置页展示内置 `kube-rs` 原生直连引擎状态。
+            - **Kubeconfig 与连接管理原生化**：纯 Rust 实现 kubeconfig 解析、多文件合并、`~/` 与相对路径证书/密钥内联裁剪，以及 API Server 连接测试与版本探测。
+            - **核心能力全原生实现**：
+              - 实时日志流：支持 `--previous`、时间范围过滤、断线续传去重，并兼容非 UTF-8 字节输出。
+              - 交互式容器终端：基于 exec WebSocket，不再依赖本地 `kubectl` 与 ConPTY/PTY，自动设置 `TERM=xterm-256color`，支持窗口缩放与退出码解析。
+              - 端口转发：内置本地 TCP 代理，支持 Pod / Deployment / Service（含命名端口解析），Pod 消失精确提示，连接收尾防泄漏。
+              - 滚动重启、Pod 删除与权限探测：基于 `SelfSubjectAccessReview`、Strategic Patch 与原生轮询实现。
+              - 原生 Describe、网络拓扑与诊断包：Secret 严格脱敏（仅显示字节长度），动态资源 Describe 复用会话连接与 Discovery 缓存。
 
-            #### 2. Windows `kubectl.exe` 探测与引导体验升级
-            - **增强自动探测能力**：修复 Windows 环境变量名大小写差异导致的目录漏扫问题，新增 Docker Desktop、Rancher Desktop、WinGet、Chocolatey、Scoop、Minikube、`C:\kubectl` 等常见路径及 `where.exe kubectl` 兜底检测。
-            - **新增「浏览」选择可执行文件**：环境引导页与设置页均新增原生文件选择按钮（Windows 自动过滤 `.exe`），无需手输长路径。
-            - **重构环境引导页**：按当前系统展示对应的安装与配置指引（移除 Windows 上的 macOS「访达」与 Homebrew 路径硬编码），将冗长搜索路径收入折叠区，并提供「重新检测」「检查更新」与「设置」快捷入口。
+            #### 2. 稳定性与边界修复
+            - 修复长中文 Annotation / ConfigMap 在 Describe 截断时的 UTF-8 边界问题。
+            - 修复端口转发临时网络抖动误报 Pod 消失的问题。
+            - 清理用户可见错误文案中残留的 `kubectl` 提示，统一为 Kubernetes 原生语义。
+
+            > 提示：若 kubeconfig 使用 AWS / GCP / Azure 等云厂商 `exec` 凭据插件，仅需确保对应云厂商 CLI 位于系统 `PATH`，仍无需安装 `kubectl`。
 
             ### 📦 安装包说明
             - **macOS (Apple Silicon / Intel)**：`.dmg` / `.app.tar.gz`
