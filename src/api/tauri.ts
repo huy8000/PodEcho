@@ -371,11 +371,13 @@ export async function restartPodDirect(
   context: string,
   namespace: string,
   podName: string,
+  podUid: string,
 ): Promise<void> {
   return invokeScoped("restart_pod_direct", {
     context,
     namespace,
     podName,
+    podUid,
   });
 }
 

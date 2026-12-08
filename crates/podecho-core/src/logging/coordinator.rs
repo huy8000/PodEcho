@@ -3,17 +3,23 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use futures::AsyncBufReadExt;
+use k8s_openapi::api::core::v1::Pod;
+use kube::Client;
+use kube::api::{Api, LogParams};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use crate::env::{KubectlOptions, ResolvedEnv, resolve_environment};
+use crate::env::KubectlOptions;
+use crate::k8s::client::{
+    REQUEST_TIMEOUT, build_kube_client_from_options, map_kube_error, request_with_timeout,
+};
 use crate::k8s::models::{
     ContextWindowResult, CopySelectionResult, LogEntry, LogEntryKind, LogFilterCriteria,
     LogSourceTarget, LogStreamEvent, LogStreamRequest, StreamStatus,
 };
 use crate::kubectl::error::KubectlError;
-use crate::kubectl::executor::{KubectlTarget, StreamOutput, stream_lines};
 use crate::logging::buffer::LogBuffer;
 
 const BATCH_MAX_LINES: usize = 200;
@@ -39,6 +45,12 @@ enum SessionCommand {
     InsertBoundary { text: String },
     AttachTargets { targets: Vec<LogSourceTarget> },
     SetRolloutGuard(bool),
+}
+
+#[derive(Default)]
+struct LogResumeBoundary {
+    timestamp: String,
+    counts: HashMap<String, usize>,
 }
 
 #[derive(Clone)]
@@ -215,7 +227,7 @@ impl LogStreamManager {
         let cancel = CancellationToken::new();
         *self.active_cancel.lock().await = Some(cancel.clone());
 
-        let mut last_timestamps = HashMap::new();
+        let mut boundaries = HashMap::<_, LogResumeBoundary>::new();
         if resumed {
             let logs = buffer.lock().await;
             let mut entries = Vec::with_capacity(BATCH_MAX_LINES);
@@ -223,10 +235,14 @@ impl LogStreamManager {
                 if entry.kind == LogEntryKind::Stdout
                     && let Some(timestamp) = &entry.timestamp
                 {
-                    last_timestamps.insert(
-                        (entry.pod_name.clone(), entry.container_name.clone()),
-                        timestamp.clone(),
-                    );
+                    let boundary = boundaries
+                        .entry((entry.pod_name.clone(), entry.container_name.clone()))
+                        .or_default();
+                    if boundary.timestamp != *timestamp {
+                        boundary.timestamp.clone_from(timestamp);
+                        boundary.counts.clear();
+                    }
+                    *boundary.counts.entry(entry.message.clone()).or_default() += 1;
                 }
                 if entry.id > request.after_log_id.unwrap_or(0) {
                     entries.push(entry.clone());
@@ -261,8 +277,8 @@ impl LogStreamManager {
                 error: None,
             });
 
-            let env = match resolve_environment(&options).await {
-                Ok(e) => e,
+            let client = match build_kube_client_from_options(&options, &request.context).await {
+                Ok(c) => c,
                 Err(err) => {
                     emit(LogStreamEvent::StatusChanged {
                         session_id,
@@ -274,7 +290,6 @@ impl LogStreamManager {
                 }
             };
 
-            let target = KubectlTarget::namespaced(&request.context, &request.namespace);
             let mut active_keys: HashSet<(String, String)> = HashSet::new();
             let mut remaining_streams = 0usize;
             let mut succeeded_streams = 0usize;
@@ -290,13 +305,13 @@ impl LogStreamManager {
                     remaining_streams += 1;
                     spawn_target_stream(
                         &mut join_set,
-                        env.clone(),
-                        target.clone(),
+                        client.clone(),
+                        request.namespace.clone(),
                         src.pod_name.clone(),
                         src.container_name.clone(),
                         request.tail_lines,
                         request.previous,
-                        last_timestamps.remove(&key),
+                        boundaries.remove(&key),
                         request.since_seconds,
                         request.since_time.clone(),
                         false,
@@ -357,8 +372,8 @@ impl LogStreamManager {
                                         pending.push(info_entry);
                                         spawn_target_stream(
                                             &mut join_set,
-                                            env.clone(),
-                                            target.clone(),
+                                            client.clone(),
+                                            request.namespace.clone(),
                                             src.pod_name,
                                             src.container_name,
                                             request.tail_lines,
@@ -549,7 +564,6 @@ pub fn build_logs_args(
     }
 
     if let Some(since) = resume_since {
-        args.push(format!("--tail={tail_lines}"));
         args.push("-f".to_string());
         args.push(format!("--since-time={since}"));
     } else if let Some(since_time) = req_since_time.map(str::trim).filter(|s| !s.is_empty()) {
@@ -565,16 +579,76 @@ pub fn build_logs_args(
     args
 }
 
+fn build_log_params(
+    container: &str,
+    tail_lines: u32,
+    previous: bool,
+    resume_since: Option<&str>,
+    req_since_seconds: Option<u64>,
+    req_since_time: Option<&str>,
+) -> Result<LogParams, KubectlError> {
+    let mut lp = LogParams {
+        container: Some(container.to_string()),
+        follow: !previous,
+        previous,
+        timestamps: true,
+        ..Default::default()
+    };
+
+    if previous {
+        lp.tail_lines = Some(tail_lines as i64);
+        return Ok(lp);
+    }
+
+    if let Some(since) = resume_since {
+        let ts: k8s_openapi::jiff::Timestamp =
+            since.parse().map_err(|e| KubectlError::CommandFailed {
+                exit_code: None,
+                detail: format!("解析续传时间戳失败（{since}）：{e}"),
+            })?;
+        lp.since_time = Some(ts);
+    } else if let Some(since_time) = req_since_time.map(str::trim).filter(|s| !s.is_empty()) {
+        let ts: k8s_openapi::jiff::Timestamp =
+            since_time
+                .parse()
+                .map_err(|e| KubectlError::CommandFailed {
+                    exit_code: None,
+                    detail: format!("解析起始时间失败（{since_time}）：{e}"),
+                })?;
+        lp.since_time = Some(ts);
+    } else if let Some(secs) = req_since_seconds.filter(|&s| s > 0) {
+        lp.since_seconds = Some(secs as i64);
+    } else {
+        lp.tail_lines = Some(tail_lines as i64);
+    }
+
+    Ok(lp)
+}
+
+fn map_log_stream_error(err: &kube::Error, pod: &str, previous: bool) -> KubectlError {
+    if previous && let kube::Error::Api(status) = err {
+        let lower = status.message.to_ascii_lowercase();
+        if status.code == 400
+            && (lower.contains("previous terminated container") || lower.contains("not found"))
+        {
+            return KubectlError::PreviousLogUnavailable {
+                reason: "该容器尚未发生过重启或旧容器日志已被节点清理".to_string(),
+            };
+        }
+    }
+    map_kube_error(err, &format!("pod/{pod}"), "get")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_target_stream(
     join_set: &mut JoinSet<()>,
-    env: ResolvedEnv,
-    target: KubectlTarget,
+    client: Client,
+    namespace: String,
     pod: String,
     container: String,
     tail_lines: u32,
     previous: bool,
-    resume_since: Option<String>,
+    mut boundary: Option<LogResumeBoundary>,
     req_since_seconds: Option<u64>,
     req_since_time: Option<String>,
     retry_while_starting: bool,
@@ -583,65 +657,107 @@ fn spawn_target_stream(
 ) {
     join_set.spawn(async move {
         let mut attempts = 0usize;
+        let pods: Api<Pod> = Api::namespaced(client, &namespace);
+
         loop {
-            let args = build_logs_args(
-                &pod,
+            let lp = match build_log_params(
                 &container,
                 tail_lines,
                 previous,
-                resume_since.as_deref(),
+                boundary.as_ref().map(|boundary| boundary.timestamp.as_str()),
                 req_since_seconds,
                 req_since_time.as_deref(),
-            );
+            ) {
+                Ok(lp) => lp,
+                Err(err) => {
+                    let _ = merged_tx
+                        .send(MergedStreamMsg::StreamEnded {
+                            pod_name: pod,
+                            container_name: container,
+                            result: Err(err),
+                        })
+                        .await;
+                    return;
+                }
+            };
 
-            let (sub_tx, mut sub_rx) = mpsc::channel::<StreamOutput>(512);
-            let pod_hint = format!("pod/{pod}");
-            let sub_cancel = cancel.clone();
-            let env_run = env.clone();
-            let target_run = target.clone();
-            let sub_task = tokio::spawn(async move {
-                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                stream_lines(&env_run, &target_run, &refs, &pod_hint, sub_cancel, sub_tx).await;
-            });
+            let snapshot_deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+            let stream_res = tokio::select! {
+                _ = cancel.cancelled() => return,
+                res = request_with_timeout(pods.log_stream(&pod, &lp)) => res,
+            };
 
             let mut received_any_line = false;
-            let mut ended_result: Option<Result<(), KubectlError>> = None;
-
-            while let Some(out) = sub_rx.recv().await {
-                match out {
-                    StreamOutput::Line(raw) => {
-                        received_any_line = true;
-                        if merged_tx
-                            .send(MergedStreamMsg::Line {
-                                pod_name: pod.clone(),
-                                container_name: container.clone(),
-                                raw,
-                            })
-                            .await
-                            .is_err()
-                        {
-                            drop(sub_rx);
-                            let _ = sub_task.await;
-                            return;
+            let ended_result: Result<(), KubectlError> = match stream_res {
+                Ok(mut stream) => {
+                    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+                    loop {
+                        if buf.len() > 1024 * 1024 {
+                            buf.clear();
+                        }
+                        tokio::select! {
+                            _ = cancel.cancelled() => return,
+                            _ = tokio::time::sleep_until(snapshot_deadline), if previous => {
+                                break Err(KubectlError::NetworkUnreachable {
+                                    detail: format!("读取 pod/{pod} 的上一次运行日志超时"),
+                                });
+                            }
+                            next_res = stream.read_until(b'\n', &mut buf) => {
+                                match next_res {
+                                    Ok(0) => break Ok(()),
+                                    Ok(_) => {
+                                        while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                                            buf.pop();
+                                        }
+                                        let raw = String::from_utf8_lossy(&buf).into_owned();
+                                        buf.clear();
+                                        received_any_line = true;
+                                        if let Some((timestamp, body)) = raw.split_once(' ')
+                                            && let Some(cursor) = &mut boundary
+                                        {
+                                            if timestamp != cursor.timestamp {
+                                                boundary = None;
+                                            } else if let Some(count) = cursor.counts.get_mut(body)
+                                                && *count > 0
+                                            {
+                                                *count -= 1;
+                                                continue;
+                                            }
+                                        }
+                                        if merged_tx
+                                            .send(MergedStreamMsg::Line {
+                                                pod_name: pod.clone(),
+                                                container_name: container.clone(),
+                                                raw,
+                                            })
+                                            .await
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        break Err(KubectlError::CommandFailed {
+                                            exit_code: None,
+                                            detail: format!("读取 pod/{pod} 日志流失败: {e}"),
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
-                    StreamOutput::Ended(res) => {
-                        ended_result = Some(res);
-                        break;
-                    }
                 }
-            }
+                Err(err) => Err(map_log_stream_error(&err, &pod, previous)),
+            };
 
-            let _ = sub_task.await;
             if cancel.is_cancelled() {
                 return;
             }
 
-            let res = ended_result.unwrap_or(Ok(()));
             if retry_while_starting
                 && !received_any_line
                 && attempts < MAX_CONTAINER_START_RETRIES
-                && is_container_starting_error(&res)
+                && is_container_starting_error(&ended_result)
             {
                 attempts += 1;
                 tokio::select! {
@@ -654,7 +770,7 @@ fn spawn_target_stream(
                 .send(MergedStreamMsg::StreamEnded {
                     pod_name: pod,
                     container_name: container,
-                    result: res,
+                    result: ended_result,
                 })
                 .await;
             return;
@@ -813,18 +929,50 @@ mod tests {
     fn builds_logs_args_for_default_previous_since_seconds_since_time_and_resume() {
         assert_eq!(
             build_logs_args("web-0", "app", 500, false, None, None, None),
-            vec!["logs", "web-0", "-c", "app", "--timestamps=true", "--tail=500", "-f"]
+            vec![
+                "logs",
+                "web-0",
+                "-c",
+                "app",
+                "--timestamps=true",
+                "--tail=500",
+                "-f"
+            ]
         );
         assert_eq!(
             build_logs_args("web-0", "app", 2000, true, None, Some(300), None),
-            vec!["logs", "web-0", "-c", "app", "--timestamps=true", "--tail=2000", "--previous"]
+            vec![
+                "logs",
+                "web-0",
+                "-c",
+                "app",
+                "--timestamps=true",
+                "--tail=2000",
+                "--previous"
+            ]
         );
         assert_eq!(
             build_logs_args("web-0", "app", 500, false, None, Some(900), None),
-            vec!["logs", "web-0", "-c", "app", "--timestamps=true", "-f", "--since=900s"]
+            vec![
+                "logs",
+                "web-0",
+                "-c",
+                "app",
+                "--timestamps=true",
+                "-f",
+                "--since=900s"
+            ]
         );
         assert_eq!(
-            build_logs_args("web-0", "app", 500, false, None, None, Some("2026-12-08T02:00:00Z")),
+            build_logs_args(
+                "web-0",
+                "app",
+                500,
+                false,
+                None,
+                None,
+                Some("2026-12-08T02:00:00Z")
+            ),
             vec![
                 "logs",
                 "web-0",
@@ -851,7 +999,6 @@ mod tests {
                 "-c",
                 "app",
                 "--timestamps=true",
-                "--tail=500",
                 "-f",
                 "--since-time=2026-12-08T02:05:00Z"
             ]

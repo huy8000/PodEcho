@@ -110,6 +110,7 @@ export function ResourcesView() {
 
   const listReqRef = useRef(0);
   const detailReqRef = useRef(0);
+  const usesServerTable = useRef(false);
 
   // 初始化加载 API Discovery
   useEffect(() => {
@@ -141,43 +142,66 @@ export function ResourcesView() {
     return selectedNamespace || null;
   }, [activeDescriptor, allNamespaces, selectedNamespace]);
 
-  const fetchList = useCallback(async () => {
-    if (!selectedContext || !activeDescriptor) return;
-    const reqId = ++listReqRef.current;
-    setLoadingList(true);
-    setListError(null);
-    try {
-      const res = await listDynamicResources(
-        selectedContext,
-        activeDescriptor,
-        effectiveNamespace,
-      );
-      if (reqId !== listReqRef.current) return;
-      setListResult(res);
-      setLoadingList(false);
-
-      if (activeDescriptor.id === "core/v1/nodes") {
-        void loadNodeMetrics(selectedContext);
+  const fetchList = useCallback(
+    async (background = false) => {
+      if (!selectedContext || !activeDescriptor) return;
+      const reqId = ++listReqRef.current;
+      if (!background) {
+        setLoadingList(true);
+        setListError(null);
       }
-    } catch (err) {
-      if (reqId !== listReqRef.current) return;
-      setLoadingList(false);
-      setListError(
-        typeof err === "object" && err !== null && "kind" in err
-          ? (err as KubectlError)
-          : { kind: "command_failed", exit_code: null, detail: String(err) },
-      );
-    }
-  }, [selectedContext, activeDescriptor, effectiveNamespace, loadNodeMetrics]);
+      try {
+        const res = await listDynamicResources(
+          selectedContext,
+          activeDescriptor,
+          effectiveNamespace,
+        );
+        if (reqId !== listReqRef.current) return;
+        usesServerTable.current = res.usedServerTable;
+        setListResult(res);
+        setLoadingList(false);
+        setListError(null);
+
+        if (activeDescriptor.id === "core/v1/nodes") {
+          void loadNodeMetrics(selectedContext);
+        }
+      } catch (err) {
+        if (reqId !== listReqRef.current) return;
+        setLoadingList(false);
+        setListError(
+          typeof err === "object" && err !== null && "kind" in err
+            ? (err as KubectlError)
+            : { kind: "command_failed", exit_code: null, detail: String(err) },
+        );
+      }
+    },
+    [selectedContext, activeDescriptor, effectiveNamespace, loadNodeMetrics],
+  );
 
   // 切换资源类型或命名空间范围时拉取列表 + 启动 Watch
   useEffect(() => {
     if (!selectedContext || !activeDescriptor) return;
+    usesServerTable.current = false;
     setSelectedRow(null);
     setListResult(null);
     setWatchState("idle");
 
     let cancelled = false;
+    let refreshing = false;
+    let refreshPending = false;
+    const refreshTable = async () => {
+      refreshPending = true;
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        while (refreshPending && !cancelled) {
+          refreshPending = false;
+          await fetchList(true);
+        }
+      } finally {
+        refreshing = false;
+      }
+    };
     void fetchList().then(() => {
       if (cancelled) return;
       void startDynamicWatch(
@@ -188,13 +212,12 @@ export function ResourcesView() {
           if (cancelled) return;
           setWatchState(ev.state);
           if (ev.result) {
-            if (activeDescriptor.isCrd) {
-              // CRD 保留 Server-Side Table 专精列，收到变更事件后静默刷新列表
-              void fetchList();
+            if (usesServerTable.current) {
+              // Preserve the columns provided by the API Server.
+              void refreshTable();
             } else {
-              setListResult((prev) =>
-                prev?.usedServerTable ? prev : ev.result,
-              );
+              setListResult(ev.result);
+              setListError(null);
             }
           }
         },
@@ -203,6 +226,7 @@ export function ResourcesView() {
 
     return () => {
       cancelled = true;
+      listReqRef.current++;
       void stopDynamicWatch().catch(() => {});
     };
   }, [selectedContext, activeDescriptor, effectiveNamespace, fetchList]);

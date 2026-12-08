@@ -1,23 +1,27 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
 
 use chrono::Utc;
+use k8s_openapi::api::core::v1::{Event, Pod};
+use kube::api::{Api, ListParams, LogParams};
+use kube::core::{ApiResource, DynamicObject};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-use crate::env::{KubectlOptions, resolve_environment};
+use crate::env::KubectlOptions;
+use crate::k8s::client::{build_kube_client_from_options, map_kube_error, request_with_timeout};
 use crate::k8s::inspect::{
-    InspectResourceKind, describe_resource, get_resource_yaml, validate_resource_name,
+    InspectResourceKind, LAST_APPLIED_ANNOTATION, describe_resource_with_client,
+    get_resource_yaml_with_client, validate_resource_name,
 };
 use crate::k8s::metrics::{
     MetricsAvailability, fetch_pod_metrics, format_cpu_millicores, format_memory_bytes,
 };
 use crate::k8s::session::ClusterSession;
 use crate::kubectl::error::KubectlError;
-use crate::kubectl::executor::{KubectlTarget, run_command};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,9 +72,17 @@ pub fn redact_sensitive_text(input: &str) -> (String, usize) {
     let mut lines_out = Vec::new();
     let mut in_pem_key = false;
     let mut pending_sensitive_env = false;
+    let mut sensitive_block_indent = None;
 
     for raw_line in input.lines() {
         let trimmed = raw_line.trim();
+        let indent = raw_line.len() - raw_line.trim_start().len();
+        if let Some(block_indent) = sensitive_block_indent {
+            if trimmed.is_empty() || indent > block_indent {
+                continue;
+            }
+            sensitive_block_indent = None;
+        }
         if trimmed.contains("-----BEGIN") && trimmed.contains("PRIVATE KEY-----") {
             in_pem_key = true;
             pending_sensitive_env = false;
@@ -94,6 +106,12 @@ pub fn redact_sensitive_text(input: &str) -> (String, usize) {
         if pending_sensitive_env && !trimmed.is_empty() {
             pending_sensitive_env = false;
             if let Some(redacted_line) = redact_k8s_env_value_line(raw_line) {
+                if trimmed
+                    .strip_prefix("value:")
+                    .is_some_and(|value| value.trim_start().starts_with(['|', '>']))
+                {
+                    sensitive_block_indent = Some(indent);
+                }
                 count += 1;
                 lines_out.push(redacted_line);
                 continue;
@@ -124,7 +142,11 @@ fn extract_k8s_env_name(trimmed: &str) -> Option<&str> {
         .strip_prefix("- name:")
         .or_else(|| trimmed.strip_prefix("name:"))
         .or_else(|| trimmed.strip_prefix("\"name\":"))?;
-    let val = rest.trim().trim_end_matches(',').trim_matches('"').trim_matches('\'');
+    let val = rest
+        .trim()
+        .trim_end_matches(',')
+        .trim_matches('"')
+        .trim_matches('\'');
     (!val.is_empty()).then_some(val)
 }
 
@@ -166,6 +188,43 @@ fn redact_k8s_env_value_line(raw_line: &str) -> Option<String> {
     None
 }
 
+fn redact_resource_yaml(yaml: &str) -> Result<(String, usize), serde_yaml_ng::Error> {
+    let mut resource: Value = serde_yaml_ng::from_str(yaml)?;
+    if let Some(annotations) = resource
+        .pointer_mut("/metadata/annotations")
+        .and_then(|value| value.as_object_mut())
+    {
+        annotations.remove(LAST_APPLIED_ANNOTATION);
+    }
+    let structured_count = redact_resource_env(&mut resource);
+    let (clean, count) = redact_sensitive_text(&serde_yaml_ng::to_string(&resource)?);
+    Ok((clean, structured_count + count))
+}
+
+fn redact_resource_env(resource: &mut Value) -> usize {
+    match resource {
+        Value::Object(fields) => {
+            let mut count = 0;
+            if let Some(Value::Array(env)) = fields.get_mut("env") {
+                for entry in env {
+                    if entry
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_sensitive_env_name)
+                        && let Some(value) = entry.get_mut("value")
+                    {
+                        *value = Value::String("<REDACTED>".into());
+                        count += 1;
+                    }
+                }
+            }
+            count + fields.values_mut().map(redact_resource_env).sum::<usize>()
+        }
+        Value::Array(items) => items.iter_mut().map(redact_resource_env).sum(),
+        _ => 0,
+    }
+}
+
 fn redact_bearer_and_jwt(line: &str) -> (String, usize) {
     let mut out = line.to_string();
     let mut count = 0usize;
@@ -185,13 +244,16 @@ fn redact_bearer_and_jwt(line: &str) -> (String, usize) {
     let tokens: Vec<String> = out
         .split_whitespace()
         .filter(|w| {
-            let clean = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '_');
+            let clean = w.trim_matches(|c: char| {
+                !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '_'
+            });
             clean.starts_with("eyJ") && clean.matches('.').count() == 2 && clean.len() > 30
         })
         .map(ToString::to_string)
         .collect();
     for jwt in tokens {
-        let clean = jwt.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '_');
+        let clean = jwt
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '_');
         if out.contains(clean) {
             out = out.replace(clean, "<REDACTED_JWT>");
             count += 1;
@@ -293,6 +355,15 @@ pub async fn build_diagnostic_bundle_zip(
     let mut total_redacted = 0usize;
 
     let safe_target_name = validate_resource_name(&request.target_name)?;
+    let client = match session {
+        Some(sess)
+            if sess.context == request.context
+                && options.kubeconfig_path.as_deref() == Some(sess.kubeconfig_path.as_path()) =>
+        {
+            sess.client.clone()
+        }
+        _ => build_kube_client_from_options(options, &request.context).await?,
+    };
     let mut summary_lines = vec![
         "# PodEcho 脱敏诊断包摘要".to_string(),
         String::new(),
@@ -306,9 +377,8 @@ pub async fn build_diagnostic_bundle_zip(
 
     // 1. 目标资源 YAML & Describe
     if let Ok(kind) = InspectResourceKind::parse(&request.target_kind) {
-        match get_resource_yaml(
-            options,
-            &request.context,
+        match get_resource_yaml_with_client(
+            &client,
             &request.namespace,
             kind,
             &safe_target_name,
@@ -317,30 +387,33 @@ pub async fn build_diagnostic_bundle_zip(
         )
         .await
         {
-            Ok(res) => {
-                let (clean, c) = redact_sensitive_text(&res.yaml);
-                total_redacted += c + res.secret_keys.len();
-                entries.push((
-                    format!("yaml/{}-{}.yaml", kind.kubectl_resource(), safe_target_name),
-                    clean,
-                ));
-            }
+            Ok(res) => match redact_resource_yaml(&res.yaml) {
+                Ok((clean, count)) => {
+                    total_redacted += count + res.secret_keys.len();
+                    entries.push((
+                        format!("yaml/{}-{}.yaml", kind.kubectl_resource(), safe_target_name),
+                        clean,
+                    ));
+                }
+                Err(_) => warnings.push(format!("无法安全脱敏 {safe_target_name} YAML")),
+            },
             Err(e) => warnings.push(format!("获取 {safe_target_name} YAML 失败：{e}")),
         }
 
         if request.include_describe {
-            match describe_resource(
-                options,
-                &request.context,
+            let mut structured_count = 0;
+            match describe_resource_with_client(
+                &client,
                 &request.namespace,
                 kind,
                 &safe_target_name,
+                |resource| structured_count = redact_resource_env(resource),
             )
             .await
             {
                 Ok(desc) => {
                     let (clean, c) = redact_sensitive_text(&desc.output);
-                    total_redacted += c;
+                    total_redacted += c + structured_count;
                     entries.push((
                         format!(
                             "describe/{}-{}.txt",
@@ -356,18 +429,16 @@ pub async fn build_diagnostic_bundle_zip(
     }
 
     // 2. Pod YAML / Describe / Logs
-    let env = resolve_environment(options).await?;
-    let target = KubectlTarget::namespaced(&request.context, &request.namespace);
-    let tail_str = request.log_tail_lines.clamp(50, 5000).to_string();
+    let pods_api: Api<Pod> = Api::namespaced(client.clone(), &request.namespace);
+    let tail_lines = request.log_tail_lines.clamp(50, 5000) as i64;
 
     for pod_name in request.pod_names.iter().take(12) {
         let Ok(safe_pod) = validate_resource_name(pod_name) else {
             continue;
         };
 
-        if let Ok(yaml_res) = get_resource_yaml(
-            options,
-            &request.context,
+        if let Ok(yaml_res) = get_resource_yaml_with_client(
+            &client,
             &request.namespace,
             InspectResourceKind::Pod,
             &safe_pod,
@@ -376,36 +447,40 @@ pub async fn build_diagnostic_bundle_zip(
         )
         .await
         {
-            let (clean, c) = redact_sensitive_text(&yaml_res.yaml);
-            total_redacted += c;
-            entries.push((format!("yaml/pod-{safe_pod}.yaml"), clean));
+            match redact_resource_yaml(&yaml_res.yaml) {
+                Ok((clean, count)) => {
+                    total_redacted += count;
+                    entries.push((format!("yaml/pod-{safe_pod}.yaml"), clean));
+                }
+                Err(_) => warnings.push(format!("无法安全脱敏 Pod {safe_pod} YAML")),
+            }
         }
 
+        let mut structured_count = 0;
         if request.include_describe
-            && let Ok(desc) = describe_resource(
-                options,
-                &request.context,
+            && let Ok(desc) = describe_resource_with_client(
+                &client,
                 &request.namespace,
                 InspectResourceKind::Pod,
                 &safe_pod,
+                |resource| structured_count = redact_resource_env(resource),
             )
             .await
         {
             let (clean, c) = redact_sensitive_text(&desc.output);
-            total_redacted += c;
+            total_redacted += c + structured_count;
             entries.push((format!("describe/pod-{safe_pod}.txt"), clean));
         }
 
-        match run_command(
-            &env,
-            Some(&target),
-            &["logs", &safe_pod, "--all-containers=true", "--tail", &tail_str],
-            Duration::from_secs(12),
-            &safe_pod,
-            "logs",
-        )
-        .await
-        {
+        let containers = match request_with_timeout(pods_api.get(&safe_pod)).await {
+            Ok(pod_obj) => pod_obj
+                .spec
+                .map(|s| s.containers.into_iter().map(|c| c.name).collect::<Vec<_>>())
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+
+        match collect_pod_logs_text(&pods_api, &safe_pod, &containers, tail_lines, false).await {
             Ok(logs) => {
                 let (clean, c) = redact_sensitive_text(&logs);
                 total_redacted += c;
@@ -415,22 +490,9 @@ pub async fn build_diagnostic_bundle_zip(
         }
 
         if request.include_previous_logs
-            && let Ok(prev_logs) = run_command(
-                &env,
-                Some(&target),
-                &[
-                    "logs",
-                    &safe_pod,
-                    "--all-containers=true",
-                    "--previous",
-                    "--tail",
-                    &tail_str,
-                ],
-                Duration::from_secs(10),
-                &safe_pod,
-                "logs",
-            )
-            .await
+            && let Ok(prev_logs) =
+                collect_pod_logs_text(&pods_api, &safe_pod, &containers, tail_lines, true).await
+            && !prev_logs.trim().is_empty()
         {
             let (clean, c) = redact_sensitive_text(&prev_logs);
             total_redacted += c;
@@ -440,54 +502,50 @@ pub async fn build_diagnostic_bundle_zip(
 
     // 3. 命名空间 Events
     if request.include_events {
-        match run_command(
-            &env,
-            Some(&target),
-            &["get", "events", "--sort-by=.lastTimestamp", "-o", "json"],
-            Duration::from_secs(10),
-            "events",
-            "list",
-        )
-        .await
-        {
-            Ok(raw_events) => {
-                let (clean, c) = redact_sensitive_text(&raw_events);
-                total_redacted += c;
-                entries.push(("events.json".to_string(), clean));
-            }
-            Err(e) => warnings.push(format!("采集命名空间 Events 失败：{e}")),
+        let ev_ar = ApiResource::erase::<Event>(&());
+        let ev_api: Api<DynamicObject> =
+            Api::namespaced_with(client.clone(), &request.namespace, &ev_ar);
+        match request_with_timeout(ev_api.list(&ListParams::default())).await {
+            Ok(list) => match serde_json::to_string_pretty(&list) {
+                Ok(raw_events) => {
+                    let (clean, c) = redact_sensitive_text(&raw_events);
+                    total_redacted += c;
+                    entries.push(("events.json".to_string(), clean));
+                }
+                Err(e) => warnings.push(format!("序列化命名空间 Events 失败：{e}")),
+            },
+            Err(e) => warnings.push(format!(
+                "采集命名空间 Events 失败：{}",
+                map_kube_error(&e, "events", "list")
+            )),
         }
     }
 
-    // 4. Metrics 快照（如果会话可用）
-    if request.include_metrics
-        && let Some(sess) = session
-    {
-        let m = fetch_pod_metrics(&sess.client, Some(&request.namespace)).await;
-            summary_lines.push("## 实时资源指标（Metrics API）".to_string());
-            match m.availability {
-                MetricsAvailability::Available => {
-                    for item in m
-                        .items
-                        .iter()
-                        .filter(|p| request.pod_names.is_empty() || request.pod_names.contains(&p.pod_name))
-                    {
-                        summary_lines.push(format!(
-                            "- `{}`：CPU {}，内存 {}",
-                            item.pod_name,
-                            format_cpu_millicores(item.cpu_millicores),
-                            format_memory_bytes(item.memory_bytes)
-                        ));
-                    }
-                }
-                _ => {
+    // 4. Metrics 快照
+    if request.include_metrics {
+        let m = fetch_pod_metrics(&client, Some(&request.namespace)).await;
+        summary_lines.push("## 实时资源指标（Metrics API）".to_string());
+        match m.availability {
+            MetricsAvailability::Available => {
+                for item in m.items.iter().filter(|p| {
+                    request.pod_names.is_empty() || request.pod_names.contains(&p.pod_name)
+                }) {
                     summary_lines.push(format!(
-                        "- 状态：{:?}（{}）",
-                        m.availability,
-                        m.message.unwrap_or_default()
+                        "- `{}`：CPU {}，内存 {}",
+                        item.pod_name,
+                        format_cpu_millicores(item.cpu_millicores),
+                        format_memory_bytes(item.memory_bytes)
                     ));
                 }
             }
+            _ => {
+                summary_lines.push(format!(
+                    "- 状态：{:?}（{}）",
+                    m.availability,
+                    m.message.unwrap_or_default()
+                ));
+            }
+        }
         summary_lines.push(String::new());
     }
 
@@ -508,7 +566,8 @@ pub async fn build_diagnostic_bundle_zip(
         detail: format!("创建诊断包文件失败（{}）：{e}", output_path.display()),
     })?;
     let mut zip = ZipWriter::new(file);
-    let zip_opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let zip_opts =
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
     let file_count = entries.len();
     for (name, content) in entries {
@@ -537,6 +596,64 @@ pub async fn build_diagnostic_bundle_zip(
         redacted_count: total_redacted,
         warnings,
     })
+}
+
+async fn collect_pod_logs_text(
+    pods_api: &Api<Pod>,
+    pod_name: &str,
+    containers: &[String],
+    tail_lines: i64,
+    previous: bool,
+) -> Result<String, KubectlError> {
+    if containers.is_empty() {
+        let lp = LogParams {
+            tail_lines: Some(tail_lines),
+            previous,
+            timestamps: true,
+            ..Default::default()
+        };
+        return request_with_timeout(pods_api.logs(pod_name, &lp))
+            .await
+            .map_err(|e| map_kube_error(&e, pod_name, "logs"));
+    }
+
+    let mut out = String::new();
+    let multi = containers.len() > 1;
+    let mut last_err: Option<KubectlError> = None;
+    let mut any_ok = false;
+
+    for container in containers {
+        let lp = LogParams {
+            container: Some(container.clone()),
+            tail_lines: Some(tail_lines),
+            previous,
+            timestamps: true,
+            ..Default::default()
+        };
+        match request_with_timeout(pods_api.logs(pod_name, &lp)).await {
+            Ok(text) => {
+                any_ok = true;
+                if multi {
+                    out.push_str(&format!("=== container: {container} ===\n"));
+                }
+                out.push_str(&text);
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Err(e) => {
+                last_err = Some(map_kube_error(&e, pod_name, "logs"));
+            }
+        }
+    }
+
+    if any_ok {
+        Ok(out)
+    } else if let Some(err) = last_err {
+        Err(err)
+    } else {
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -592,7 +709,11 @@ normal log line ok";
         let f = File::open(&path).unwrap();
         let mut archive = zip::ZipArchive::new(f).unwrap();
         let mut s = String::new();
-        archive.by_name("summary.md").unwrap().read_to_string(&mut s).unwrap();
+        archive
+            .by_name("summary.md")
+            .unwrap()
+            .read_to_string(&mut s)
+            .unwrap();
         assert!(!s.contains("topsecret123"));
         assert!(s.contains("<REDACTED>"));
     }

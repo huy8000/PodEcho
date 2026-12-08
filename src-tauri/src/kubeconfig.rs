@@ -300,7 +300,12 @@ pub async fn add_cluster_from_yaml(
         group,
         note,
     );
-    next.set_profile_safety(id, read_only, allow_port_forward_in_read_only, is_production);
+    next.set_profile_safety(
+        id,
+        read_only,
+        allow_port_forward_in_read_only,
+        is_production,
+    );
     next.activate_kubeconfig(Some(id))?;
     commit(&state, next, None).await
 }
@@ -343,7 +348,12 @@ pub async fn add_cluster_manual(
         group,
         note,
     );
-    next.set_profile_safety(id, read_only, allow_port_forward_in_read_only, is_production);
+    next.set_profile_safety(
+        id,
+        read_only,
+        allow_port_forward_in_read_only,
+        is_production,
+    );
     next.activate_kubeconfig(Some(id))?;
     commit(&state, next, None).await
 }

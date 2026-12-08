@@ -1,22 +1,21 @@
 use std::collections::HashMap;
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use kube::Client;
 use kube::api::{Api, DynamicObject, GroupVersionKind, ListParams};
 use kube::core::ApiResource;
-use kube::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::env::{KubectlOptions, resolve_environment};
-use crate::k8s::client::map_kube_error;
-use crate::k8s::discovery::ApiResourceDescriptor;
+use crate::env::KubectlOptions;
+use crate::k8s::client::{build_kube_client_from_options, map_kube_error, request_with_timeout};
+use crate::k8s::discovery::{ApiResourceDescriptor, discover_api_resources};
 use crate::k8s::inspect::{
-    ResourceDescribeResult, ResourceYamlResult, decode_secret_yaml_data, redact_secret_yaml,
+    ResourceDescribeResult, ResourceYamlResult, decode_secret_yaml_data,
+    fetch_namespace_events_for_describe, format_native_describe, redact_secret_yaml,
     strip_managed_fields_yaml, validate_resource_name,
 };
 use crate::kubectl::error::KubectlError;
-use crate::kubectl::executor::{KubectlTarget, run_command};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,8 +90,7 @@ pub async fn list_dynamic_resources(
     // 高频内置资源使用专精字段提取
     if is_specialized_builtin(desc) {
         let api = dynamic_api(client, desc, effective_ns);
-        let list = api
-            .list(&ListParams::default())
+        let list = request_with_timeout(api.list(&ListParams::default()))
             .await
             .map_err(|e| map_kube_error(&e, &desc.plural, "list"))?;
         return Ok(build_rows_from_dynamic_objects(desc, &list.items, false));
@@ -104,8 +102,7 @@ pub async fn list_dynamic_resources(
     }
 
     let api = dynamic_api(client, desc, effective_ns);
-    let list = api
-        .list(&ListParams::default())
+    let list = request_with_timeout(api.list(&ListParams::default()))
         .await
         .map_err(|e| map_kube_error(&e, &desc.plural, "list"))?;
     Ok(build_rows_from_dynamic_objects(desc, &list.items, false))
@@ -166,8 +163,7 @@ async fn fetch_server_table(
             detail: format!("构建 Table 请求失败：{e}"),
         })?;
 
-    let raw: RawTable = client
-        .request(req)
+    let raw: RawTable = request_with_timeout(client.request(req))
         .await
         .map_err(|e| map_kube_error(&e, &desc.plural, "list"))?;
 
@@ -222,10 +218,7 @@ fn parse_server_table(desc: &ApiResourceDescriptor, raw: RawTable) -> DynamicRes
 
     let mut rows = Vec::with_capacity(raw.rows.len());
     for row in raw.rows {
-        let meta = row
-            .object
-            .as_ref()
-            .and_then(|o| o.get("metadata"));
+        let meta = row.object.as_ref().and_then(|o| o.get("metadata"));
         let name = meta
             .and_then(|m| m.get("name"))
             .and_then(Value::as_str)
@@ -249,7 +242,10 @@ fn parse_server_table(desc: &ApiResourceDescriptor, raw: RawTable) -> DynamicRes
             .unwrap_or_else(|| "-".to_string());
 
         let mut labels = HashMap::new();
-        if let Some(obj) = meta.and_then(|m| m.get("labels")).and_then(Value::as_object) {
+        if let Some(obj) = meta
+            .and_then(|m| m.get("labels"))
+            .and_then(Value::as_object)
+        {
             for (k, v) in obj {
                 if let Some(sv) = v.as_str() {
                     labels.insert(k.clone(), sv.to_string());
@@ -290,7 +286,11 @@ fn parse_server_table(desc: &ApiResourceDescriptor, raw: RawTable) -> DynamicRes
             version: desc.version.clone(),
             plural: desc.plural.clone(),
             age,
-            status: if status.is_empty() { "-".to_string() } else { status },
+            status: if status.is_empty() {
+                "-".to_string()
+            } else {
+                status
+            },
             status_level,
             cells,
             labels,
@@ -370,7 +370,11 @@ pub fn build_rows_from_dynamic_objects(
         });
     }
 
-    rows.sort_by(|a, b| a.namespace.cmp(&b.namespace).then_with(|| a.name.cmp(&b.name)));
+    rows.sort_by(|a, b| {
+        a.namespace
+            .cmp(&b.namespace)
+            .then_with(|| a.name.cmp(&b.name))
+    });
 
     DynamicResourceListResult {
         descriptor: desc.clone(),
@@ -384,73 +388,220 @@ pub fn build_rows_from_dynamic_objects(
 fn columns_for_descriptor(desc: &ApiResourceDescriptor) -> Vec<DynamicTableColumn> {
     match (desc.group.as_str(), desc.plural.as_str()) {
         ("", "nodes") => vec![
-            DynamicTableColumn { key: "status".into(), label: "状态".into() },
-            DynamicTableColumn { key: "roles".into(), label: "角色".into() },
-            DynamicTableColumn { key: "version".into(), label: "Kubelet".into() },
-            DynamicTableColumn { key: "internalIp".into(), label: "内网 IP".into() },
-            DynamicTableColumn { key: "cpu".into(), label: "CPU".into() },
-            DynamicTableColumn { key: "memory".into(), label: "内存".into() },
-            DynamicTableColumn { key: "age".into(), label: "Age".into() },
+            DynamicTableColumn {
+                key: "status".into(),
+                label: "状态".into(),
+            },
+            DynamicTableColumn {
+                key: "roles".into(),
+                label: "角色".into(),
+            },
+            DynamicTableColumn {
+                key: "version".into(),
+                label: "Kubelet".into(),
+            },
+            DynamicTableColumn {
+                key: "internalIp".into(),
+                label: "内网 IP".into(),
+            },
+            DynamicTableColumn {
+                key: "cpu".into(),
+                label: "CPU".into(),
+            },
+            DynamicTableColumn {
+                key: "memory".into(),
+                label: "内存".into(),
+            },
+            DynamicTableColumn {
+                key: "age".into(),
+                label: "Age".into(),
+            },
         ],
         ("autoscaling", "horizontalpodautoscalers") => vec![
-            DynamicTableColumn { key: "_namespace".into(), label: "Namespace".into() },
-            DynamicTableColumn { key: "reference".into(), label: "目标工作负载".into() },
-            DynamicTableColumn { key: "replicas".into(), label: "当前 / 期望".into() },
-            DynamicTableColumn { key: "range".into(), label: "Min / Max".into() },
-            DynamicTableColumn { key: "status".into(), label: "状态".into() },
-            DynamicTableColumn { key: "age".into(), label: "Age".into() },
+            DynamicTableColumn {
+                key: "_namespace".into(),
+                label: "Namespace".into(),
+            },
+            DynamicTableColumn {
+                key: "reference".into(),
+                label: "目标工作负载".into(),
+            },
+            DynamicTableColumn {
+                key: "replicas".into(),
+                label: "当前 / 期望".into(),
+            },
+            DynamicTableColumn {
+                key: "range".into(),
+                label: "Min / Max".into(),
+            },
+            DynamicTableColumn {
+                key: "status".into(),
+                label: "状态".into(),
+            },
+            DynamicTableColumn {
+                key: "age".into(),
+                label: "Age".into(),
+            },
         ],
         ("", "persistentvolumeclaims") => vec![
-            DynamicTableColumn { key: "_namespace".into(), label: "Namespace".into() },
-            DynamicTableColumn { key: "status".into(), label: "状态".into() },
-            DynamicTableColumn { key: "capacity".into(), label: "容量".into() },
-            DynamicTableColumn { key: "accessModes".into(), label: "访问模式".into() },
-            DynamicTableColumn { key: "storageClass".into(), label: "StorageClass".into() },
-            DynamicTableColumn { key: "volume".into(), label: "绑定 PV".into() },
-            DynamicTableColumn { key: "age".into(), label: "Age".into() },
+            DynamicTableColumn {
+                key: "_namespace".into(),
+                label: "Namespace".into(),
+            },
+            DynamicTableColumn {
+                key: "status".into(),
+                label: "状态".into(),
+            },
+            DynamicTableColumn {
+                key: "capacity".into(),
+                label: "容量".into(),
+            },
+            DynamicTableColumn {
+                key: "accessModes".into(),
+                label: "访问模式".into(),
+            },
+            DynamicTableColumn {
+                key: "storageClass".into(),
+                label: "StorageClass".into(),
+            },
+            DynamicTableColumn {
+                key: "volume".into(),
+                label: "绑定 PV".into(),
+            },
+            DynamicTableColumn {
+                key: "age".into(),
+                label: "Age".into(),
+            },
         ],
         ("networking.k8s.io", "ingresses") => vec![
-            DynamicTableColumn { key: "_namespace".into(), label: "Namespace".into() },
-            DynamicTableColumn { key: "class".into(), label: "Class".into() },
-            DynamicTableColumn { key: "hosts".into(), label: "Hosts".into() },
-            DynamicTableColumn { key: "backends".into(), label: "后端摘要".into() },
-            DynamicTableColumn { key: "tls".into(), label: "TLS".into() },
-            DynamicTableColumn { key: "age".into(), label: "Age".into() },
+            DynamicTableColumn {
+                key: "_namespace".into(),
+                label: "Namespace".into(),
+            },
+            DynamicTableColumn {
+                key: "class".into(),
+                label: "Class".into(),
+            },
+            DynamicTableColumn {
+                key: "hosts".into(),
+                label: "Hosts".into(),
+            },
+            DynamicTableColumn {
+                key: "backends".into(),
+                label: "后端摘要".into(),
+            },
+            DynamicTableColumn {
+                key: "tls".into(),
+                label: "TLS".into(),
+            },
+            DynamicTableColumn {
+                key: "age".into(),
+                label: "Age".into(),
+            },
         ],
         ("", "configmaps") => vec![
-            DynamicTableColumn { key: "_namespace".into(), label: "Namespace".into() },
-            DynamicTableColumn { key: "keysCount".into(), label: "条目数".into() },
-            DynamicTableColumn { key: "keysPreview".into(), label: "Key 预览".into() },
-            DynamicTableColumn { key: "age".into(), label: "Age".into() },
+            DynamicTableColumn {
+                key: "_namespace".into(),
+                label: "Namespace".into(),
+            },
+            DynamicTableColumn {
+                key: "keysCount".into(),
+                label: "条目数".into(),
+            },
+            DynamicTableColumn {
+                key: "keysPreview".into(),
+                label: "Key 预览".into(),
+            },
+            DynamicTableColumn {
+                key: "age".into(),
+                label: "Age".into(),
+            },
         ],
         ("", "secrets") => vec![
-            DynamicTableColumn { key: "_namespace".into(), label: "Namespace".into() },
-            DynamicTableColumn { key: "type".into(), label: "类型".into() },
-            DynamicTableColumn { key: "keysCount".into(), label: "条目数".into() },
-            DynamicTableColumn { key: "age".into(), label: "Age".into() },
+            DynamicTableColumn {
+                key: "_namespace".into(),
+                label: "Namespace".into(),
+            },
+            DynamicTableColumn {
+                key: "type".into(),
+                label: "类型".into(),
+            },
+            DynamicTableColumn {
+                key: "keysCount".into(),
+                label: "条目数".into(),
+            },
+            DynamicTableColumn {
+                key: "age".into(),
+                label: "Age".into(),
+            },
         ],
         ("apps", "daemonsets") => vec![
-            DynamicTableColumn { key: "_namespace".into(), label: "Namespace".into() },
-            DynamicTableColumn { key: "ready".into(), label: "Ready / Desired".into() },
-            DynamicTableColumn { key: "upToDate".into(), label: "Updated".into() },
-            DynamicTableColumn { key: "available".into(), label: "Available".into() },
-            DynamicTableColumn { key: "age".into(), label: "Age".into() },
+            DynamicTableColumn {
+                key: "_namespace".into(),
+                label: "Namespace".into(),
+            },
+            DynamicTableColumn {
+                key: "ready".into(),
+                label: "Ready / Desired".into(),
+            },
+            DynamicTableColumn {
+                key: "upToDate".into(),
+                label: "Updated".into(),
+            },
+            DynamicTableColumn {
+                key: "available".into(),
+                label: "Available".into(),
+            },
+            DynamicTableColumn {
+                key: "age".into(),
+                label: "Age".into(),
+            },
         ],
         ("batch", "cronjobs") => vec![
-            DynamicTableColumn { key: "_namespace".into(), label: "Namespace".into() },
-            DynamicTableColumn { key: "schedule".into(), label: "Schedule".into() },
-            DynamicTableColumn { key: "suspend".into(), label: "Suspend".into() },
-            DynamicTableColumn { key: "active".into(), label: "Active".into() },
-            DynamicTableColumn { key: "lastSchedule".into(), label: "最近调度".into() },
-            DynamicTableColumn { key: "age".into(), label: "Age".into() },
+            DynamicTableColumn {
+                key: "_namespace".into(),
+                label: "Namespace".into(),
+            },
+            DynamicTableColumn {
+                key: "schedule".into(),
+                label: "Schedule".into(),
+            },
+            DynamicTableColumn {
+                key: "suspend".into(),
+                label: "Suspend".into(),
+            },
+            DynamicTableColumn {
+                key: "active".into(),
+                label: "Active".into(),
+            },
+            DynamicTableColumn {
+                key: "lastSchedule".into(),
+                label: "最近调度".into(),
+            },
+            DynamicTableColumn {
+                key: "age".into(),
+                label: "Age".into(),
+            },
         ],
         _ => {
-            let mut cols = vec![DynamicTableColumn { key: "name".into(), label: "Name".into() }];
+            let mut cols = vec![DynamicTableColumn {
+                key: "name".into(),
+                label: "Name".into(),
+            }];
             if desc.namespaced {
-                cols.push(DynamicTableColumn { key: "_namespace".into(), label: "Namespace".into() });
+                cols.push(DynamicTableColumn {
+                    key: "_namespace".into(),
+                    label: "Namespace".into(),
+                });
             }
-            cols.push(DynamicTableColumn { key: "status".into(), label: "状态".into() });
-            cols.push(DynamicTableColumn { key: "age".into(), label: "Age".into() });
+            cols.push(DynamicTableColumn {
+                key: "status".into(),
+                label: "状态".into(),
+            });
+            cols.push(DynamicTableColumn {
+                key: "age".into(),
+                label: "Age".into(),
+            });
             cols
         }
     }
@@ -476,9 +627,8 @@ fn extract_specialized_cells(
                 .pointer("/status/conditions")
                 .and_then(Value::as_array)
                 .and_then(|arr| {
-                    arr.iter().find(|c| {
-                        c.get("type").and_then(Value::as_str) == Some("Ready")
-                    })
+                    arr.iter()
+                        .find(|c| c.get("type").and_then(Value::as_str) == Some("Ready"))
                 })
                 .and_then(|c| c.get("status").and_then(Value::as_str))
                 == Some("True");
@@ -674,7 +824,9 @@ fn extract_specialized_cells(
                 for r in arr {
                     if let Some(paths) = r.pointer("/http/paths").and_then(Value::as_array) {
                         for p in paths {
-                            if let Some(svc) = p.pointer("/backend/service/name").and_then(Value::as_str) {
+                            if let Some(svc) =
+                                p.pointer("/backend/service/name").and_then(Value::as_str)
+                            {
                                 backends.push(svc.to_string());
                             }
                         }
@@ -864,7 +1016,9 @@ pub fn format_age_from_rfc3339(ts: &str) -> String {
     let Ok(parsed) = DateTime::parse_from_rfc3339(ts.trim()) else {
         return "-".to_string();
     };
-    let secs = (Utc::now() - parsed.with_timezone(&Utc)).num_seconds().max(0);
+    let secs = (Utc::now() - parsed.with_timezone(&Utc))
+        .num_seconds()
+        .max(0);
     if secs < 60 {
         format!("{secs}s")
     } else if secs < 3600 {
@@ -886,8 +1040,7 @@ pub async fn get_dynamic_resource_yaml(
 ) -> Result<ResourceYamlResult, KubectlError> {
     let safe_name = validate_resource_name(name)?;
     let api = dynamic_api(client, desc, namespace);
-    let obj = api
-        .get(&safe_name)
+    let obj = request_with_timeout(api.get(&safe_name))
         .await
         .map_err(|e| map_kube_error(&e, &desc.plural, "get"))?;
 
@@ -941,6 +1094,74 @@ pub fn validate_resource_segment(segment: &str, label: &str) -> Result<String, K
     Ok(trimmed.to_string())
 }
 
+pub async fn describe_dynamic_resource_with_client(
+    client: &Client,
+    cached_resources: Option<&[ApiResourceDescriptor]>,
+    namespace: Option<&str>,
+    plural: &str,
+    group: &str,
+    name: &str,
+) -> Result<ResourceDescribeResult, KubectlError> {
+    let safe_plural = validate_resource_segment(plural, "资源复数名称")?;
+    let safe_name = validate_resource_name(name)?;
+    let trimmed_group = group.trim();
+    let safe_group = if trimmed_group.is_empty() {
+        String::new()
+    } else {
+        validate_resource_segment(trimmed_group, "API 组名")?
+    };
+    let resource_type = if safe_group.is_empty() {
+        safe_plural.clone()
+    } else {
+        format!("{safe_plural}.{safe_group}")
+    };
+
+    let cached_hit = cached_resources.and_then(|list| {
+        list.iter()
+            .find(|r| r.plural == safe_plural && r.group == safe_group)
+            .cloned()
+    });
+    let desc = match cached_hit {
+        Some(d) => d,
+        None => discover_api_resources(client)
+            .await?
+            .resources
+            .into_iter()
+            .find(|r| r.plural == safe_plural && r.group == safe_group)
+            .ok_or_else(|| KubectlError::NotFound {
+                resource: resource_type.clone(),
+                detail: format!("未在集群中发现资源类型：{resource_type}"),
+            })?,
+    };
+
+    let ns_trimmed = namespace.map(str::trim).filter(|s| !s.is_empty());
+    let api = dynamic_api(client, &desc, ns_trimmed);
+    let hint = format!("{resource_type}/{safe_name}");
+    let obj = request_with_timeout(api.get(&safe_name))
+        .await
+        .map_err(|e| map_kube_error(&e, &hint, "get"))?;
+
+    let obj_val = serde_json::to_value(&obj).map_err(|e| KubectlError::CommandFailed {
+        exit_code: None,
+        detail: format!("序列化资源对象失败：{e}"),
+    })?;
+    let events = match ns_trimmed {
+        Some(ns) => {
+            fetch_namespace_events_for_describe(client, ns, obj.metadata.uid.as_deref(), &safe_name)
+                .await
+        }
+        None => Vec::new(),
+    };
+    let output = format_native_describe(&obj_val, &events);
+
+    Ok(ResourceDescribeResult {
+        kind: desc.kind,
+        name: safe_name,
+        namespace: ns_trimmed.unwrap_or_default().to_string(),
+        output,
+    })
+}
+
 pub async fn describe_dynamic_resource(
     options: &KubectlOptions,
     context: &str,
@@ -949,38 +1170,8 @@ pub async fn describe_dynamic_resource(
     group: &str,
     name: &str,
 ) -> Result<ResourceDescribeResult, KubectlError> {
-    let safe_plural = validate_resource_segment(plural, "资源复数名称")?;
-    let safe_name = validate_resource_name(name)?;
-    let resource_type = if group.trim().is_empty() {
-        safe_plural.clone()
-    } else {
-        let safe_group = validate_resource_segment(group, "API 组名")?;
-        format!("{safe_plural}.{safe_group}")
-    };
-
-    let env = resolve_environment(options).await?;
-    let ns_trimmed = namespace.map(str::trim).filter(|s| !s.is_empty());
-    let target = match ns_trimmed {
-        Some(ns) => KubectlTarget::namespaced(context, ns),
-        None => KubectlTarget::cluster_scoped(context),
-    };
-    let hint = format!("{resource_type}/{safe_name}");
-    let output = run_command(
-        &env,
-        Some(&target),
-        &["describe", &resource_type, &safe_name],
-        Duration::from_secs(12),
-        &hint,
-        "describe",
-    )
-    .await?;
-
-    Ok(ResourceDescribeResult {
-        kind: resource_type,
-        name: safe_name,
-        namespace: ns_trimmed.unwrap_or_default().to_string(),
-        output,
-    })
+    let client = build_kube_client_from_options(options, context).await?;
+    describe_dynamic_resource_with_client(&client, None, namespace, plural, group, name).await
 }
 
 #[cfg(test)]

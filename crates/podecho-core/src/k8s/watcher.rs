@@ -16,7 +16,9 @@ use tokio::task::JoinHandle;
 
 use crate::k8s::client::is_http_status;
 use crate::k8s::discovery::ApiResourceDescriptor;
-use crate::k8s::dynamic::{DynamicResourceListResult, build_rows_from_dynamic_objects, dynamic_api};
+use crate::k8s::dynamic::{
+    DynamicResourceListResult, build_rows_from_dynamic_objects, dynamic_api,
+};
 use crate::k8s::models::{
     K8sDeployment, K8sJob, K8sPod, K8sReplicaSet, K8sStatefulSet, NamespaceResourcesSnapshot,
     ResourceLoadState,
@@ -419,7 +421,9 @@ impl ResourceWatchManager {
                             watch_emit(DynamicWatchEvent {
                                 resource_id: watch_res_id.clone(),
                                 state: WatchState::Error,
-                                message: Some("缺少该资源的 Watch/List 权限（403 Forbidden）".into()),
+                                message: Some(
+                                    "缺少该资源的 Watch/List 权限（403 Forbidden）".into(),
+                                ),
                                 result: None,
                             });
                             break;
@@ -479,11 +483,12 @@ impl ResourceWatchManager {
                 let res = build_rows_from_dynamic_objects(&emit_desc, &objs, false);
                 {
                     let mut idx = emit_session.search_index.write().await;
-                    idx.upsert_dynamic_rows(
+                    idx.replace_dynamic_rows(
                         emit_session.source_id,
                         &emit_session.cluster_name,
                         &emit_session.context,
-                        emit_desc.namespaced,
+                        &emit_desc,
+                        namespace.as_deref(),
                         &res.rows,
                     );
                 }

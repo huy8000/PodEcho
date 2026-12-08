@@ -17,25 +17,23 @@ pub fn run() {
             {
                 let app_menu = menu::build_app_menu(app.handle())?;
                 app.set_menu(app_menu)?;
-                app.on_menu_event(|app_handle, event| {
-                    match event.id().as_ref() {
-                        "quick_find" => {
-                            let _ = app_handle.emit("podecho://quick-find", ());
-                        }
-                        "new_tab" => {
-                            let _ = app_handle.emit("podecho://new-tab", ());
-                        }
-                        "close_tab" => {
-                            let _ = app_handle.emit("podecho://close-tab", ());
-                        }
-                        "toggle_sidebar" => {
-                            let _ = app_handle.emit("podecho://toggle-sidebar", ());
-                        }
-                        "check_updates" => {
-                            let _ = app_handle.emit("podecho://check-update", ());
-                        }
-                        _ => {}
+                app.on_menu_event(|app_handle, event| match event.id().as_ref() {
+                    "quick_find" => {
+                        let _ = app_handle.emit("podecho://quick-find", ());
                     }
+                    "new_tab" => {
+                        let _ = app_handle.emit("podecho://new-tab", ());
+                    }
+                    "close_tab" => {
+                        let _ = app_handle.emit("podecho://close-tab", ());
+                    }
+                    "toggle_sidebar" => {
+                        let _ = app_handle.emit("podecho://toggle-sidebar", ());
+                    }
+                    "check_updates" => {
+                        let _ = app_handle.emit("podecho://check-update", ());
+                    }
+                    _ => {}
                 });
             }
             let _ = app;

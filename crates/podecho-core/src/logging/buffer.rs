@@ -161,7 +161,10 @@ impl LogBuffer {
             anchor_id,
             pod_name: target_pod,
             container_name: target_container,
-            entries: same_stream[start..end].iter().map(|e| (*e).clone()).collect(),
+            entries: same_stream[start..end]
+                .iter()
+                .map(|e| (*e).clone())
+                .collect(),
         })
     }
 
@@ -179,10 +182,7 @@ impl LogBuffer {
             (end_id, start_id)
         };
 
-        let truncated_from_start = self
-            .entries
-            .front()
-            .is_some_and(|first| first.id > lo);
+        let truncated_from_start = self.entries.front().is_some_and(|first| first.id > lo);
 
         let mut lines = Vec::new();
         for e in &self.entries {
@@ -246,10 +246,34 @@ mod tests {
     #[test]
     fn enforces_max_lines_and_keeps_stable_ids() {
         let mut buf = LogBuffer::new(3, 1024 * 1024);
-        let e1 = buf.push(None, "p".into(), "c".into(), "line1".into(), LogEntryKind::Stdout);
-        let e2 = buf.push(None, "p".into(), "c".into(), "line2".into(), LogEntryKind::Stdout);
-        let e3 = buf.push(None, "p".into(), "c".into(), "line3".into(), LogEntryKind::Stdout);
-        let e4 = buf.push(None, "p".into(), "c".into(), "line4".into(), LogEntryKind::Stdout);
+        let e1 = buf.push(
+            None,
+            "p".into(),
+            "c".into(),
+            "line1".into(),
+            LogEntryKind::Stdout,
+        );
+        let e2 = buf.push(
+            None,
+            "p".into(),
+            "c".into(),
+            "line2".into(),
+            LogEntryKind::Stdout,
+        );
+        let e3 = buf.push(
+            None,
+            "p".into(),
+            "c".into(),
+            "line3".into(),
+            LogEntryKind::Stdout,
+        );
+        let e4 = buf.push(
+            None,
+            "p".into(),
+            "c".into(),
+            "line4".into(),
+            LogEntryKind::Stdout,
+        );
 
         assert_eq!(e1.id, 1);
         assert_eq!(e2.id, 2);
@@ -285,7 +309,10 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 200);
         assert_eq!(lines[0], "2026-12-07T02:00:00Z [web-1/app] INFO row-10001");
-        assert_eq!(lines[199], "2026-12-07T02:00:00Z [web-1/app] ERROR row-10200");
+        assert_eq!(
+            lines[199],
+            "2026-12-07T02:00:00Z [web-1/app] ERROR row-10200"
+        );
 
         let criteria = LogFilterCriteria {
             level_filter: LogLevelFilter::ErrorOnly,
@@ -299,17 +326,56 @@ mod tests {
     #[test]
     fn context_window_strictly_isolates_same_pod_and_container() {
         let mut buf = LogBuffer::new(100, 1024 * 1024);
-        let a1 = buf.push(None, "pod-a".into(), "app".into(), "a-1".into(), LogEntryKind::Stdout);
-        let _b1 = buf.push(None, "pod-b".into(), "app".into(), "b-1".into(), LogEntryKind::Stdout);
-        let _a_side = buf.push(None, "pod-a".into(), "sidecar".into(), "side-1".into(), LogEntryKind::Stdout);
-        let a2 = buf.push(None, "pod-a".into(), "app".into(), "a-2 ERROR".into(), LogEntryKind::Stdout);
-        let _b2 = buf.push(None, "pod-b".into(), "app".into(), "b-2".into(), LogEntryKind::Stdout);
-        let a3 = buf.push(None, "pod-a".into(), "app".into(), "a-3".into(), LogEntryKind::Stdout);
+        let a1 = buf.push(
+            None,
+            "pod-a".into(),
+            "app".into(),
+            "a-1".into(),
+            LogEntryKind::Stdout,
+        );
+        let _b1 = buf.push(
+            None,
+            "pod-b".into(),
+            "app".into(),
+            "b-1".into(),
+            LogEntryKind::Stdout,
+        );
+        let _a_side = buf.push(
+            None,
+            "pod-a".into(),
+            "sidecar".into(),
+            "side-1".into(),
+            LogEntryKind::Stdout,
+        );
+        let a2 = buf.push(
+            None,
+            "pod-a".into(),
+            "app".into(),
+            "a-2 ERROR".into(),
+            LogEntryKind::Stdout,
+        );
+        let _b2 = buf.push(
+            None,
+            "pod-b".into(),
+            "app".into(),
+            "b-2".into(),
+            LogEntryKind::Stdout,
+        );
+        let a3 = buf.push(
+            None,
+            "pod-a".into(),
+            "app".into(),
+            "a-3".into(),
+            LogEntryKind::Stdout,
+        );
 
         let ctx = buf.get_same_container_context(a2.id, 20).unwrap();
         assert_eq!(ctx.pod_name, "pod-a");
         assert_eq!(ctx.container_name, "app");
         let msgs: Vec<&str> = ctx.entries.iter().map(|e| e.message.as_str()).collect();
-        assert_eq!(msgs, vec![a1.message.as_str(), "a-2 ERROR", a3.message.as_str()]);
+        assert_eq!(
+            msgs,
+            vec![a1.message.as_str(), "a-2 ERROR", a3.message.as_str()]
+        );
     }
 }

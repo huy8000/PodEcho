@@ -4,10 +4,17 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::Duration;
 
+use kube::Client;
+use kube::api::{Api, ListParams};
+use kube::config::Kubeconfig;
+use kube::core::{ApiResource, DynamicObject};
 use serde::{Deserialize, Serialize};
 
-use crate::env::{
-    EnvironmentStatus, KubectlOptions, check_environment_status, resolve_environment,
+use crate::env::{EnvironmentStatus, KubectlOptions, check_environment_status};
+use crate::k8s::client::{
+    build_kube_client_from_options, build_kube_client_from_yaml, encode_base64,
+    flatten_and_minify_kubeconfig, is_http_status, map_kube_error, read_kubeconfig_as_json,
+    request_with_timeout,
 };
 use crate::k8s::models::{
     K8sDeployment, K8sEventItem, K8sJob, K8sList, K8sPod, K8sRawEvent, K8sRawService,
@@ -16,7 +23,6 @@ use crate::k8s::models::{
 };
 use crate::k8s::ownership::resolve_ownership;
 use crate::kubectl::error::KubectlError;
-use crate::kubectl::executor::{KubectlTarget, run_command};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -59,16 +65,11 @@ impl KubectlProvider {
     }
 
     pub async fn list_importable_clusters(&self) -> Result<Vec<ImportableCluster>, KubectlError> {
-        let env = resolve_environment(&self.options).await?;
-        let raw = run_command(
-            &env,
-            None,
-            &["config", "view", "-o", "json"],
-            Duration::from_secs(6),
-            "kubeconfig",
-            "view",
-        )
-        .await?;
+        let (json_val, _) = read_kubeconfig_as_json(self.options.kubeconfig_path.as_deref())?;
+        let raw = serde_json::to_string(&json_val).map_err(|e| KubectlError::CommandFailed {
+            exit_code: None,
+            detail: format!("序列化 kubeconfig 失败: {e}"),
+        })?;
         parse_kubeconfig_importables(&raw)
     }
 
@@ -76,43 +77,24 @@ impl KubectlProvider {
         &self,
         context_name: &str,
     ) -> Result<String, KubectlError> {
-        let env = resolve_environment(&self.options).await?;
-        let target = KubectlTarget::cluster_scoped(context_name);
-        run_command(
-            &env,
-            Some(&target),
-            &["config", "view", "--raw", "--flatten", "--minify"],
-            Duration::from_secs(10),
-            "kubeconfig",
-            "view",
-        )
-        .await
+        flatten_and_minify_kubeconfig(self.options.kubeconfig_path.as_deref(), context_name)
     }
 
     pub async fn export_parsed_kubeconfig(
         &self,
         context_name: &str,
     ) -> Result<ParsedClusterConfig, KubectlError> {
-        let env = resolve_environment(&self.options).await?;
-        let target = KubectlTarget::cluster_scoped(context_name);
-        let (yaml, raw_json) = tokio::try_join!(
-            run_command(
-                &env,
-                Some(&target),
-                &["config", "view", "--raw", "--flatten", "--minify"],
-                Duration::from_secs(10),
-                "kubeconfig",
-                "view",
-            ),
-            run_command(
-                &env,
-                Some(&target),
-                &["config", "view", "--raw", "--flatten", "--minify", "-o", "json"],
-                Duration::from_secs(10),
-                "kubeconfig",
-                "view",
-            )
-        )?;
+        let yaml =
+            flatten_and_minify_kubeconfig(self.options.kubeconfig_path.as_deref(), context_name)?;
+        let val: serde_json::Value =
+            serde_yaml_ng::from_str(&yaml).map_err(|e| KubectlError::CommandFailed {
+                exit_code: None,
+                detail: format!("解析精简 kubeconfig 失败: {e}"),
+            })?;
+        let raw_json = serde_json::to_string(&val).map_err(|e| KubectlError::CommandFailed {
+            exit_code: None,
+            detail: format!("序列化 kubeconfig JSON 失败: {e}"),
+        })?;
         parse_single_kubeconfig_json(&raw_json, yaml)
     }
 }
@@ -124,16 +106,12 @@ impl ClusterProvider for KubectlProvider {
 
     fn list_contexts<'a>(&'a self) -> BoxFuture<'a, Result<Vec<KubeContext>, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(&self.options).await?;
-            let raw = run_command(
-                &env,
-                None,
-                &["config", "view", "-o", "json"],
-                Duration::from_secs(6),
-                "kubeconfig",
-                "view",
-            )
-            .await?;
+            let (json_val, _) = read_kubeconfig_as_json(self.options.kubeconfig_path.as_deref())?;
+            let raw =
+                serde_json::to_string(&json_val).map_err(|e| KubectlError::CommandFailed {
+                    exit_code: None,
+                    detail: format!("序列化 kubeconfig 失败: {e}"),
+                })?;
             parse_kubeconfig_contexts(&raw)
         })
     }
@@ -145,26 +123,15 @@ impl ClusterProvider for KubectlProvider {
         custom_namespaces: &'a [String],
     ) -> BoxFuture<'a, Result<NamespaceListResult, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(&self.options).await?;
-            let target = KubectlTarget::cluster_scoped(context);
-            match run_command(
-                &env,
-                Some(&target),
-                &["get", "namespaces", "-o", "json"],
-                Duration::from_secs(12),
-                "namespaces",
-                "list",
-            )
-            .await
-            {
-                Ok(raw) => {
-                    let parsed: K8sList<NsItem> =
-                        serde_json::from_str(&raw).map_err(|e| KubectlError::CommandFailed {
-                            exit_code: None,
-                            detail: format!("解析命名空间 JSON 失败: {e}"),
-                        })?;
-                    let mut names: Vec<String> =
-                        parsed.items.into_iter().map(|i| i.metadata.name).collect();
+            let client = build_kube_client_from_options(&self.options, context).await?;
+            let ns_api: Api<k8s_openapi::api::core::v1::Namespace> = Api::all(client);
+            match request_with_timeout(ns_api.list(&ListParams::default())).await {
+                Ok(list) => {
+                    let mut names: Vec<String> = list
+                        .items
+                        .into_iter()
+                        .filter_map(|ns| ns.metadata.name)
+                        .collect();
                     for custom in custom_namespaces {
                         if !names.contains(custom) {
                             names.push(custom.clone());
@@ -177,7 +144,7 @@ impl ClusterProvider for KubectlProvider {
                         warning: None,
                     })
                 }
-                Err(KubectlError::PermissionDenied { .. }) => {
+                Err(err) if is_http_status(&err, 403) => {
                     let mut names = Vec::new();
                     if let Some(def) = default_ns
                         && !def.is_empty()
@@ -200,7 +167,7 @@ impl ClusterProvider for KubectlProvider {
                         ),
                     })
                 }
-                Err(e) => Err(e),
+                Err(err) => Err(map_kube_error(&err, "namespaces", "list")),
             }
         })
     }
@@ -211,16 +178,20 @@ impl ClusterProvider for KubectlProvider {
         namespace: &'a str,
     ) -> BoxFuture<'a, Result<NamespaceResourcesSnapshot, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(&self.options).await?;
-            let target = KubectlTarget::namespaced(context, namespace);
-            let timeout = Duration::from_secs(15);
+            let client = build_kube_client_from_options(&self.options, context).await?;
+
+            let deploy_ar = ApiResource::erase::<k8s_openapi::api::apps::v1::Deployment>(&());
+            let sts_ar = ApiResource::erase::<k8s_openapi::api::apps::v1::StatefulSet>(&());
+            let job_ar = ApiResource::erase::<k8s_openapi::api::batch::v1::Job>(&());
+            let rs_ar = ApiResource::erase::<k8s_openapi::api::apps::v1::ReplicaSet>(&());
+            let pod_ar = ApiResource::erase::<k8s_openapi::api::core::v1::Pod>(&());
 
             let (deploys, stss, jobs, rss, pods) = tokio::join!(
-                fetch_resource_list::<K8sDeployment>(&env, &target, "deployments", timeout),
-                fetch_resource_list::<K8sStatefulSet>(&env, &target, "statefulsets", timeout),
-                fetch_resource_list::<K8sJob>(&env, &target, "jobs", timeout),
-                fetch_resource_list::<K8sReplicaSet>(&env, &target, "replicasets", timeout),
-                fetch_resource_list::<K8sPod>(&env, &target, "pods", timeout),
+                fetch_resource_list::<K8sDeployment>(&client, namespace, &deploy_ar, "deployments"),
+                fetch_resource_list::<K8sStatefulSet>(&client, namespace, &sts_ar, "statefulsets"),
+                fetch_resource_list::<K8sJob>(&client, namespace, &job_ar, "jobs"),
+                fetch_resource_list::<K8sReplicaSet>(&client, namespace, &rs_ar, "replicasets"),
+                fetch_resource_list::<K8sPod>(&client, namespace, &pod_ar, "pods"),
             );
 
             Ok(resolve_ownership(
@@ -236,26 +207,26 @@ impl ClusterProvider for KubectlProvider {
         involved_uids: &'a [String],
     ) -> BoxFuture<'a, Result<ResourceLoadState<Vec<K8sEventItem>>, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(&self.options).await?;
-            let target = KubectlTarget::namespaced(context, namespace);
-            match run_command(
-                &env,
-                Some(&target),
-                &["get", "events", "-o", "json"],
-                Duration::from_secs(12),
-                "events",
-                "list",
-            )
-            .await
-            {
-                Ok(raw) => match parse_and_filter_events(&raw, involved_uids) {
-                    Ok(events) => Ok(ResourceLoadState::Loaded(events)),
-                    Err(err) => Ok(ResourceLoadState::Error(err)),
+            let client = build_kube_client_from_options(&self.options, context).await?;
+            let ev_ar = ApiResource::erase::<k8s_openapi::api::core::v1::Event>(&());
+            let api: Api<DynamicObject> = Api::namespaced_with(client, namespace, &ev_ar);
+            match request_with_timeout(api.list(&ListParams::default())).await {
+                Ok(list) => match serde_json::to_string(&list) {
+                    Ok(raw) => match parse_and_filter_events(&raw, involved_uids) {
+                        Ok(events) => Ok(ResourceLoadState::Loaded(events)),
+                        Err(err) => Ok(ResourceLoadState::Error(err)),
+                    },
+                    Err(e) => Ok(ResourceLoadState::Error(KubectlError::CommandFailed {
+                        exit_code: None,
+                        detail: format!("序列化 Events 失败: {e}"),
+                    })),
                 },
-                Err(KubectlError::PermissionDenied { detail, .. }) => {
-                    Ok(ResourceLoadState::Forbidden(detail))
-                }
-                Err(err) => Ok(ResourceLoadState::Error(err)),
+                Err(err) => match map_kube_error(&err, "events", "list") {
+                    KubectlError::PermissionDenied { detail, .. } => {
+                        Ok(ResourceLoadState::Forbidden(detail))
+                    }
+                    mapped => Ok(ResourceLoadState::Error(mapped)),
+                },
             }
         })
     }
@@ -266,21 +237,15 @@ impl ClusterProvider for KubectlProvider {
         namespace: &'a str,
     ) -> BoxFuture<'a, Result<ResourceLoadState<Vec<K8sServiceItem>>, KubectlError>> {
         Box::pin(async move {
-            let env = resolve_environment(&self.options).await?;
-            let target = KubectlTarget::namespaced(context, namespace);
-            match run_command(
-                &env,
-                Some(&target),
-                &["get", "services", "-o", "json"],
-                Duration::from_secs(10),
-                "services",
-                "list",
-            )
-            .await
-            {
-                Ok(raw) => match serde_json::from_str::<K8sList<K8sRawService>>(&raw) {
-                    Ok(list) => {
-                        let mut services: Vec<K8sServiceItem> = list
+            let client = build_kube_client_from_options(&self.options, context).await?;
+            let svc_ar = ApiResource::erase::<k8s_openapi::api::core::v1::Service>(&());
+            let api: Api<DynamicObject> = Api::namespaced_with(client, namespace, &svc_ar);
+            match request_with_timeout(api.list(&ListParams::default())).await {
+                Ok(list) => match serde_json::to_value(&list)
+                    .and_then(serde_json::from_value::<K8sList<K8sRawService>>)
+                {
+                    Ok(parsed) => {
+                        let mut services: Vec<K8sServiceItem> = parsed
                             .items
                             .into_iter()
                             .filter(|s| !s.spec.ports.is_empty())
@@ -312,10 +277,12 @@ impl ClusterProvider for KubectlProvider {
                         detail: format!("解析 Services JSON 失败: {e}"),
                     })),
                 },
-                Err(KubectlError::PermissionDenied { detail, .. }) => {
-                    Ok(ResourceLoadState::Forbidden(detail))
-                }
-                Err(err) => Ok(ResourceLoadState::Error(err)),
+                Err(err) => match map_kube_error(&err, "services", "list") {
+                    KubectlError::PermissionDenied { detail, .. } => {
+                        Ok(ResourceLoadState::Forbidden(detail))
+                    }
+                    mapped => Ok(ResourceLoadState::Error(mapped)),
+                },
             }
         })
     }
@@ -351,11 +318,7 @@ pub fn parse_and_filter_events(
                 .or(ev.event_time)
                 .or(ev.metadata.creation_timestamp);
 
-            let count = ev
-                .series
-                .and_then(|s| s.count)
-                .or(ev.count)
-                .unwrap_or(1);
+            let count = ev.series.and_then(|s| s.count).or(ev.count).unwrap_or(1);
 
             Some(K8sEventItem {
                 uid: ev.metadata.uid,
@@ -376,41 +339,27 @@ pub fn parse_and_filter_events(
 }
 
 async fn fetch_resource_list<T: serde::de::DeserializeOwned>(
-    env: &crate::env::ResolvedEnv,
-    target: &KubectlTarget,
+    client: &Client,
+    namespace: &str,
+    ar: &ApiResource,
     resource: &str,
-    timeout: Duration,
 ) -> ResourceLoadState<Vec<T>> {
-    match run_command(
-        env,
-        Some(target),
-        &["get", resource, "-o", "json"],
-        timeout,
-        resource,
-        "list",
-    )
-    .await
-    {
-        Ok(raw) => match serde_json::from_str::<K8sList<T>>(&raw) {
-            Ok(list) => ResourceLoadState::Loaded(list.items),
-            Err(e) => ResourceLoadState::Error(KubectlError::CommandFailed {
-                exit_code: None,
-                detail: format!("解析 {resource} JSON 失败: {e}"),
-            }),
+    let api: Api<DynamicObject> = Api::namespaced_with(client.clone(), namespace, ar);
+    match request_with_timeout(api.list(&ListParams::default())).await {
+        Ok(list) => {
+            match serde_json::to_value(&list).and_then(serde_json::from_value::<K8sList<T>>) {
+                Ok(parsed) => ResourceLoadState::Loaded(parsed.items),
+                Err(e) => ResourceLoadState::Error(KubectlError::CommandFailed {
+                    exit_code: None,
+                    detail: format!("解析 {resource} JSON 失败: {e}"),
+                }),
+            }
+        }
+        Err(err) => match map_kube_error(&err, resource, "list") {
+            KubectlError::PermissionDenied { detail, .. } => ResourceLoadState::Forbidden(detail),
+            mapped => ResourceLoadState::Error(mapped),
         },
-        Err(KubectlError::PermissionDenied { detail, .. }) => ResourceLoadState::Forbidden(detail),
-        Err(err) => ResourceLoadState::Error(err),
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct NsItem {
-    metadata: NsMeta,
-}
-
-#[derive(Debug, Deserialize)]
-struct NsMeta {
-    name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -566,12 +515,18 @@ pub fn parse_single_kubeconfig_json(
             .and_then(|c| c.cluster.certificate_authority_data.clone())
             .filter(|s| !s.trim().is_empty()),
         insecure_skip_tls_verify: cluster.is_some_and(|c| c.cluster.insecure_skip_tls_verify),
-        default_namespace: ctx.context.namespace.clone().filter(|s| !s.trim().is_empty()),
+        default_namespace: ctx
+            .context
+            .namespace
+            .clone()
+            .filter(|s| !s.trim().is_empty()),
         yaml,
     })
 }
 
-pub fn parse_kubeconfig_importables(raw_json: &str) -> Result<Vec<ImportableCluster>, KubectlError> {
+pub fn parse_kubeconfig_importables(
+    raw_json: &str,
+) -> Result<Vec<ImportableCluster>, KubectlError> {
     let cfg: RawKubeConfig =
         serde_json::from_str(raw_json).map_err(|e| KubectlError::CommandFailed {
             exit_code: None,
@@ -691,7 +646,12 @@ pub fn build_kubeconfig_yaml(
 
     if config.insecure_skip_tls_verify {
         yaml.push_str("      insecure-skip-tls-verify: true\n");
-    } else if let Some(ca) = config.ca_cert.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    } else if let Some(ca) = config
+        .ca_cert
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let b64 = normalize_base64_pem(ca);
         yaml.push_str(&format!("      certificate-authority-data: {}\n", q(&b64)));
     }
@@ -758,47 +718,16 @@ fn normalize_base64_pem(raw: &str) -> String {
     }
 }
 
-fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
 pub async fn validate_kubeconfig_yaml(
-    binary_path: Option<&Path>,
+    _binary_path: Option<&Path>,
     yaml: &str,
 ) -> Result<ImportableCluster, String> {
-    use std::io::Write;
-    let mut tmp =
-        tempfile::NamedTempFile::new().map_err(|e| format!("创建临时校验文件失败: {e}"))?;
-    tmp.write_all(yaml.as_bytes())
-        .map_err(|e| format!("写入临时校验文件失败: {e}"))?;
-    let provider = KubectlProvider::new(KubectlOptions {
-        binary_path: binary_path.map(Path::to_path_buf),
-        kubeconfig_path: Some(tmp.path().to_path_buf()),
-    });
-    let clusters = provider
-        .list_importable_clusters()
-        .await
-        .map_err(|err| format!("YAML 解析失败：{err}"))?;
+    Kubeconfig::from_yaml(yaml).map_err(|err| format!("YAML 解析失败：{err}"))?;
+    let val: serde_json::Value =
+        serde_yaml_ng::from_str(yaml).map_err(|err| format!("YAML 解析失败：{err}"))?;
+    let raw_json = serde_json::to_string(&val).map_err(|err| format!("YAML 解析失败：{err}"))?;
+    let clusters =
+        parse_kubeconfig_importables(&raw_json).map_err(|err| format!("YAML 解析失败：{err}"))?;
     clusters
         .into_iter()
         .next()
@@ -806,70 +735,36 @@ pub async fn validate_kubeconfig_yaml(
 }
 
 pub async fn inspect_yaml_parsed(
-    binary_path: Option<&Path>,
+    _binary_path: Option<&Path>,
     yaml: &str,
 ) -> Result<ParsedClusterConfig, String> {
-    use std::io::Write;
-    let mut tmp =
-        tempfile::NamedTempFile::new().map_err(|e| format!("创建临时校验文件失败: {e}"))?;
-    tmp.write_all(yaml.as_bytes())
-        .map_err(|e| format!("写入临时校验文件失败: {e}"))?;
-    let options = KubectlOptions {
-        binary_path: binary_path.map(Path::to_path_buf),
-        kubeconfig_path: Some(tmp.path().to_path_buf()),
-    };
-    let env = resolve_environment(&options)
-        .await
-        .map_err(|err| err.to_string())?;
-    let raw_json = run_command(
-        &env,
-        None,
-        &["config", "view", "--raw", "--flatten", "--minify", "-o", "json"],
-        Duration::from_secs(6),
-        "kubeconfig",
-        "view",
-    )
-    .await
-    .map_err(|err| format!("YAML 解析失败：{err}"))?;
+    Kubeconfig::from_yaml(yaml).map_err(|err| format!("YAML 解析失败：{err}"))?;
+    let val: serde_json::Value =
+        serde_yaml_ng::from_str(yaml).map_err(|err| format!("YAML 解析失败：{err}"))?;
+    let raw_json = serde_json::to_string(&val).map_err(|err| format!("YAML 解析失败：{err}"))?;
     parse_single_kubeconfig_json(&raw_json, yaml.to_string()).map_err(|err| err.to_string())
 }
 
 pub async fn test_kubeconfig_connection(
-    binary_path: Option<&Path>,
+    _binary_path: Option<&Path>,
     yaml: &str,
 ) -> Result<ClusterTestResult, String> {
-    use std::io::Write;
-    let mut tmp =
-        tempfile::NamedTempFile::new().map_err(|e| format!("创建临时校验文件失败: {e}"))?;
-    tmp.write_all(yaml.as_bytes())
-        .map_err(|e| format!("写入临时校验文件失败: {e}"))?;
-    let options = KubectlOptions {
-        binary_path: binary_path.map(Path::to_path_buf),
-        kubeconfig_path: Some(tmp.path().to_path_buf()),
-    };
-    let env = resolve_environment(&options)
+    let client = build_kube_client_from_yaml(yaml, None)
         .await
         .map_err(|err| err.to_string())?;
     let started = std::time::Instant::now();
-    let raw = run_command(
-        &env,
-        None,
-        &["version", "-o", "json"],
-        Duration::from_secs(8),
-        "cluster",
-        "connect",
-    )
-    .await
-    .map_err(|err| err.to_string())?;
+    let info = tokio::time::timeout(Duration::from_secs(12), client.apiserver_version())
+        .await
+        .map_err(|_| {
+            KubectlError::NetworkUnreachable {
+                detail: "连接集群 API Server 超时（12s）".to_string(),
+            }
+            .to_string()
+        })?
+        .map_err(|err| map_kube_error(&err, "cluster", "connect").to_string())?;
     let latency_ms = started.elapsed().as_millis() as u64;
-    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-    let server_version = parsed
-        .get("serverVersion")
-        .and_then(|sv| sv.get("gitVersion"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
     Ok(ClusterTestResult {
-        server_version,
+        server_version: Some(info.git_version),
         latency_ms,
     })
 }
@@ -932,7 +827,10 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].context_name, "prod");
         assert!(items[0].is_current);
-        assert_eq!(items[0].server.as_deref(), Some("https://prod.example.com:6443"));
+        assert_eq!(
+            items[0].server.as_deref(),
+            Some("https://prod.example.com:6443")
+        );
         assert_eq!(items[1].context_name, "dev");
         assert_eq!(items[1].default_namespace.as_deref(), Some("app"));
     }
@@ -963,8 +861,12 @@ mod tests {
                 server: "https://10.0.0.2:6443".into(),
                 auth_type: "client_cert".into(),
                 token: None,
-                client_cert: Some("-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----".into()),
-                client_key: Some("-----BEGIN PRIVATE KEY-----\nXYZ\n-----END PRIVATE KEY-----".into()),
+                client_cert: Some(
+                    "-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----".into(),
+                ),
+                client_key: Some(
+                    "-----BEGIN PRIVATE KEY-----\nXYZ\n-----END PRIVATE KEY-----".into(),
+                ),
                 ca_cert: Some("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----".into()),
                 insecure_skip_tls_verify: false,
                 default_namespace: None,

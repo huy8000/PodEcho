@@ -147,6 +147,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
     if (
       currentStatus === "checking" ||
       currentStatus === "downloading" ||
+      currentStatus === "downloaded" ||
       currentStatus === "installing"
     ) {
       if (openDialogOnResult) {
@@ -159,8 +160,6 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       return;
     }
 
-    await releaseActiveUpdate();
-
     set({
       status: "checking",
       errorKind: null,
@@ -171,6 +170,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
     });
 
     try {
+      await releaseActiveUpdate();
       const update = await check({ timeout: 15_000 });
       const now = Date.now();
 

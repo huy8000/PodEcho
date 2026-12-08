@@ -3,7 +3,6 @@ import { listen } from "@tauri-apps/api/event";
 import { ClusterConfigDialog } from "./components/Clusters/ClusterConfigDialog";
 import { ClustersHomeView } from "./components/Clusters/ClustersHomeView";
 import { CommandPalette } from "./components/CommandPalette/CommandPalette";
-import { EnvBanner } from "./components/EnvBanner/EnvBanner";
 import { RestartConfirmDialog } from "./components/Inspector/RestartConfirmDialog";
 import { NetworkTopologyView } from "./components/Overview/NetworkTopologyView";
 import { PortForwardsView } from "./components/Overview/PortForwardsView";
@@ -19,7 +18,6 @@ import { useI18n } from "./i18n";
 import { useAppStore } from "./stores/appStore";
 import { applyThemeMode, useSettingsStore } from "./stores/settingsStore";
 import { useUpdaterStore } from "./stores/updaterStore";
-import { isMacOS } from "./utils/platform";
 
 import { requestCurrentScrollTop } from "./components/Workbench/logScroll";
 
@@ -28,7 +26,6 @@ export function App() {
   const themeMode = useSettingsStore((s) => s.themeMode);
   const openSettings = useSettingsStore((s) => s.openSettings);
   const {
-    envStatus,
     loadingContexts,
     appScreen,
     selectedContext,
@@ -36,7 +33,6 @@ export function App() {
     sidebarCollapsed,
     activeNav,
     initialize,
-    updateKubectlPath,
     toggleSidebar,
     setCommandPaletteOpen,
     goBackInWorkbench,
@@ -187,21 +183,9 @@ export function App() {
     switchTabByIndex,
   ]);
 
-  if (envStatus && !envStatus.ok) {
-    return (
-      <main className="flex h-full flex-col bg-[var(--bg-window)] p-6">
-        {isMacOS() && <div data-tauri-drag-region className="h-8 shrink-0" />}
-        <EnvBanner status={envStatus} onSavePath={updateKubectlPath} />
-        <SettingsDialog />
-        <UpdateDialog />
-        <UpdateToast />
-      </main>
-    );
-  }
-
   return (
     <div className="flex h-full w-full overflow-hidden bg-[var(--bg-window)]">
-      {loadingContexts && !envStatus ? (
+      {loadingContexts && !preferences ? (
         <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-muted)]">
           {t("app.initializing")}
         </div>

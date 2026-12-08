@@ -32,7 +32,7 @@ import {
   startPortForward,
   stopDynamicWatch,
   stopLogStream as stopBackendLogStream,
-  stopNamespaceWatch,
+  stopNamespaceWatch as stopBackendNamespaceWatch,
   stopPortForward,
   togglePinnedTarget,
   triggerDeploymentRolloutRestart,
@@ -87,6 +87,7 @@ let initializationRequest = 0;
 let restartDialogId = 0;
 let logRequest = 0;
 let pendingLogOperation = Promise.resolve();
+let pendingNamespaceWatchOperation = Promise.resolve();
 
 function queueLogOperation(operation: () => Promise<void>) {
   const next = pendingLogOperation.then(operation);
@@ -98,6 +99,19 @@ function stopLogStream() {
   const request = ++logRequest;
   return queueLogOperation(async () => {
     if (request === logRequest) await stopBackendLogStream();
+  });
+}
+
+function queueNamespaceWatch(operation: () => Promise<void>) {
+  const next = pendingNamespaceWatchOperation.then(operation);
+  pendingNamespaceWatchOperation = next.catch(() => {});
+  return next;
+}
+
+function stopNamespaceWatch() {
+  const request = ++watchRequest;
+  return queueNamespaceWatch(async () => {
+    if (request === watchRequest) await stopBackendNamespaceWatch();
   });
 }
 
@@ -971,6 +985,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       servicesState: null,
       networkTopology: null,
       networkError: null,
+      loadingNetwork: false,
       inspectTarget: null,
       terminalTarget: null,
       discovery: null,
@@ -1061,6 +1076,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       servicesState: null,
       networkTopology: null,
       networkError: null,
+      loadingNetwork: false,
       inspectTarget: null,
       terminalTarget: null,
       activeTabId: null,
@@ -1266,7 +1282,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (scopeChanged) {
       scopeSelection++;
       resourceRequest++;
+      watchRequest++;
     }
+    const selection = scopeSelection;
     if (!canReuseStream) logRequest++;
 
     set({
@@ -1275,9 +1293,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       activeNav: "session",
       selectedContext: targetTab.context,
       selectedNamespace: targetTab.namespace,
-      ...(scopeChanged && { resources: null, servicesState: null, connectionError: null }),
+      ...(scopeChanged && {
+        resources: null,
+        servicesState: null,
+        networkTopology: null,
+        networkError: null,
+        loadingNetwork: false,
+        podMetrics: null,
+        namespaceWatchState: "connecting" as const,
+        namespaceWatchMessage: null,
+        connectionError: null,
+      }),
       ...(targetTab.context !== state.selectedContext && {
-        namespaces: [], namespacesRestricted: false, namespaceWarning: null,
+        namespaces: [],
+        namespacesRestricted: false,
+        namespaceWarning: null,
+        discovery: null,
+        discoveryError: null,
+        loadingDiscovery: false,
+        nodeMetrics: null,
       }),
       selectedTarget: targetTab.selectedTarget,
       searchQuery: targetTab.searchQuery,
@@ -1334,7 +1368,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         })
         .catch(() => {});
     }
-    if (scopeChanged) void get().refreshResources();
+    if (scopeChanged) {
+      const { context, namespace } = targetTab;
+      void stopNamespaceWatch().catch(() => {});
+      void get()
+        .refreshResources()
+        .then(() => {
+          if (
+            selection !== scopeSelection ||
+            !matchesScope(get(), context, namespace)
+          )
+            return;
+          void get().startNamespaceWatchSession(context, namespace);
+          void get().loadPodMetrics(context, namespace);
+        });
+    }
     if (targetTab.workbenchTab !== "logs") void get().loadTargetEvents();
     if (targetTab.selectedTarget?.kind === "Deployment") {
       void checkDeploymentRestartPermission(
@@ -2081,8 +2129,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const { selectedContext, selectedNamespace } = get();
     if (!selectedContext || !selectedNamespace) return;
     const selectedSource = sourceRevision;
+    const selection = scopeSelection;
     const current = () =>
       selectedSource === sourceRevision &&
+      selection === scopeSelection &&
       matchesScope(get(), selectedContext, selectedNamespace);
     set({ loadingNetwork: true, networkError: null });
     try {
@@ -2169,33 +2219,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const req = ++watchRequest;
     set({ namespaceWatchState: "connecting", namespaceWatchMessage: null });
     try {
-      await startNamespaceWatch(context, namespace, (event) => {
-        if (
-          req !== watchRequest ||
-          !matchesScope(get(), context, namespace)
-        ) {
-          return;
-        }
-        const nextState: Partial<AppStoreState> = {
-          namespaceWatchState: event.state,
-          namespaceWatchMessage: event.message,
-        };
-        if (event.snapshot) {
-          const { selectedTarget, activeTabId, tabs } = get();
-          const nextTarget = selectedTarget
-            ? updateTargetFromResources(selectedTarget, event.snapshot)
-            : null;
-          nextState.resources = event.snapshot;
-          nextState.loadingResources = false;
-          nextState.connectionError = null;
-          nextState.selectedTarget = nextTarget;
-          if (nextTarget && nextTarget !== selectedTarget) {
-            nextState.tabs = tabs.map((tab) =>
-              tab.id === activeTabId ? { ...tab, selectedTarget: nextTarget } : tab,
-            );
+      await queueNamespaceWatch(async () => {
+        const current = () =>
+          req === watchRequest && matchesScope(get(), context, namespace);
+        if (!current()) return;
+        await startNamespaceWatch(context, namespace, (event) => {
+          if (!current()) return;
+          const nextState: Partial<AppStoreState> = {
+            namespaceWatchState: event.state,
+            namespaceWatchMessage: event.message,
+          };
+          if (event.snapshot) {
+            const { selectedTarget, activeTabId, tabs } = get();
+            const nextTarget = selectedTarget
+              ? updateTargetFromResources(selectedTarget, event.snapshot)
+              : null;
+            nextState.resources = event.snapshot;
+            nextState.loadingResources = false;
+            nextState.connectionError = null;
+            nextState.selectedTarget = nextTarget;
+            if (nextTarget && nextTarget !== selectedTarget) {
+              nextState.tabs = tabs.map((tab) =>
+                tab.id === activeTabId
+                  ? { ...tab, selectedTarget: nextTarget }
+                  : tab,
+              );
+            }
           }
-        }
-        set(nextState);
+          set(nextState);
+        });
       });
     } catch (err) {
       if (req === watchRequest && matchesScope(get(), context, namespace)) {
@@ -2522,7 +2574,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     for (const pod of pending.pods) {
       if (get().pendingRestart?.id !== pending.id) return;
       try {
-        await restartPodDirect(pending.context, pending.namespace, pod.name);
+        await restartPodDirect(
+          pending.context,
+          pending.namespace,
+          pod.name,
+          pod.uid,
+        );
       } catch (err) {
         const current = get().pendingRestart;
         if (current?.id === pending.id) {

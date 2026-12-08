@@ -117,60 +117,16 @@ pub async fn resolve_environment(options: &KubectlOptions) -> Result<ResolvedEnv
     Err(KubectlError::KubectlNotFound { searched_paths })
 }
 
-pub async fn check_environment_status(options: &KubectlOptions) -> EnvironmentStatus {
-    match resolve_environment(options).await {
-        Ok(env) => {
-            let version = probe_kubectl_client_version(&env).await;
-            EnvironmentStatus {
-                ok: true,
-                kubectl_path: Some(env.kubectl_path.to_string_lossy().into_owned()),
-                kubectl_version: version,
-                searched_paths: env.searched_paths,
-                shell_env_loaded: env.shell_env_loaded,
-                error: None,
-            }
-        }
-        Err(err) => {
-            let searched = match &err {
-                KubectlError::KubectlNotFound { searched_paths } => searched_paths.clone(),
-                _ => Vec::new(),
-            };
-            EnvironmentStatus {
-                ok: false,
-                kubectl_path: None,
-                kubectl_version: None,
-                searched_paths: searched,
-                shell_env_loaded: false,
-                error: Some(err),
-            }
-        }
+pub async fn check_environment_status(_options: &KubectlOptions) -> EnvironmentStatus {
+    // 已全面切换为内置 kube-rs 原生直连引擎，不再强依赖本地 kubectl。
+    EnvironmentStatus {
+        ok: true,
+        kubectl_path: None,
+        kubectl_version: Some("kube-rs native".to_string()),
+        searched_paths: Vec::new(),
+        shell_env_loaded: false,
+        error: None,
     }
-}
-
-async fn probe_kubectl_client_version(env: &ResolvedEnv) -> Option<String> {
-    let mut cmd = Command::new(&env.kubectl_path);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    cmd.args(["version", "--client", "-o", "json"])
-        .env_clear()
-        .envs(&env.env_vars)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let out = tokio::time::timeout(Duration::from_secs(4), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    val.get("clientVersion")
-        .and_then(|c| c.get("gitVersion"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
 }
 
 #[cfg(unix)]
@@ -273,7 +229,9 @@ fn common_kubectl_dirs(env_vars: &HashMap<String, String>) -> Vec<PathBuf> {
         }
         if let Some(local) = get_env_ci(env_vars, "LOCALAPPDATA") {
             let local_path = PathBuf::from(local);
-            dirs.push(local_path.join("Programs\\Rancher Desktop\\resources\\resources\\win32\\bin"));
+            dirs.push(
+                local_path.join("Programs\\Rancher Desktop\\resources\\resources\\win32\\bin"),
+            );
             dirs.push(local_path.join("Microsoft\\WinGet\\Links"));
         }
         if let Some(pdata) = get_env_ci(env_vars, "ProgramData") {
@@ -321,5 +279,18 @@ fn is_executable_file(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn check_environment_always_reports_native_engine_ready() {
+        let status = check_environment_status(&KubectlOptions::default()).await;
+        assert!(status.ok);
+        assert!(status.error.is_none());
+        assert_eq!(status.kubectl_version.as_deref(), Some("kube-rs native"));
     }
 }

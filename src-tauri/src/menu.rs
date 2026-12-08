@@ -3,8 +3,7 @@ use tauri::{AppHandle, Runtime};
 
 pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let about = PredefinedMenuItem::about(app, Some("关于 PodEcho"), None)?;
-    let check_updates =
-        MenuItem::with_id(app, "check_updates", "检查更新…", true, None::<&str>)?;
+    let check_updates = MenuItem::with_id(app, "check_updates", "检查更新…", true, None::<&str>)?;
     let hide = PredefinedMenuItem::hide(app, Some("隐藏 PodEcho"))?;
     let hide_others = PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?;
     let show_all = PredefinedMenuItem::show_all(app, Some("全部显示"))?;
@@ -49,8 +48,7 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> 
     )?;
 
     let new_tab = MenuItem::with_id(app, "new_tab", "新建标签页", true, Some("CmdOrCtrl+T"))?;
-    let close_tab =
-        MenuItem::with_id(app, "close_tab", "关闭标签页", true, Some("CmdOrCtrl+W"))?;
+    let close_tab = MenuItem::with_id(app, "close_tab", "关闭标签页", true, Some("CmdOrCtrl+W"))?;
     let quick_find =
         MenuItem::with_id(app, "quick_find", "快速查找资源", true, Some("CmdOrCtrl+K"))?;
     let toggle_sidebar = MenuItem::with_id(

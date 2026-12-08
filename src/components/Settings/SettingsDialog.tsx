@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
-  FolderOpen,
   Import,
   Info,
   Palette,
@@ -16,13 +15,11 @@ import {
 } from "lucide-react";
 import {
   GITHUB_RELEASES_URL,
-  chooseKubectlBinary,
   deleteClusterGroup,
   openExternalUrl,
   removeKubeconfig,
   saveClusterGroup,
 } from "../../api/tauri";
-import { defaultKubectlPlaceholder } from "../../utils/platform";
 import {
   getUpdateErrorMessageKey,
   useUpdaterStore,
@@ -83,14 +80,12 @@ export function SettingsDialog() {
     resetLogStyle,
   } = useSettingsStore();
 
-  const envStatus = useAppStore((s) => s.envStatus);
   const preferences = useAppStore((s) => s.preferences);
   const switching = useAppStore((s) => s.switchingKubeconfig);
   const openCluster = useAppStore((s) => s.openCluster);
   const applyKubeconfigPreferences = useAppStore(
     (s) => s.applyKubeconfigPreferences,
   );
-  const updateKubectlPath = useAppStore((s) => s.updateKubectlPath);
   const {
     currentVersion,
     status: updateStatus,
@@ -105,7 +100,6 @@ export function SettingsDialog() {
     openDialog: openUpdateDialog,
   } = useUpdaterStore();
 
-  const customKubectlPath = preferences?.customKubectlPath ?? "";
   const profiles = useMemo(
     () => preferences?.kubeconfigs ?? [],
     [preferences],
@@ -114,9 +108,6 @@ export function SettingsDialog() {
   const groups = useMemo(() => resolveClusterGroups(preferences), [preferences]);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [kubectlInput, setKubectlInput] = useState("");
-  const [savingEnv, setSavingEnv] = useState(false);
-  const [envFeedback, setEnvFeedback] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [clusterWorking, setClusterWorking] = useState(false);
   const [clusterError, setClusterError] = useState<string | null>(null);
@@ -139,8 +130,6 @@ export function SettingsDialog() {
         dialog.showModal();
         dialog.focus({ preventScroll: true });
       }
-      setKubectlInput(customKubectlPath);
-      setEnvFeedback(null);
       setConfirmDeleteId(null);
       setConfirmDeleteGroup(null);
       setGroupDraft(null);
@@ -148,7 +137,7 @@ export function SettingsDialog() {
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [settingsOpen, customKubectlPath]);
+  }, [settingsOpen]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDialogElement>) => {
     const dialog = dialogRef.current;
@@ -218,21 +207,6 @@ export function SettingsDialog() {
   const activeTitle =
     navItems.find((item) => item.id === settingsTab)?.label ??
     t("settings.title");
-
-  const applyKubectlPath = async (nextPath: string | null) => {
-    setSavingEnv(true);
-    setEnvFeedback(null);
-    try {
-      await updateKubectlPath(nextPath);
-      setEnvFeedback(t("settings.env.saved"));
-    } catch (reason) {
-      setEnvFeedback(
-        reason instanceof Error ? reason.message : String(reason),
-      );
-    } finally {
-      setSavingEnv(false);
-    }
-  };
 
   const handleSaveGroup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -388,97 +362,6 @@ export function SettingsDialog() {
                     </SettingRow>
                   </div>
                 </div>
-
-                {/* 精简 kubectl CLI 配置 */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void applyKubectlPath(kubectlInput.trim() || null);
-                  }}
-                  className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-4"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="font-medium text-[var(--text-primary)]">
-                      kubectl CLI
-                    </span>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      {envStatus?.kubectlVersion && (
-                        <span className="font-mono-log text-[var(--text-muted)]">
-                          {envStatus.kubectlVersion}
-                        </span>
-                      )}
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
-                          envStatus?.ok
-                            ? "bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
-                            : "bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
-                        }`}
-                      >
-                        {envStatus?.ok && <CheckCircle2 className="h-3 w-3" />}
-                        {envStatus?.ok
-                          ? t("settings.env.ready")
-                          : t("settings.env.notReady")}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={kubectlInput}
-                      disabled={savingEnv}
-                      spellCheck={false}
-                      onChange={(e) => setKubectlInput(e.target.value)}
-                      placeholder={
-                        envStatus?.kubectlPath ?? defaultKubectlPlaceholder()
-                      }
-                      className="font-mono-log h-8 min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
-                    />
-                    <button
-                      type="button"
-                      disabled={savingEnv}
-                      onClick={() => {
-                        void chooseKubectlBinary()
-                          .then((picked) => {
-                            if (picked) setKubectlInput(picked);
-                          })
-                          .catch(() => {});
-                      }}
-                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                      {t("env.browse")}
-                    </button>
-                    {customKubectlPath && (
-                      <button
-                        type="button"
-                        disabled={savingEnv}
-                        onClick={() => {
-                          setKubectlInput("");
-                          void applyKubectlPath(null);
-                        }}
-                        className="h-8 shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                      >
-                        {t("settings.env.resetAuto")}
-                      </button>
-                    )}
-                    <button
-                      type="submit"
-                      disabled={savingEnv}
-                      className="h-8 shrink-0 rounded-lg bg-[var(--text-accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
-                    >
-                      {savingEnv
-                        ? t("env.saving")
-                        : t("settings.env.saveCheck")}
-                    </button>
-                  </div>
-
-                  {envFeedback && (
-                    <p className="text-[11px] text-[var(--text-secondary)]">
-                      {envFeedback}
-                    </p>
-                  )}
-                </form>
               </div>
             )}
 

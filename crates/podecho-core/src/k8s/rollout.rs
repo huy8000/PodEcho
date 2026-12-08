@@ -3,17 +3,26 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use k8s_openapi::api::authorization::v1::{
+    ResourceAttributes, SelfSubjectAccessReview, SelfSubjectAccessReviewSpec,
+};
+use k8s_openapi::api::core::v1::Pod;
+use kube::Client;
+use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions};
+use kube::core::{ApiResource, DynamicObject};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::env::{KubectlOptions, ResolvedEnv, resolve_environment};
+use crate::env::KubectlOptions;
+use crate::k8s::client::{
+    build_kube_client_from_options, is_http_status, map_kube_error, request_with_timeout,
+};
 use crate::k8s::models::{
     K8sDeployment, K8sList, K8sPod, K8sReplicaSet, LogSourceTarget, RestartPermissionStatus,
     RolloutPhase, RolloutProgressEvent,
 };
 use crate::kubectl::error::KubectlError;
-use crate::kubectl::executor::{KubectlTarget, run_command};
 use crate::logging::coordinator::LogStreamManager;
 
 const DEFAULT_DEADLINE_SECS: u64 = 300;
@@ -95,161 +104,154 @@ pub fn evaluate_rollout(
     )
 }
 
-/// 通过 `kubectl auth can-i patch deployments/<name>` 校验滚动重启权限。
+#[allow(clippy::too_many_arguments)]
+async fn check_ssar_permission(
+    options: &KubectlOptions,
+    context: &str,
+    namespace: &str,
+    group: &str,
+    resource: &str,
+    verb: &str,
+    name: Option<&str>,
+    denied_msg: &str,
+    forbidden_msg: &str,
+    unknown_prefix: &str,
+) -> RestartPermissionStatus {
+    let client = match build_kube_client_from_options(options, context).await {
+        Ok(c) => c,
+        Err(err) => {
+            return RestartPermissionStatus {
+                allowed: false,
+                reason: Some(format!("{unknown_prefix}：{err}")),
+                degraded: true,
+            };
+        }
+    };
+
+    let ssar = SelfSubjectAccessReview {
+        spec: SelfSubjectAccessReviewSpec {
+            resource_attributes: Some(ResourceAttributes {
+                group: Some(group.to_string()),
+                namespace: Some(namespace.to_string()),
+                resource: Some(resource.to_string()),
+                verb: Some(verb.to_string()),
+                name: name.map(ToString::to_string),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let api: Api<SelfSubjectAccessReview> = Api::all(client);
+    match request_with_timeout(api.create(&PostParams::default(), &ssar)).await {
+        Ok(resp) => {
+            if resp.status.as_ref().is_some_and(|s| s.allowed) {
+                RestartPermissionStatus {
+                    allowed: true,
+                    reason: None,
+                    degraded: false,
+                }
+            } else {
+                RestartPermissionStatus {
+                    allowed: false,
+                    reason: Some(denied_msg.to_string()),
+                    degraded: false,
+                }
+            }
+        }
+        Err(err) => match map_kube_error(&err, resource, verb) {
+            KubectlError::PermissionDenied { .. } => RestartPermissionStatus {
+                allowed: false,
+                reason: Some(forbidden_msg.to_string()),
+                degraded: false,
+            },
+            mapped => RestartPermissionStatus {
+                allowed: false,
+                reason: Some(format!("{unknown_prefix}：{mapped}")),
+                degraded: true,
+            },
+        },
+    }
+}
+
+/// 通过 SelfSubjectAccessReview 校验滚动重启权限。
 pub async fn check_deployment_restart_permission(
     options: &KubectlOptions,
     context: &str,
     namespace: &str,
     deployment_name: &str,
 ) -> RestartPermissionStatus {
-    let env = match resolve_environment(options).await {
-        Ok(e) => e,
-        Err(err) => {
-            return RestartPermissionStatus {
-                allowed: false,
-                reason: Some(format!("环境未就绪，已禁用滚动重启：{err}")),
-                degraded: true,
-            };
-        }
-    };
-
-    let target = KubectlTarget::namespaced(context, namespace);
-    let resource_arg = format!("deployments/{deployment_name}");
-    match run_command(
-        &env,
-        Some(&target),
-        &["auth", "can-i", "patch", &resource_arg],
-        Duration::from_secs(6),
-        &resource_arg,
+    check_ssar_permission(
+        options,
+        context,
+        namespace,
+        "apps",
+        "deployments",
         "patch",
+        Some(deployment_name),
+        "当前账号缺少 patch deployments 权限，已禁用滚动重启",
+        "当前账号无权执行滚动重启（403 Forbidden）",
+        "无法确认重启权限（已禁用重启，不影响日志查看）",
     )
     .await
-    {
-        Ok(out) => {
-            if out.trim().eq_ignore_ascii_case("yes") {
-                RestartPermissionStatus {
-                    allowed: true,
-                    reason: None,
-                    degraded: false,
-                }
-            } else {
-                RestartPermissionStatus {
-                    allowed: false,
-                    reason: Some("当前账号缺少 patch deployments 权限，已禁用滚动重启".to_string()),
-                    degraded: false,
-                }
-            }
-        }
-        Err(KubectlError::CommandFailed {
-            exit_code: Some(1),
-            detail,
-        }) if detail.trim().eq_ignore_ascii_case("no") || detail.trim().is_empty() => {
-            RestartPermissionStatus {
-                allowed: false,
-                reason: Some("当前账号缺少 patch deployments 权限，已禁用滚动重启".to_string()),
-                degraded: false,
-            }
-        }
-        Err(KubectlError::PermissionDenied { .. }) => RestartPermissionStatus {
-            allowed: false,
-            reason: Some("当前账号无权执行滚动重启（403 Forbidden）".to_string()),
-            degraded: false,
-        },
-        Err(err) => RestartPermissionStatus {
-            allowed: false,
-            reason: Some(format!("无法确认重启权限（已禁用重启，不影响日志查看）：{err}")),
-            degraded: true,
-        },
-    }
 }
 
-/// 通过 `kubectl auth can-i delete pods/<name>` 校验直接重启 Pod 权限。
+/// 通过 SelfSubjectAccessReview 校验直接重启 Pod 权限。
 pub async fn check_pod_delete_permission(
     options: &KubectlOptions,
     context: &str,
     namespace: &str,
     pod_name: &str,
 ) -> RestartPermissionStatus {
-    let env = match resolve_environment(options).await {
-        Ok(e) => e,
-        Err(err) => {
-            return RestartPermissionStatus {
-                allowed: false,
-                reason: Some(format!("环境未就绪，已禁用重启 Pod：{err}")),
-                degraded: true,
-            };
-        }
-    };
-
-    let target = KubectlTarget::namespaced(context, namespace);
-    let resource_arg = format!("pods/{pod_name}");
-    match run_command(
-        &env,
-        Some(&target),
-        &["auth", "can-i", "delete", &resource_arg],
-        Duration::from_secs(6),
-        &resource_arg,
+    check_ssar_permission(
+        options,
+        context,
+        namespace,
+        "",
+        "pods",
         "delete",
+        Some(pod_name),
+        "当前账号缺少 delete pods 权限，已禁用直接重启",
+        "当前账号无权删除 Pod（403 Forbidden）",
+        "无法确认删除 Pod 权限（已禁用重启，不影响日志查看）",
     )
     .await
-    {
-        Ok(out) => {
-            if out.trim().eq_ignore_ascii_case("yes") {
-                RestartPermissionStatus {
-                    allowed: true,
-                    reason: None,
-                    degraded: false,
-                }
-            } else {
-                RestartPermissionStatus {
-                    allowed: false,
-                    reason: Some("当前账号缺少 delete pods 权限，已禁用直接重启".to_string()),
-                    degraded: false,
-                }
-            }
-        }
-        Err(KubectlError::CommandFailed {
-            exit_code: Some(1),
-            detail,
-        }) if detail.trim().eq_ignore_ascii_case("no") || detail.trim().is_empty() => {
-            RestartPermissionStatus {
-                allowed: false,
-                reason: Some("当前账号缺少 delete pods 权限，已禁用直接重启".to_string()),
-                degraded: false,
-            }
-        }
-        Err(KubectlError::PermissionDenied { .. }) => RestartPermissionStatus {
-            allowed: false,
-            reason: Some("当前账号无权删除 Pod（403 Forbidden）".to_string()),
-            degraded: false,
-        },
-        Err(err) => RestartPermissionStatus {
-            allowed: false,
-            reason: Some(format!("无法确认删除 Pod 权限（已禁用重启，不影响日志查看）：{err}")),
-            degraded: true,
-        },
-    }
 }
 
-/// 通过 `kubectl delete pod <name> --wait=false` 触发控制器重建 Pod。
+/// 删除 Pod 触发控制器重建。
 pub async fn delete_pod_for_restart(
     options: &KubectlOptions,
     context: &str,
     namespace: &str,
     pod_name: &str,
+    pod_uid: &str,
 ) -> Result<(), KubectlError> {
-    let env = resolve_environment(options).await?;
-    let target = KubectlTarget::namespaced(context, namespace);
+    if pod_uid.trim().is_empty() {
+        return Err(KubectlError::CommandFailed {
+            exit_code: None,
+            detail: "缺少待重启 Pod 的 UID，请刷新资源后重试".into(),
+        });
+    }
+    let client = build_kube_client_from_options(options, context).await?;
+    let pods: Api<Pod> = Api::namespaced(client, namespace);
     let resource_arg = format!("pods/{pod_name}");
-    run_command(
-        &env,
-        Some(&target),
-        &["delete", "pod", pod_name, "--wait=false"],
-        Duration::from_secs(12),
-        &resource_arg,
-        "delete",
-    )
-    .await?;
+    let params = DeleteParams::background().preconditions(Preconditions {
+        uid: Some(pod_uid.to_owned()),
+        ..Default::default()
+    });
+    request_with_timeout(pods.delete(pod_name, &params))
+        .await
+        .map_err(|err| {
+            if is_http_status(&err, 409) {
+                KubectlError::CommandFailed {
+                    exit_code: Some(409),
+                    detail: format!("Pod {pod_name} 已发生变化，请刷新资源后重新确认"),
+                }
+            } else {
+                map_kube_error(&err, &resource_arg, "delete")
+            }
+        })?;
     Ok(())
 }
 
@@ -322,30 +324,70 @@ impl RolloutTracker {
     {
         let my_epoch = self.stop_inner().await;
 
-        let env = resolve_environment(&options).await?;
-        let target = KubectlTarget::namespaced(&context, &namespace);
+        let client = build_kube_client_from_options(&options, &context).await?;
         let resource_hint = format!("deployment/{deployment_name}");
 
-        let before_pods = get_pods_best_effort(&env, &target).await;
+        let before_pods = get_pods_best_effort(&client, &namespace).await;
         let known_pod_uids: HashSet<String> =
             before_pods.iter().map(|p| p.metadata.uid.clone()).collect();
+
+        let dep_ar = ApiResource::erase::<k8s_openapi::api::apps::v1::Deployment>(&());
+        let dep_api: Api<DynamicObject> = Api::namespaced_with(client.clone(), &namespace, &dep_ar);
+        let deployment = request_with_timeout(dep_api.get(&deployment_name))
+            .await
+            .map_err(|e| map_kube_error(&e, &resource_hint, "get"))?;
+        if deployment
+            .data
+            .pointer("/spec/paused")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            return Err(KubectlError::CommandFailed {
+                exit_code: None,
+                detail: format!("Deployment {deployment_name} 已暂停，请恢复后再重启"),
+            });
+        }
+        let resource_version =
+            deployment
+                .metadata
+                .resource_version
+                .ok_or_else(|| KubectlError::CommandFailed {
+                    exit_code: None,
+                    detail: "Deployment 响应缺少 resourceVersion，无法确认重启前的状态".to_string(),
+                })?;
 
         if !self.is_epoch_current(my_epoch).await {
             return Ok(0);
         }
 
-        // Bind to the API response for this patch. A later GET can already see a newer rollout.
-        let raw = run_command(
-            &env,
-            Some(&target),
-            &["rollout", "restart", &resource_hint, "-o", "json"],
-            Duration::from_secs(12),
-            &resource_hint,
-            "patch",
-        )
-        .await?;
+        // Reject the patch if the Deployment changed after the pause check.
+        let patch_body = serde_json::json!({
+            "metadata": { "resourceVersion": resource_version },
+            "spec": {
+                "template": {
+                    "metadata": {
+                        "annotations": {
+                            "kubectl.kubernetes.io/restartedAt": chrono::Utc::now().to_rfc3339()
+                        }
+                    }
+                }
+            }
+        });
+        // A subsequent GET may already observe another rollout. Track the response to this write.
+        let patched_obj = request_with_timeout(dep_api.patch(
+            &deployment_name,
+            &PatchParams::default(),
+            &Patch::Strategic(&patch_body),
+        ))
+        .await
+        .map_err(|e| map_kube_error(&e, &resource_hint, "patch"))?;
 
-        let after_dep = parse_deployment(&raw)?;
+        let after_dep: K8sDeployment = serde_json::to_value(&patched_obj)
+            .and_then(serde_json::from_value)
+            .map_err(|e| KubectlError::CommandFailed {
+                exit_code: None,
+                detail: format!("解析 Deployment JSON 失败: {e}"),
+            })?;
         let Some(target_generation) = after_dep.metadata.generation else {
             return Err(KubectlError::CommandFailed {
                 exit_code: None,
@@ -426,7 +468,7 @@ impl RolloutTracker {
                     _ = tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)) => {}
                 }
 
-                let dep = match get_deployment(&env, &target, &dep_name_for_task).await {
+                let dep = match get_deployment(&client, &namespace, &dep_name_for_task).await {
                     Ok(d) => d,
                     Err(err) => {
                         stream_manager.set_rollout_guard(false).await;
@@ -460,7 +502,8 @@ impl RolloutTracker {
                             dep.metadata.annotations.get(REVISION_ANNOTATION).cloned();
                     }
                     let new_pods =
-                        find_new_deployment_pods(&env, &target, &binding, &known_pod_uids).await;
+                        find_new_deployment_pods(&client, &namespace, &binding, &known_pod_uids)
+                            .await;
 
                     let mut newly_attached_targets = Vec::new();
                     for pod in new_pods {
@@ -530,115 +573,81 @@ impl RolloutTracker {
 }
 
 async fn get_deployment(
-    env: &ResolvedEnv,
-    target: &KubectlTarget,
+    client: &Client,
+    namespace: &str,
     name: &str,
 ) -> Result<K8sDeployment, KubectlError> {
     let hint = format!("deployment/{name}");
-    let raw = run_command(
-        env,
-        Some(target),
-        &["get", "deployment", name, "-o", "json"],
-        Duration::from_secs(8),
-        &hint,
-        "get",
-    )
-    .await?;
-    parse_deployment(&raw)
+    let dep_ar = ApiResource::erase::<k8s_openapi::api::apps::v1::Deployment>(&());
+    let api: Api<DynamicObject> = Api::namespaced_with(client.clone(), namespace, &dep_ar);
+    let obj = request_with_timeout(api.get(name))
+        .await
+        .map_err(|e| map_kube_error(&e, &hint, "get"))?;
+    serde_json::to_value(&obj)
+        .and_then(serde_json::from_value)
+        .map_err(|e| KubectlError::CommandFailed {
+            exit_code: None,
+            detail: format!("解析 Deployment JSON 失败: {e}"),
+        })
 }
 
-fn parse_deployment(raw: &str) -> Result<K8sDeployment, KubectlError> {
-    serde_json::from_str(raw).map_err(|e| KubectlError::CommandFailed {
-        exit_code: None,
-        detail: format!("解析 Deployment JSON 失败: {e}"),
-    })
-}
-
-async fn get_pods_best_effort(env: &ResolvedEnv, target: &KubectlTarget) -> Vec<K8sPod> {
-    let Ok(raw) = run_command(
-        env,
-        Some(target),
-        &["get", "pods", "-o", "json"],
-        Duration::from_secs(8),
-        "pods",
-        "list",
-    )
-    .await
-    else {
+async fn get_pods_best_effort(client: &Client, namespace: &str) -> Vec<K8sPod> {
+    let pod_ar = ApiResource::erase::<k8s_openapi::api::core::v1::Pod>(&());
+    let api: Api<DynamicObject> = Api::namespaced_with(client.clone(), namespace, &pod_ar);
+    let Ok(list) = request_with_timeout(api.list(&ListParams::default())).await else {
         return Vec::new();
     };
-    serde_json::from_str::<K8sList<K8sPod>>(&raw)
+    serde_json::to_value(&list)
+        .and_then(serde_json::from_value::<K8sList<K8sPod>>)
         .map(|l| l.items)
         .unwrap_or_default()
 }
 
 async fn find_new_deployment_pods(
-    env: &ResolvedEnv,
-    target: &KubectlTarget,
+    client: &Client,
+    namespace: &str,
     binding: &RolloutBinding,
     known_pod_uids: &HashSet<String>,
 ) -> Vec<K8sPod> {
-    let pods = get_pods_best_effort(env, target).await;
-    if pods.is_empty() {
+    let Some(revision) = &binding.target_revision else {
+        return Vec::new();
+    };
+
+    let rs_ar = ApiResource::erase::<k8s_openapi::api::apps::v1::ReplicaSet>(&());
+    let rs_api: Api<DynamicObject> = Api::namespaced_with(client.clone(), namespace, &rs_ar);
+    let Ok(list) = request_with_timeout(rs_api.list(&ListParams::default())).await else {
+        return Vec::new();
+    };
+    let Ok(rs_list) =
+        serde_json::to_value(&list).and_then(serde_json::from_value::<K8sList<K8sReplicaSet>>)
+    else {
+        return Vec::new();
+    };
+    let owned_rs_uids: HashSet<_> =
+        rs_list
+            .items
+            .into_iter()
+            .filter(|rs| {
+                rs.metadata.annotations.get(REVISION_ANNOTATION) == Some(revision)
+                    && rs.metadata.owner_references.iter().any(|owner| {
+                        owner.kind == "Deployment" && owner.uid == binding.deployment_uid
+                    })
+            })
+            .map(|rs| rs.metadata.uid)
+            .collect();
+    if owned_rs_uids.is_empty() {
         return Vec::new();
     }
 
-    // 优先通过 ReplicaSet 精确归属定位新副本；若 ReplicaSet 无权限则降级识别重启后新创建的 ReplicaSet 所属 Pod
-    let rs_raw = run_command(
-        env,
-        Some(target),
-        &["get", "replicasets", "-o", "json"],
-        Duration::from_secs(8),
-        "replicasets",
-        "list",
-    )
-    .await;
-
-    if let Ok(raw) = rs_raw
-        && let Ok(rs_list) = serde_json::from_str::<K8sList<K8sReplicaSet>>(&raw)
-    {
-        let mut owned_rs_uids: HashSet<String> = HashSet::new();
-        for rs in rs_list.items {
-            let owned_by_dep = rs
-                .metadata
-                .owner_references
-                .iter()
-                .any(|o| o.kind == "Deployment" && o.uid == binding.deployment_uid);
-            if !owned_by_dep {
-                continue;
-            }
-            if let Some(target_rev) = &binding.target_revision {
-                let rs_rev = rs.metadata.annotations.get(REVISION_ANNOTATION);
-                if rs_rev == Some(target_rev) {
-                    owned_rs_uids.insert(rs.metadata.uid);
-                }
-            } else {
-                owned_rs_uids.insert(rs.metadata.uid);
-            }
-        }
-
-        if !owned_rs_uids.is_empty() {
-            return pods
-                .into_iter()
-                .filter(|p| {
-                    !known_pod_uids.contains(&p.metadata.uid)
-                        && p.metadata
-                            .owner_references
-                            .iter()
-                            .any(|o| o.kind == "ReplicaSet" && owned_rs_uids.contains(&o.uid))
-                })
-                .collect();
-        }
-    }
-
-    // 降级：ReplicaSet 403 或 revision 尚未同步时，取重启后新出现且由 ReplicaSet 控制的 Pod
-    pods.into_iter()
+    get_pods_best_effort(client, namespace)
+        .await
+        .into_iter()
         .filter(|p| {
             !known_pod_uids.contains(&p.metadata.uid)
                 && p.metadata
                     .owner_references
                     .iter()
-                    .any(|o| o.kind == "ReplicaSet")
+                    .any(|owner| owner.kind == "ReplicaSet" && owned_rs_uids.contains(&owner.uid))
         })
         .collect()
 }
@@ -646,7 +655,9 @@ async fn find_new_deployment_pods(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::models::{K8sDeploymentCondition, K8sDeploymentSpec, K8sDeploymentStatus, K8sObjectMeta};
+    use crate::k8s::models::{
+        K8sDeploymentCondition, K8sDeploymentSpec, K8sDeploymentStatus, K8sObjectMeta,
+    };
 
     fn make_binding() -> RolloutBinding {
         RolloutBinding {
@@ -737,37 +748,85 @@ mod tests {
         assert!(msg.contains("取代"));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn tracks_the_generation_returned_by_the_restart_patch() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::AtomicBool;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let patched = Arc::new(AtomicBool::new(false));
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let patched = Arc::clone(&patched);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let body = if first_line.starts_with("PATCH ") {
+                        patched.store(true, Ordering::Relaxed);
+                        r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"default","uid":"dep-uid","generation":6},"spec":{"replicas":1},"status":{"observedGeneration":6,"replicas":1,"updatedReplicas":1,"readyReplicas":1,"availableReplicas":1}}"#
+                    } else if first_line.contains("/deployments/web") {
+                        if patched.load(Ordering::Relaxed) {
+                            r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"default","uid":"dep-uid","resourceVersion":"7","generation":7},"spec":{"replicas":1},"status":{"observedGeneration":7,"replicas":1,"updatedReplicas":1,"readyReplicas":1,"availableReplicas":1}}"#
+                        } else {
+                            r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"default","uid":"dep-uid","resourceVersion":"5","generation":5},"spec":{"replicas":1}}"#
+                        }
+                    } else {
+                        r#"{"apiVersion":"v1","kind":"PodList","items":[]}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
 
         let dir = tempfile::tempdir().unwrap();
-        let kubectl = dir.path().join("kubectl");
+        let kc_path = dir.path().join("kubeconfig");
         std::fs::write(
-            &kubectl,
-            r#"#!/bin/sh
-case " $* " in
-  *" rollout restart deployment/web -o json "*) generation=6 ;;
-  *" get deployment web "*) generation=7 ;;
-  *" get pods "*) printf '{"items":[]}\n'; exit 0 ;;
-  *) exit 2 ;;
-esac
-printf '{"metadata":{"name":"web","uid":"dep-uid","generation":%s},"status":{"observedGeneration":%s,"replicas":1,"updatedReplicas":1,"readyReplicas":1,"availableReplicas":1}}\n' "$generation" "$generation"
-"#,
+            &kc_path,
+            format!(
+                r#"apiVersion: v1
+kind: Config
+current-context: mock-ctx
+clusters:
+  - name: mock-cluster
+    cluster:
+      server: http://127.0.0.1:{port}
+contexts:
+  - name: mock-ctx
+    context:
+      cluster: mock-cluster
+      user: mock-user
+users:
+  - name: mock-user
+    user:
+      token: mock-token
+"#
+            ),
         )
         .unwrap();
-        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let tracker = RolloutTracker::new();
         let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
         tracker
             .trigger_and_track(
                 KubectlOptions {
-                    binary_path: Some(kubectl),
-                    kubeconfig_path: None,
+                    binary_path: None,
+                    kubeconfig_path: Some(kc_path),
                 },
-                "context".into(),
+                "mock-ctx".into(),
                 "default".into(),
                 "web".into(),
                 None,
@@ -790,6 +849,7 @@ printf '{"metadata":{"name":"web","uid":"dep-uid","generation":%s},"status":{"ob
         .await
         .unwrap();
         tracker.stop().await;
+        server.abort();
         assert_eq!(finished.phase, RolloutPhase::Superseded);
     }
 

@@ -1,15 +1,17 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
+use kube::Client;
+use kube::api::{Api, ListParams};
+use kube::core::{ApiResource, DynamicObject};
 use serde::{Deserialize, Serialize};
 
-use crate::env::{KubectlOptions, ResolvedEnv, resolve_environment};
+use crate::env::KubectlOptions;
+use crate::k8s::client::{build_kube_client_from_options, map_kube_error, request_with_timeout};
 use crate::k8s::models::{
     ContainerPortInfo, K8sList, K8sObjectMeta, K8sPod, K8sRawService, ResourceLoadState,
     ServicePortInfo, deserialize_null_default,
 };
 use crate::kubectl::error::KubectlError;
-use crate::kubectl::executor::{KubectlTarget, run_command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -176,14 +178,15 @@ pub async fn fetch_namespace_network_topology(
     context: &str,
     namespace: &str,
 ) -> Result<NamespaceNetworkTopology, KubectlError> {
-    let env = resolve_environment(options).await?;
-    let target = KubectlTarget::namespaced(context, namespace);
-    let timeout = Duration::from_secs(15);
+    let client = build_kube_client_from_options(options, context).await?;
+    let svc_ar = ApiResource::erase::<k8s_openapi::api::core::v1::Service>(&());
+    let eps_ar = ApiResource::erase::<k8s_openapi::api::discovery::v1::EndpointSlice>(&());
+    let pod_ar = ApiResource::erase::<k8s_openapi::api::core::v1::Pod>(&());
 
     let (services, endpointslices, pods) = tokio::join!(
-        fetch_json_list::<K8sRawService>(&env, &target, "services", timeout),
-        fetch_json_list::<K8sRawEndpointSlice>(&env, &target, "endpointslices", timeout),
-        fetch_json_list::<K8sPod>(&env, &target, "pods", timeout),
+        fetch_json_list::<K8sRawService>(&client, namespace, &svc_ar, "services"),
+        fetch_json_list::<K8sRawEndpointSlice>(&client, namespace, &eps_ar, "endpointslices"),
+        fetch_json_list::<K8sPod>(&client, namespace, &pod_ar, "pods"),
     );
 
     Ok(build_service_topology(
@@ -196,30 +199,26 @@ pub async fn fetch_namespace_network_topology(
 }
 
 async fn fetch_json_list<T: serde::de::DeserializeOwned>(
-    env: &ResolvedEnv,
-    target: &KubectlTarget,
+    client: &Client,
+    namespace: &str,
+    ar: &ApiResource,
     resource: &str,
-    timeout: Duration,
 ) -> ResourceLoadState<Vec<T>> {
-    match run_command(
-        env,
-        Some(target),
-        &["get", resource, "-o", "json"],
-        timeout,
-        resource,
-        "list",
-    )
-    .await
-    {
-        Ok(raw) => match serde_json::from_str::<K8sList<T>>(&raw) {
-            Ok(list) => ResourceLoadState::Loaded(list.items),
-            Err(e) => ResourceLoadState::Error(KubectlError::CommandFailed {
-                exit_code: None,
-                detail: format!("解析 {resource} JSON 失败: {e}"),
-            }),
+    let api: Api<DynamicObject> = Api::namespaced_with(client.clone(), namespace, ar);
+    match request_with_timeout(api.list(&ListParams::default())).await {
+        Ok(list) => {
+            match serde_json::to_value(&list).and_then(serde_json::from_value::<K8sList<T>>) {
+                Ok(parsed) => ResourceLoadState::Loaded(parsed.items),
+                Err(e) => ResourceLoadState::Error(KubectlError::CommandFailed {
+                    exit_code: None,
+                    detail: format!("解析 {resource} JSON 失败: {e}"),
+                }),
+            }
+        }
+        Err(err) => match map_kube_error(&err, resource, "list") {
+            KubectlError::PermissionDenied { detail, .. } => ResourceLoadState::Forbidden(detail),
+            mapped => ResourceLoadState::Error(mapped),
         },
-        Err(KubectlError::PermissionDenied { detail, .. }) => ResourceLoadState::Forbidden(detail),
-        Err(err) => ResourceLoadState::Error(err),
     }
 }
 
@@ -249,7 +248,8 @@ pub fn build_service_topology(
         ResourceLoadState::Forbidden(_) => {
             endpointslices_forbidden = true;
             warnings.push(
-                "缺少 EndpointSlice 读取权限，已降级为仅按 Service Selector 匹配 Pod 诊断".to_string(),
+                "缺少 EndpointSlice 读取权限，已降级为仅按 Service Selector 匹配 Pod 诊断"
+                    .to_string(),
             );
             false
         }
@@ -285,7 +285,9 @@ pub fn build_service_topology(
             let mut items: Vec<ServiceTopologyItem> = raw_services
                 .into_iter()
                 .map(|svc| {
-                    let slices = slices_by_service.remove(&svc.metadata.name).unwrap_or_default();
+                    let slices = slices_by_service
+                        .remove(&svc.metadata.name)
+                        .unwrap_or_default();
                     build_single_service_topology(
                         svc,
                         slices,
@@ -477,7 +479,8 @@ fn build_single_service_topology(
             issues.push(NetworkDiagnosticIssue {
                 severity: NetworkDiagnosticSeverity::Info,
                 code: "EXTERNAL_NAME_SERVICE".into(),
-                message: "ExternalName 类型 Service 通过 DNS CNAME 转发，不使用 Pod Selector。".into(),
+                message: "ExternalName 类型 Service 通过 DNS CNAME 转发，不使用 Pod Selector。"
+                    .into(),
             });
         } else if total_endpoints == 0 {
             issues.push(NetworkDiagnosticIssue {
@@ -497,7 +500,9 @@ fn build_single_service_topology(
             issues.push(NetworkDiagnosticIssue {
                 severity: NetworkDiagnosticSeverity::Error,
                 code: "NO_MATCHING_PODS".into(),
-                message: "无可用后端：Selector 未匹配到任何 Pod，请检查 Service selector 与 Pod labels。".into(),
+                message:
+                    "无可用后端：Selector 未匹配到任何 Pod，请检查 Service selector 与 Pod labels。"
+                        .into(),
             });
         } else {
             issues.push(NetworkDiagnosticIssue {
@@ -547,11 +552,8 @@ fn build_single_service_topology(
             protocol: protocol.clone(),
         });
 
-        let endpoint_port = find_matching_slice_port(
-            &endpoint_slices,
-            sp.name.as_deref(),
-            &protocol,
-        );
+        let endpoint_port =
+            find_matching_slice_port(&endpoint_slices, sp.name.as_deref(), &protocol);
 
         let mapping = evaluate_port_mapping(
             sp.name,
@@ -722,7 +724,11 @@ fn evaluate_port_mapping(
             status: PortMappingStatus::TargetPortMismatch,
             detail: Some(format!(
                 "端口映射异常：Service 端口 {service_port} → 命名 targetPort \"{target_port}\" 在目标容器中未声明（已声明端口：{}）",
-                if declared_ports.is_empty() { "无".into() } else { declared_ports.join(", ") }
+                if declared_ports.is_empty() {
+                    "无".into()
+                } else {
+                    declared_ports.join(", ")
+                }
             )),
         };
     }
@@ -855,7 +861,13 @@ mod tests {
         }
     }
 
-    fn make_pod(uid: &str, name: &str, labels: Vec<(&str, &str)>, ready: bool, ports: Vec<(Option<&str>, u16)>) -> K8sPod {
+    fn make_pod(
+        uid: &str,
+        name: &str,
+        labels: Vec<(&str, &str)>,
+        ready: bool,
+        ports: Vec<(Option<&str>, u16)>,
+    ) -> K8sPod {
         K8sPod {
             metadata: meta(uid, name, labels),
             spec: K8sPodSpec {
@@ -921,7 +933,11 @@ mod tests {
             },
         };
         let slice = K8sRawEndpointSlice {
-            metadata: meta("es-1", "web-abc", vec![("kubernetes.io/service-name", "web")]),
+            metadata: meta(
+                "es-1",
+                "web-abc",
+                vec![("kubernetes.io/service-name", "web")],
+            ),
             address_type: Some("IPv4".into()),
             ports: vec![
                 K8sEndpointSlicePort {
@@ -1008,7 +1024,13 @@ mod tests {
                 }],
             },
         };
-        let unready_pod = make_pod("pod-2", "api-0", vec![("app", "api")], false, vec![(None, 8080)]);
+        let unready_pod = make_pod(
+            "pod-2",
+            "api-0",
+            vec![("app", "api")],
+            false,
+            vec![(None, 8080)],
+        );
 
         let topo = build_service_topology(
             "ctx",
@@ -1056,7 +1078,13 @@ mod tests {
                 ports: vec![],
             },
         };
-        let pod = make_pod("pod-1", "web-0", vec![("app", "web")], true, vec![(None, 8080)]);
+        let pod = make_pod(
+            "pod-1",
+            "web-0",
+            vec![("app", "web")],
+            true,
+            vec![(None, 8080)],
+        );
 
         let topo = build_service_topology(
             "ctx",
@@ -1072,7 +1100,10 @@ mod tests {
         };
         let bad_port = items.iter().find(|s| s.name == "bad-port").unwrap();
         assert_eq!(bad_port.health, "error");
-        assert_eq!(bad_port.port_mappings[0].status, PortMappingStatus::TargetPortMismatch);
+        assert_eq!(
+            bad_port.port_mappings[0].status,
+            PortMappingStatus::TargetPortMismatch
+        );
 
         let ext = items.iter().find(|s| s.name == "external-db").unwrap();
         assert_eq!(ext.health, "info");

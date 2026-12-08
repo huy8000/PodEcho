@@ -21,59 +21,71 @@ if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
   process.exit(1);
 }
 
-function updatePackageJson() {
-  const filePath = path.join(rootDir, "package.json");
-  const raw = fs.readFileSync(filePath, "utf8");
-  const parsed = JSON.parse(raw);
-  const prev = parsed.version;
-  parsed.version = version;
-  if (!dryRun) {
-    fs.writeFileSync(filePath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
-  }
-  return { file: "package.json", prev, next: version };
+function planJsonVersion(file, update = () => {}) {
+  const raw = fs.readFileSync(path.join(rootDir, file), "utf8");
+  const json = JSON.parse(raw);
+  const prev = json.version;
+  json.version = version;
+  update(json);
+  return { file, prev, contents: `${JSON.stringify(json, null, 2)}\n` };
 }
 
-function updateTauriConf() {
-  const filePath = path.join(rootDir, "src-tauri", "tauri.conf.json");
-  const raw = fs.readFileSync(filePath, "utf8");
-  const parsed = JSON.parse(raw);
-  const prev = parsed.version;
-  parsed.version = version;
-  if (!dryRun) {
-    fs.writeFileSync(filePath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+function planCargoManifest(file) {
+  const raw = fs.readFileSync(path.join(rootDir, file), "utf8");
+  const pattern = /^(\[package\][\s\S]*?^version\s*=\s*")([^"]+)(")/m;
+  const match = raw.match(pattern);
+  if (!match) {
+    throw new Error(`Could not locate [package] version in ${file}`);
   }
-  return { file: "src-tauri/tauri.conf.json", prev, next: version };
+  const contents = raw.replace(
+    pattern,
+    (_, prefix, previous, suffix) => `${prefix}${version}${suffix}`,
+  );
+  return { file, prev: match[2], contents };
 }
 
-function updateCargoToml(relPath) {
-  const filePath = path.join(rootDir, relPath);
-  const raw = fs.readFileSync(filePath, "utf8");
-  const packageSectionMatch = raw.match(
-    /^(\[package\][\s\S]*?^version\s*=\s*")([^"]+)(")/m,
-  );
-  if (!packageSectionMatch) {
-    throw new Error(`Could not locate [package] version in ${relPath}`);
+function planCargoLock() {
+  const file = "Cargo.lock";
+  const raw = fs.readFileSync(path.join(rootDir, file), "utf8");
+  const pattern =
+    /^(\[\[package\]\]\r?\nname = "(podecho|podecho-core)"\r?\nversion = ")([^"]+)(")(?!\r?\nsource = )/gm;
+  const workspace = new Map();
+  const contents = raw.replace(pattern, (_, prefix, name, previous, suffix) => {
+    if (workspace.has(name))
+      throw new Error(`Duplicate workspace entry for ${name} in ${file}`);
+    workspace.set(name, previous);
+    return `${prefix}${version}${suffix}`;
+  });
+  if (workspace.size !== 2) {
+    throw new Error(
+      `Could not locate both PodEcho workspace entries in ${file}`,
+    );
   }
-  const prev = packageSectionMatch[2];
-  const updated = raw.replace(
-    /^(\[package\][\s\S]*?^version\s*=\s*")([^"]+)(")/m,
-    `$1${version}$3`,
-  );
-  if (!dryRun) {
-    fs.writeFileSync(filePath, updated, "utf8");
-  }
-  return { file: relPath, prev, next: version };
+  return { file, prev: [...new Set(workspace.values())].join(", "), contents };
 }
 
 const results = [
-  updatePackageJson(),
-  updateTauriConf(),
-  updateCargoToml("src-tauri/Cargo.toml"),
-  updateCargoToml("crates/podecho-core/Cargo.toml"),
+  planJsonVersion("package.json"),
+  planJsonVersion("package-lock.json", (lock) => {
+    const rootPackage = lock.packages?.[""];
+    if (!rootPackage)
+      throw new Error("Could not locate the root package in package-lock.json");
+    rootPackage.version = version;
+  }),
+  planJsonVersion("src-tauri/tauri.conf.json"),
+  planCargoManifest("src-tauri/Cargo.toml"),
+  planCargoManifest("crates/podecho-core/Cargo.toml"),
+  planCargoLock(),
 ];
+
+if (!dryRun) {
+  for (const { file, contents } of results) {
+    fs.writeFileSync(path.join(rootDir, file), contents, "utf8");
+  }
+}
 
 console.log(dryRun ? "[dry-run] Planned version updates:" : "Updated versions:");
 for (const item of results) {
-  console.log(`  - ${item.file}: ${item.prev} -> ${item.next}`);
+  console.log(`  - ${item.file}: ${item.prev} -> ${version}`);
 }
 console.log(`\nNext step when ready to release:\n  git tag v${version} && git push origin v${version}`);

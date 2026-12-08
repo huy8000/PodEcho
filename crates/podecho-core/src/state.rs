@@ -201,7 +201,9 @@ impl AppPreferences {
         if self.cluster_groups.iter().any(|g| g.name == trimmed) {
             return;
         }
-        const PALETTE: &[&str] = &["blue", "emerald", "amber", "rose", "violet", "cyan", "slate"];
+        const PALETTE: &[&str] = &[
+            "blue", "emerald", "amber", "rose", "violet", "cyan", "slate",
+        ];
         let resolved_color = color
             .map(str::trim)
             .filter(|c| PALETTE.contains(c))
@@ -222,7 +224,9 @@ impl AppPreferences {
         if name.is_empty() || name.chars().count() > 40 {
             return Err("请输入 1–40 个字符的分组名称".into());
         }
-        const PALETTE: &[&str] = &["blue", "emerald", "amber", "rose", "violet", "cyan", "slate"];
+        const PALETTE: &[&str] = &[
+            "blue", "emerald", "amber", "rose", "violet", "cyan", "slate",
+        ];
         let color = if PALETTE.contains(&color.trim()) {
             color.trim().to_string()
         } else {
@@ -234,7 +238,11 @@ impl AppPreferences {
             if old_trimmed != name && self.cluster_groups.iter().any(|g| g.name == name) {
                 return Err("已存在同名分组".into());
             }
-            if let Some(existing) = self.cluster_groups.iter_mut().find(|g| g.name == old_trimmed) {
+            if let Some(existing) = self
+                .cluster_groups
+                .iter_mut()
+                .find(|g| g.name == old_trimmed)
+            {
                 existing.name = name.clone();
                 existing.color = color;
             } else {
@@ -433,7 +441,14 @@ mod tests {
         prefs.remove_kubeconfig(second).unwrap();
         assert_eq!(prefs.active_kubeconfig_id, None);
         let third = prefs
-            .add_kubeconfig("Third".into(), "/configs/third.yaml".into(), None, None, None, None)
+            .add_kubeconfig(
+                "Third".into(),
+                "/configs/third.yaml".into(),
+                None,
+                None,
+                None,
+                None,
+            )
             .unwrap();
         assert!(third > second);
         assert!(prefs.activate_kubeconfig(Some(first)).is_err());
@@ -441,7 +456,10 @@ mod tests {
         // Managed YAML save / read / safe removal
         let saved_path = save_managed_kubeconfig_yaml(&file, third, "apiVersion: v1\n").unwrap();
         assert!(saved_path.starts_with(managed_kubeconfigs_dir(&file)));
-        assert_eq!(read_managed_kubeconfig_yaml(&saved_path).unwrap(), "apiVersion: v1\n");
+        assert_eq!(
+            read_managed_kubeconfig_yaml(&saved_path).unwrap(),
+            "apiVersion: v1\n"
+        );
         remove_managed_kubeconfig_file(&file, &saved_path);
         assert!(!saved_path.exists());
 
@@ -475,13 +493,22 @@ mod tests {
         assert_eq!(prefs.cluster_groups[0].name, "production");
         assert_eq!(prefs.cluster_groups[0].color, "emerald");
         assert_eq!(
-            prefs.kubeconfigs.iter().find(|p| p.id == id).unwrap().group.as_deref(),
+            prefs
+                .kubeconfigs
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap()
+                .group
+                .as_deref(),
             Some("production")
         );
 
         prefs.delete_cluster_group("production");
         assert!(prefs.cluster_groups.is_empty());
-        assert_eq!(prefs.kubeconfigs.iter().find(|p| p.id == id).unwrap().group, None);
+        assert_eq!(
+            prefs.kubeconfigs.iter().find(|p| p.id == id).unwrap().group,
+            None
+        );
     }
 
     #[test]

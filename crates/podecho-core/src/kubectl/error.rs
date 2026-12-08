@@ -35,7 +35,7 @@ pub enum KubectlError {
     #[error("无法获取上一次运行日志：{reason}")]
     PreviousLogUnavailable { reason: String },
 
-    #[error("kubectl 执行失败（退出码 {exit_code:?}）：{detail}")]
+    #[error("Kubernetes 操作失败：{detail}")]
     CommandFailed {
         exit_code: Option<i32>,
         detail: String,
@@ -75,7 +75,8 @@ pub fn classify_stderr(
     }
 
     // 3. 权限不足 (403)
-    if lower.contains("forbidden") || lower.contains("cannot ") && lower.contains("in the namespace")
+    if lower.contains("forbidden")
+        || lower.contains("cannot ") && lower.contains("in the namespace")
     {
         return KubectlError::PermissionDenied {
             resource: resource_hint.to_string(),
@@ -151,7 +152,10 @@ fn extract_plugin_name(stderr: &str) -> Option<String> {
     if let Some(idx) = stderr.find("executable ") {
         let rest = &stderr[idx + "executable ".len()..];
         let name = rest.split_whitespace().next()?;
-        return Some(name.trim_matches(|c| c == '"' || c == '\'' || c == ':').to_string());
+        return Some(
+            name.trim_matches(|c| c == '"' || c == '\'' || c == ':')
+                .to_string(),
+        );
     }
     None
 }

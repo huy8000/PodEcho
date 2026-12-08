@@ -1,14 +1,20 @@
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use futures::SinkExt;
+use k8s_openapi::api::core::v1::Pod;
+use kube::api::{Api, AttachParams, TerminalSize};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{Mutex, oneshot};
 
-use crate::env::{KubectlOptions, resolve_environment};
+use crate::env::KubectlOptions;
+use crate::k8s::client::{
+    build_kube_client_from_options, encode_base64, map_kube_error, request_with_timeout,
+};
 use crate::kubectl::error::KubectlError;
+#[cfg(test)]
 use crate::kubectl::executor::{KubectlTarget, build_args};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -54,9 +60,9 @@ pub enum TerminalEvent {
 
 struct ActiveTerminalSession {
     source_id: Option<u64>,
-    writer: Box<dyn Write + Send>,
-    master: Box<dyn MasterPty + Send>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
+    stdin: Arc<Mutex<Box<dyn AsyncWrite + Send + Unpin>>>,
+    resize_tx: Option<futures::channel::mpsc::Sender<TerminalSize>>,
+    abort_tx: Option<oneshot::Sender<()>>,
 }
 
 pub struct TerminalManager {
@@ -88,77 +94,56 @@ impl TerminalManager {
     where
         F: Fn(TerminalEvent) + Send + Sync + 'static,
     {
-        let target = KubectlTarget::namespaced(&request.context, &request.namespace);
-        let (exec_args, resolved_shell) = build_exec_args(
-            &target,
+        let (pod_trimmed, container_trimmed, command, resolved_shell) = build_exec_command(
             &request.pod_name,
             &request.container_name,
             request.shell.as_deref(),
         )?;
-        let env = resolve_environment(&options).await?;
+
+        let client = build_kube_client_from_options(&options, &request.context).await?;
+        let pods: Api<Pod> = Api::namespaced(client, &request.namespace);
+        let ap = AttachParams::interactive_tty().container(&container_trimmed);
+        let hint = format!("pod/{pod_trimmed}");
+
+        let mut attached = request_with_timeout(pods.exec(&pod_trimmed, command, &ap))
+            .await
+            .map_err(|e| map_kube_error(&e, &hint, "exec"))?;
+
+        let stdin = attached
+            .stdin()
+            .ok_or_else(|| KubectlError::CommandFailed {
+                exit_code: None,
+                detail: "无法绑定容器终端标准输入流".to_string(),
+            })?;
+        let mut stdout = attached
+            .stdout()
+            .ok_or_else(|| KubectlError::CommandFailed {
+                exit_code: None,
+                detail: "无法绑定容器终端标准输出流".to_string(),
+            })?;
+        let mut resize_tx = attached.terminal_size();
+        let status_fut = attached.take_status();
 
         let rows = request.rows.clamp(5, 300);
         let cols = request.cols.clamp(20, 500);
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| KubectlError::CommandFailed {
-                exit_code: None,
-                detail: format!("创建本地伪终端（PTY）失败: {e}"),
-            })?;
-
-        let mut cmd = CommandBuilder::new(&env.kubectl_path);
-        if let Some(kubeconfig_path) = &env.kubeconfig_path {
-            cmd.arg("--kubeconfig");
-            cmd.arg(kubeconfig_path);
+        if let Some(tx) = resize_tx.as_mut() {
+            let _ = tx
+                .send(TerminalSize {
+                    width: cols,
+                    height: rows,
+                })
+                .await;
         }
-        for arg in &exec_args {
-            cmd.arg(arg);
-        }
-        cmd.env_clear();
-        for (k, v) in &env.env_vars {
-            cmd.env(k, v);
-        }
-        cmd.env("TERM", "xterm-256color");
 
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| KubectlError::CommandFailed {
-                exit_code: None,
-                detail: format!("启动容器终端进程失败: {e}"),
-            })?;
-        drop(pair.slave);
-
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| KubectlError::CommandFailed {
-                exit_code: None,
-                detail: format!("绑定终端输出流失败: {e}"),
-            })?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| KubectlError::CommandFailed {
-                exit_code: None,
-                detail: format!("绑定终端输入流失败: {e}"),
-            })?;
-        let killer = child.clone_killer();
-
+        let (abort_tx, mut abort_rx) = oneshot::channel::<()>();
         let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.sessions.lock().await.insert(
             session_id,
             ActiveTerminalSession {
                 source_id,
-                writer,
-                master: pair.master,
-                killer,
+                stdin: Arc::new(Mutex::new(Box::new(stdin))),
+                resize_tx,
+                abort_tx: Some(abort_tx),
             },
         );
 
@@ -169,39 +154,56 @@ impl TerminalManager {
 
         let sessions = Arc::clone(&self.sessions);
         let emit = Arc::new(emit);
-        tokio::task::spawn_blocking(move || {
-            let mut reader = reader;
+        tokio::spawn(async move {
             let mut buf = [0u8; 4096];
             let mut tail_text = String::new();
+            let mut manually_aborted = false;
 
             loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let chunk = &buf[..n];
-                        let lossy = String::from_utf8_lossy(chunk);
-                        append_tail(&mut tail_text, &lossy, 2048);
-                        emit(TerminalEvent::Output {
-                            session_id,
-                            data_base64: encode_base64(chunk),
-                        });
+                tokio::select! {
+                    _ = &mut abort_rx => {
+                        manually_aborted = true;
+                        attached.abort();
+                        break;
                     }
-                    Err(_) => break,
+                    read_res = stdout.read(&mut buf) => {
+                        match read_res {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                let chunk = &buf[..n];
+                                let lossy = String::from_utf8_lossy(chunk);
+                                append_tail(&mut tail_text, &lossy, 2048);
+                                emit(TerminalEvent::Output {
+                                    session_id,
+                                    data_base64: encode_base64(chunk),
+                                });
+                            }
+                        }
+                    }
                 }
             }
 
-            let exit_status = child.wait().ok();
-            let exit_code = exit_status.as_ref().map(|s| s.exit_code());
-            let hint = detect_terminal_exit_hint(&tail_text, exit_code);
-
-            if let Ok(mut guard) = sessions.try_lock() {
-                guard.remove(&session_id);
+            let exit_code = if manually_aborted {
+                None
+            } else if let Some(fut) = status_fut {
+                match fut.await {
+                    Some(status) => {
+                        if let Some(msg) = &status.message
+                            && status.status.as_deref() != Some("Success")
+                        {
+                            append_tail(&mut tail_text, msg, 2048);
+                        }
+                        parse_exec_status_exit_code(&status)
+                    }
+                    None => None,
+                }
             } else {
-                let sessions_bg = Arc::clone(&sessions);
-                tokio::runtime::Handle::current().spawn(async move {
-                    sessions_bg.lock().await.remove(&session_id);
-                });
-            }
+                None
+            };
+
+            let _ = attached.join().await;
+            let hint = detect_terminal_exit_hint(&tail_text, exit_code);
+            sessions.lock().await.remove(&session_id);
 
             let message = match exit_code {
                 Some(0) => Some("终端会话已正常退出".to_string()),
@@ -221,37 +223,59 @@ impl TerminalManager {
     }
 
     pub async fn write_input(&self, session_id: u64, data: &[u8]) -> Result<(), String> {
-        let mut sessions = self.sessions.lock().await;
-        let session = sessions
-            .get_mut(&session_id)
-            .ok_or_else(|| "终端会话不存在或已结束".to_string())?;
-        session
-            .writer
-            .write_all(data)
-            .and_then(|_| session.writer.flush())
-            .map_err(|e| format!("发送终端输入失败: {e}"))
+        let stdin = {
+            let sessions = self.sessions.lock().await;
+            let session = sessions
+                .get(&session_id)
+                .ok_or_else(|| "终端会话不存在或已结束".to_string())?;
+            Arc::clone(&session.stdin)
+        };
+        let mut writer = stdin.lock().await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            writer
+                .write_all(data)
+                .await
+                .map_err(|e| format!("发送终端输入失败: {e}"))?;
+            writer
+                .flush()
+                .await
+                .map_err(|e| format!("刷新终端输入失败: {e}"))
+        })
+        .await
+        .map_err(|_| "发送终端输入超时（会话可能已关闭）".to_string())?
     }
 
-    pub async fn resize_session(&self, session_id: u64, cols: u16, rows: u16) -> Result<(), String> {
-        let sessions = self.sessions.lock().await;
-        let session = sessions
-            .get(&session_id)
-            .ok_or_else(|| "终端会话不存在或已结束".to_string())?;
-        session
-            .master
-            .resize(PtySize {
-                rows: rows.clamp(5, 300),
-                cols: cols.clamp(20, 500),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| format!("调整终端尺寸失败: {e}"))
+    pub async fn resize_session(
+        &self,
+        session_id: u64,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), String> {
+        let mut tx = {
+            let sessions = self.sessions.lock().await;
+            let session = sessions
+                .get(&session_id)
+                .ok_or_else(|| "终端会话不存在或已结束".to_string())?;
+            session.resize_tx.clone()
+        };
+        if let Some(ref mut sender) = tx {
+            sender
+                .send(TerminalSize {
+                    width: cols.clamp(20, 500),
+                    height: rows.clamp(5, 300),
+                })
+                .await
+                .map_err(|e| format!("调整终端尺寸失败: {e}"))?;
+        }
+        Ok(())
     }
 
     pub async fn close_session(&self, session_id: u64) {
         let removed = self.sessions.lock().await.remove(&session_id);
-        if let Some(mut session) = removed {
-            let _ = session.killer.kill();
+        if let Some(mut session) = removed
+            && let Some(tx) = session.abort_tx.take()
+        {
+            let _ = tx.send(());
         }
     }
 
@@ -270,7 +294,9 @@ impl TerminalManager {
             }
         }
         for mut session in removed {
-            let _ = session.killer.kill();
+            if let Some(tx) = session.abort_tx.take() {
+                let _ = tx.send(());
+            }
         }
     }
 
@@ -280,17 +306,39 @@ impl TerminalManager {
             sessions.drain().map(|(_, s)| s).collect()
         };
         for mut session in drained {
-            let _ = session.killer.kill();
+            if let Some(tx) = session.abort_tx.take() {
+                let _ = tx.send(());
+            }
         }
     }
 }
 
-pub fn build_exec_args(
-    target: &KubectlTarget,
+fn parse_exec_status_exit_code(
+    status: &k8s_openapi::apimachinery::pkg::apis::meta::v1::Status,
+) -> Option<u32> {
+    if status.status.as_deref() == Some("Success") {
+        return Some(0);
+    }
+    if let Some(details) = &status.details
+        && let Some(causes) = &details.causes
+    {
+        for cause in causes {
+            if cause.reason.as_deref() == Some("ExitCode")
+                && let Some(msg) = &cause.message
+                && let Ok(code) = msg.trim().parse::<u32>()
+            {
+                return Some(code);
+            }
+        }
+    }
+    Some(1)
+}
+
+pub fn build_exec_command(
     pod: &str,
     container: &str,
     shell: Option<&str>,
-) -> Result<(Vec<String>, String), KubectlError> {
+) -> Result<(String, String, Vec<String>, String), KubectlError> {
     let pod_trimmed = pod.trim();
     let container_trimmed = container.trim();
     if pod_trimmed.is_empty()
@@ -312,27 +360,20 @@ pub fn build_exec_args(
         });
     }
 
-    let shell_req = shell.map(str::trim).filter(|s| !s.is_empty() && *s != "auto");
-    let mut sub_args: Vec<&str> = vec![
-        "exec",
-        "-it",
-        pod_trimmed,
-        "-c",
-        container_trimmed,
-        "--",
-    ];
-    let resolved_label = match shell_req {
-        None => {
-            sub_args.extend_from_slice(&[
-                "/bin/sh",
-                "-c",
-                "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi",
-            ]);
-            "auto (bash/sh)".to_string()
-        }
+    let shell_req = shell
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto");
+    let (command, resolved_label) = match shell_req {
+        None => (
+            vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "export TERM=xterm-256color; if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi".to_string(),
+            ],
+            "auto (bash/sh)".to_string(),
+        ),
         Some(s @ ("/bin/sh" | "/bin/bash" | "/bin/ash" | "sh" | "bash" | "ash")) => {
-            sub_args.push(s);
-            s.to_string()
+            (vec![s.to_string()], s.to_string())
         }
         Some(other) => {
             return Err(KubectlError::CommandFailed {
@@ -342,6 +383,27 @@ pub fn build_exec_args(
         }
     };
 
+    Ok((
+        pod_trimmed.to_string(),
+        container_trimmed.to_string(),
+        command,
+        resolved_label,
+    ))
+}
+
+#[cfg(test)]
+pub fn build_exec_args(
+    target: &KubectlTarget,
+    pod: &str,
+    container: &str,
+    shell: Option<&str>,
+) -> Result<(Vec<String>, String), KubectlError> {
+    let (pod_trimmed, container_trimmed, cmd, resolved_label) =
+        build_exec_command(pod, container, shell)?;
+    let mut sub_args: Vec<&str> = vec!["exec", "-it", &pod_trimmed, "-c", &container_trimmed, "--"];
+    for c in &cmd {
+        sub_args.push(c.as_str());
+    }
     Ok((build_args(Some(target), &sub_args), resolved_label))
 }
 
@@ -358,7 +420,9 @@ pub fn detect_terminal_exit_hint(recent_output: &str, exit_code: Option<u32>) ->
         );
     }
     if lower.contains("forbidden") || lower.contains("pods/exec") {
-        return Some("当前凭据缺少 pods/exec 权限（403 Forbidden），请联系管理员授予权限。".to_string());
+        return Some(
+            "当前凭据缺少 pods/exec 权限（403 Forbidden），请联系管理员授予权限。".to_string(),
+        );
     }
     if lower.contains("unable to upgrade connection")
         || lower.contains("container not found")
@@ -383,30 +447,6 @@ fn append_tail(buf: &mut String, chunk: &str, max_bytes: usize) {
         }
         buf.drain(..cut);
     }
-}
-
-fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 #[cfg(test)]
@@ -435,7 +475,8 @@ mod tests {
         );
         assert!(args.last().unwrap().contains("exec bash"));
 
-        let (sh_args, sh_label) = build_exec_args(&target, "api-0", "app", Some("/bin/ash")).unwrap();
+        let (sh_args, sh_label) =
+            build_exec_args(&target, "api-0", "app", Some("/bin/ash")).unwrap();
         assert_eq!(sh_label, "/bin/ash");
         assert_eq!(sh_args.last().map(String::as_str), Some("/bin/ash"));
 

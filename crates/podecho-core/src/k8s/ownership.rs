@@ -379,15 +379,9 @@ fn build_container_list(
             .iter()
             .filter_map(|ef| {
                 if let Some(cm) = &ef.config_map_ref {
-                    Some(format!(
-                        "ConfigMap: {}",
-                        cm.name.as_deref().unwrap_or("-")
-                    ))
+                    Some(format!("ConfigMap: {}", cm.name.as_deref().unwrap_or("-")))
                 } else if let Some(sec) = &ef.secret_ref {
-                    Some(format!(
-                        "Secret: {}",
-                        sec.name.as_deref().unwrap_or("-")
-                    ))
+                    Some(format!("Secret: {}", sec.name.as_deref().unwrap_or("-")))
                 } else {
                     None
                 }
@@ -563,10 +557,7 @@ fn summarize_env_var(env: &K8sEnvVar) -> EnvVarSummary {
             } else if let Some(fr) = &vf.field_ref {
                 format!("FieldRef: {}", fr.field_path.as_deref().unwrap_or("-"))
             } else if let Some(rfr) = &vf.resource_field_ref {
-                format!(
-                    "Resource: {}",
-                    rfr.resource.as_deref().unwrap_or("-")
-                )
+                format!("Resource: {}", rfr.resource.as_deref().unwrap_or("-"))
             } else {
                 "valueFrom".to_string()
             }
@@ -703,7 +694,9 @@ mod tests {
                         value_from: None,
                     }],
                     env_from: vec![],
-                    liveness_probe: Some(serde_json::json!({ "httpGet": { "path": "/healthz", "port": 8080 } })),
+                    liveness_probe: Some(
+                        serde_json::json!({ "httpGet": { "path": "/healthz", "port": 8080 } }),
+                    ),
                     readiness_probe: None,
                     resources: Some(crate::k8s::models::K8sResourceRequirements {
                         requests: [("memory".into(), "128Mi".into())].into_iter().collect(),
@@ -737,7 +730,9 @@ mod tests {
                     ready: true,
                     restart_count: 0,
                     image_id: None,
-                    state: Some(serde_json::json!({ "terminated": { "reason": "Completed", "exitCode": 0 } })),
+                    state: Some(
+                        serde_json::json!({ "terminated": { "reason": "Completed", "exitCode": 0 } }),
+                    ),
                     last_state: None,
                 }],
                 container_statuses: vec![K8sContainerStatus {
@@ -745,8 +740,12 @@ mod tests {
                     ready: false,
                     restart_count: 2,
                     image_id: Some("docker-pullable://ghcr.io/demo/app@sha256:abcdef123456".into()),
-                    state: Some(serde_json::json!({ "waiting": { "reason": "CrashLoopBackOff", "message": "back-off 40s restarting failed container" } })),
-                    last_state: Some(serde_json::json!({ "terminated": { "reason": "OOMKilled", "exitCode": 137, "message": "killed by cgroup" } })),
+                    state: Some(
+                        serde_json::json!({ "waiting": { "reason": "CrashLoopBackOff", "message": "back-off 40s restarting failed container" } }),
+                    ),
+                    last_state: Some(
+                        serde_json::json!({ "terminated": { "reason": "OOMKilled", "exitCode": 137, "message": "killed by cgroup" } }),
+                    ),
                 }],
             },
         };
@@ -796,18 +795,25 @@ mod tests {
         assert_eq!(deploys[0].pods[0].pod_ip.as_deref(), Some("10.244.1.15"));
         assert_eq!(deploys[0].pods[0].init_containers.len(), 1);
         assert_eq!(deploys[0].pods[0].init_containers[0].name, "init-db");
-        assert_eq!(deploys[0].pods[0].conditions[0].condition_type, "PodScheduled");
+        assert_eq!(
+            deploys[0].pods[0].conditions[0].condition_type,
+            "PodScheduled"
+        );
         assert_eq!(deploys[0].pods[0].conditions[1].condition_type, "Ready");
         assert_eq!(
             deploys[0].pods[0].containers[0].state_message.as_deref(),
             Some("back-off 40s restarting failed container")
         );
         assert_eq!(
-            deploys[0].pods[0].containers[0].last_termination_message.as_deref(),
+            deploys[0].pods[0].containers[0]
+                .last_termination_message
+                .as_deref(),
             Some("killed by cgroup")
         );
         assert_eq!(
-            deploys[0].pods[0].containers[0].last_termination_reason.as_deref(),
+            deploys[0].pods[0].containers[0]
+                .last_termination_reason
+                .as_deref(),
             Some("OOMKilled")
         );
         assert_eq!(deploys[0].pods[0].containers[0].last_exit_code, Some(137));
@@ -828,7 +834,10 @@ mod tests {
             Some("HTTP /healthz:8080")
         );
         assert_eq!(
-            deploys[0].pods[0].containers[0].resources.memory_limit.as_deref(),
+            deploys[0].pods[0].containers[0]
+                .resources
+                .memory_limit
+                .as_deref(),
             Some("512Mi")
         );
         assert!(deploys[0].related_uids.contains(&"dep-uid-1".to_string()));

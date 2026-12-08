@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
-use kube::{Client, Discovery};
 use kube::discovery::Scope;
+use kube::{Client, Discovery};
 use serde::{Deserialize, Serialize};
 
-use crate::k8s::client::map_kube_error;
+use crate::k8s::client::{map_kube_error, request_with_timeout};
 use crate::kubectl::error::KubectlError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -95,16 +95,13 @@ pub fn classify_resource_category(group: &str, plural: &str) -> ResourceCategory
         return ResourceCategory::Custom;
     }
     match (group, plural) {
-        (
-            "apps",
-            "deployments" | "statefulsets" | "daemonsets" | "replicasets",
-        )
+        ("apps", "deployments" | "statefulsets" | "daemonsets" | "replicasets")
         | ("batch", "jobs" | "cronjobs")
         | ("", "pods" | "replicationcontrollers")
         | ("autoscaling", _) => ResourceCategory::Workloads,
-        ("", "services" | "endpoints")
-        | ("networking.k8s.io", _)
-        | ("discovery.k8s.io", _) => ResourceCategory::Network,
+        ("", "services" | "endpoints") | ("networking.k8s.io", _) | ("discovery.k8s.io", _) => {
+            ResourceCategory::Network
+        }
         ("", "configmaps" | "secrets" | "persistentvolumeclaims" | "persistentvolumes")
         | ("storage.k8s.io", _) => ResourceCategory::ConfigStorage,
         _ => ResourceCategory::Cluster,
@@ -112,8 +109,7 @@ pub fn classify_resource_category(group: &str, plural: &str) -> ResourceCategory
 }
 
 pub async fn discover_api_resources(client: &Client) -> Result<DiscoverySnapshot, KubectlError> {
-    let discovery = Discovery::new(client.clone())
-        .run()
+    let discovery = request_with_timeout(Discovery::new(client.clone()).run())
         .await
         .map_err(|e| map_kube_error(&e, "discovery", "list"))?;
 
@@ -212,7 +208,10 @@ mod tests {
         );
 
         assert!(is_featured_resource("", "nodes"));
-        assert!(is_featured_resource("autoscaling", "horizontalpodautoscalers"));
+        assert!(is_featured_resource(
+            "autoscaling",
+            "horizontalpodautoscalers"
+        ));
         assert!(!is_featured_resource("argoproj.io", "applications"));
         assert_eq!(build_resource_id("", "v1", "nodes"), "core/v1/nodes");
         assert_eq!(

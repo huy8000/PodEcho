@@ -139,7 +139,13 @@ export function NetworkTopologyView() {
   }, [inspectModal, selectedServiceName]);
 
   useEffect(() => {
-    if (selectedContext && selectedNamespace && !networkTopology && !loadingNetwork) {
+    if (
+      selectedContext &&
+      selectedNamespace &&
+      !networkTopology &&
+      !loadingNetwork &&
+      !networkError
+    ) {
       void loadNetworkTopology();
     }
   }, [
@@ -147,6 +153,7 @@ export function NetworkTopologyView() {
     selectedNamespace,
     networkTopology,
     loadingNetwork,
+    networkError,
     loadNetworkTopology,
   ]);
 

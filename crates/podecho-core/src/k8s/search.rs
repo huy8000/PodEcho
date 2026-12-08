@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
@@ -6,10 +6,12 @@ use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{ConfigMap, Node, PersistentVolumeClaim, Pod, Secret, Service};
 use k8s_openapi::api::networking::v1::Ingress;
-use kube::api::{Api, ListParams};
 use kube::Client;
+use kube::api::{Api, ListParams};
 use serde::{Deserialize, Serialize};
 
+use crate::k8s::client::request_with_timeout;
+use crate::k8s::discovery::ApiResourceDescriptor;
 use crate::k8s::dynamic::DynamicResourceRow;
 use crate::k8s::models::NamespaceResourcesSnapshot;
 use crate::k8s::models::ResourceLoadState;
@@ -66,6 +68,11 @@ pub struct ClusterSearchIndex {
     last_cluster_warmed_at: Option<Instant>,
 }
 
+pub struct ClusterSearchSnapshot {
+    items: Vec<ClusterSearchItem>,
+    loaded: HashSet<(&'static str, &'static str)>,
+}
+
 impl ClusterSearchIndex {
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -82,7 +89,15 @@ impl ClusterSearchIndex {
         }
     }
 
-    pub fn mark_cluster_warmed(&mut self) {
+    pub fn replace_cluster_snapshot(&mut self, snapshot: ClusterSearchSnapshot) {
+        self.entries.retain(|_, item| {
+            !snapshot
+                .loaded
+                .contains(&(item.group.as_str(), item.plural.as_str()))
+        });
+        for item in snapshot.items {
+            self.upsert(item);
+        }
         self.last_cluster_warmed_at = Some(Instant::now());
     }
 
@@ -108,7 +123,13 @@ impl ClusterSearchIndex {
         if let ResourceLoadState::Loaded(deps) = &snapshot.deployments {
             for d in deps {
                 self.upsert(ClusterSearchItem {
-                    id: item_key(source_id, "Deployment", "", &snapshot.namespace, &d.name),
+                    id: item_key(
+                        source_id,
+                        "Deployment",
+                        "apps",
+                        &snapshot.namespace,
+                        &d.name,
+                    ),
                     source_id,
                     cluster_name: cluster_name.to_string(),
                     context: snapshot.context.clone(),
@@ -119,20 +140,45 @@ impl ClusterSearchIndex {
                     plural: "deployments".into(),
                     namespaced: true,
                     name: d.name.clone(),
-                    subtitle: format!("{}/{} 就绪 · {} 个 Pod", d.ready_replicas, d.desired_replicas, d.pods.len()),
-                    status_level: if d.ready_replicas >= d.desired_replicas { "ok" } else { "warn" }.into(),
+                    subtitle: format!(
+                        "{}/{} 就绪 · {} 个 Pod",
+                        d.ready_replicas,
+                        d.desired_replicas,
+                        d.pods.len()
+                    ),
+                    status_level: if d.ready_replicas >= d.desired_replicas {
+                        "ok"
+                    } else {
+                        "warn"
+                    }
+                    .into(),
                     ip: None,
                     labels: HashMap::new(),
                 });
                 for p in &d.pods {
-                    self.upsert(pod_item_to_search(source_id, cluster_name, &snapshot.context, &snapshot.namespace, p.name.clone(), p.pod_ip.clone(), p.phase.clone(), p.restart_count));
+                    self.upsert(pod_item_to_search(
+                        source_id,
+                        cluster_name,
+                        &snapshot.context,
+                        &snapshot.namespace,
+                        p.name.clone(),
+                        p.pod_ip.clone(),
+                        p.phase.clone(),
+                        p.restart_count,
+                    ));
                 }
             }
         }
         if let ResourceLoadState::Loaded(sts) = &snapshot.statefulsets {
             for s in sts {
                 self.upsert(ClusterSearchItem {
-                    id: item_key(source_id, "StatefulSet", "apps", &snapshot.namespace, &s.name),
+                    id: item_key(
+                        source_id,
+                        "StatefulSet",
+                        "apps",
+                        &snapshot.namespace,
+                        &s.name,
+                    ),
                     source_id,
                     cluster_name: cluster_name.to_string(),
                     context: snapshot.context.clone(),
@@ -143,13 +189,32 @@ impl ClusterSearchIndex {
                     plural: "statefulsets".into(),
                     namespaced: true,
                     name: s.name.clone(),
-                    subtitle: format!("{}/{} 就绪 · {} 个 Pod", s.ready_replicas, s.desired_replicas, s.pods.len()),
-                    status_level: if s.ready_replicas >= s.desired_replicas { "ok" } else { "warn" }.into(),
+                    subtitle: format!(
+                        "{}/{} 就绪 · {} 个 Pod",
+                        s.ready_replicas,
+                        s.desired_replicas,
+                        s.pods.len()
+                    ),
+                    status_level: if s.ready_replicas >= s.desired_replicas {
+                        "ok"
+                    } else {
+                        "warn"
+                    }
+                    .into(),
                     ip: None,
                     labels: HashMap::new(),
                 });
                 for p in &s.pods {
-                    self.upsert(pod_item_to_search(source_id, cluster_name, &snapshot.context, &snapshot.namespace, p.name.clone(), p.pod_ip.clone(), p.phase.clone(), p.restart_count));
+                    self.upsert(pod_item_to_search(
+                        source_id,
+                        cluster_name,
+                        &snapshot.context,
+                        &snapshot.namespace,
+                        p.name.clone(),
+                        p.pod_ip.clone(),
+                        p.phase.clone(),
+                        p.restart_count,
+                    ));
                 }
             }
         }
@@ -175,18 +240,37 @@ impl ClusterSearchIndex {
             }
         }
         for p in &snapshot.standalone_pods {
-            self.upsert(pod_item_to_search(source_id, cluster_name, &snapshot.context, &snapshot.namespace, p.name.clone(), p.pod_ip.clone(), p.phase.clone(), p.restart_count));
+            self.upsert(pod_item_to_search(
+                source_id,
+                cluster_name,
+                &snapshot.context,
+                &snapshot.namespace,
+                p.name.clone(),
+                p.pod_ip.clone(),
+                p.phase.clone(),
+                p.restart_count,
+            ));
         }
     }
 
-    pub fn upsert_dynamic_rows(
+    pub fn replace_dynamic_rows(
         &mut self,
         source_id: u64,
         cluster_name: &str,
         context: &str,
-        namespaced: bool,
+        descriptor: &ApiResourceDescriptor,
+        namespace: Option<&str>,
         rows: &[DynamicResourceRow],
     ) {
+        let namespace = namespace.map(str::trim).filter(|value| !value.is_empty());
+        self.entries.retain(|_, item| {
+            !(item.source_id == source_id
+                && item.context == context
+                && item.group == descriptor.group
+                && item.plural == descriptor.plural
+                && item.namespaced == descriptor.namespaced
+                && (!descriptor.namespaced || namespace.is_none_or(|ns| item.namespace == ns)))
+        });
         for r in rows {
             self.upsert(ClusterSearchItem {
                 id: item_key(source_id, &r.kind, &r.group, &r.namespace, &r.name),
@@ -198,7 +282,7 @@ impl ClusterSearchIndex {
                 group: r.group.clone(),
                 version: r.version.clone(),
                 plural: r.plural.clone(),
-                namespaced,
+                namespaced: descriptor.namespaced,
                 name: r.name.clone(),
                 subtitle: if r.namespace.is_empty() {
                     r.status.clone()
@@ -230,7 +314,11 @@ fn pod_item_to_search(
 ) -> ClusterSearchItem {
     let status_level = match phase.as_str() {
         "Running" | "Succeeded" => {
-            if restarts > 0 { "warn" } else { "ok" }
+            if restarts > 0 {
+                "warn"
+            } else {
+                "ok"
+            }
         }
         "Pending" => "warn",
         _ => "danger",
@@ -264,7 +352,7 @@ pub async fn warm_cluster_search_index(
     source_id: u64,
     cluster_name: &str,
     context: &str,
-) -> Vec<ClusterSearchItem> {
+) -> ClusterSearchSnapshot {
     let lp = ListParams::default();
     let deploys_api = Api::<Deployment>::all(client.clone());
     let sts_api = Api::<StatefulSet>::all(client.clone());
@@ -280,27 +368,33 @@ pub async fn warm_cluster_search_index(
     let cms_api = Api::<ConfigMap>::all(client.clone());
     let secrets_api = Api::<Secret>::all(client.clone());
     let (deploys, sts, ds, jobs, cj, pods, svcs, ings, nodes, hpas, pvcs, cms, secrets) = tokio::join!(
-        deploys_api.list(&lp),
-        sts_api.list(&lp),
-        ds_api.list(&lp),
-        jobs_api.list(&lp),
-        cj_api.list(&lp),
-        pods_api.list(&lp),
-        svcs_api.list(&lp),
-        ings_api.list(&lp),
-        nodes_api.list(&lp),
-        hpas_api.list(&lp),
-        pvcs_api.list(&lp),
-        cms_api.list(&lp),
-        secrets_api.list(&lp),
+        request_with_timeout(deploys_api.list(&lp)),
+        request_with_timeout(sts_api.list(&lp)),
+        request_with_timeout(ds_api.list(&lp)),
+        request_with_timeout(jobs_api.list(&lp)),
+        request_with_timeout(cj_api.list(&lp)),
+        request_with_timeout(pods_api.list(&lp)),
+        request_with_timeout(svcs_api.list(&lp)),
+        request_with_timeout(ings_api.list(&lp)),
+        request_with_timeout(nodes_api.list(&lp)),
+        request_with_timeout(hpas_api.list(&lp)),
+        request_with_timeout(pvcs_api.list(&lp)),
+        request_with_timeout(cms_api.list(&lp)),
+        request_with_timeout(secrets_api.list(&lp)),
     );
 
     let mut out = Vec::new();
+    let mut loaded = HashSet::new();
     if let Ok(list) = deploys {
+        loaded.insert(("apps", "deployments"));
         for d in list.items {
             let name = d.metadata.name.unwrap_or_default();
             let ns = d.metadata.namespace.unwrap_or_default();
-            let ready = d.status.as_ref().and_then(|s| s.ready_replicas).unwrap_or(0);
+            let ready = d
+                .status
+                .as_ref()
+                .and_then(|s| s.ready_replicas)
+                .unwrap_or(0);
             let desired = d.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
             out.push(ClusterSearchItem {
                 id: item_key(source_id, "Deployment", "apps", &ns, &name),
@@ -322,10 +416,15 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = sts {
+        loaded.insert(("apps", "statefulsets"));
         for s in list.items {
             let name = s.metadata.name.unwrap_or_default();
             let ns = s.metadata.namespace.unwrap_or_default();
-            let ready = s.status.as_ref().and_then(|st| st.ready_replicas).unwrap_or(0);
+            let ready = s
+                .status
+                .as_ref()
+                .and_then(|st| st.ready_replicas)
+                .unwrap_or(0);
             let desired = s.spec.as_ref().and_then(|sp| sp.replicas).unwrap_or(1);
             out.push(ClusterSearchItem {
                 id: item_key(source_id, "StatefulSet", "apps", &ns, &name),
@@ -347,11 +446,16 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = ds {
+        loaded.insert(("apps", "daemonsets"));
         for d in list.items {
             let name = d.metadata.name.unwrap_or_default();
             let ns = d.metadata.namespace.unwrap_or_default();
             let ready = d.status.as_ref().map(|s| s.number_ready).unwrap_or(0);
-            let desired = d.status.as_ref().map(|s| s.desired_number_scheduled).unwrap_or(0);
+            let desired = d
+                .status
+                .as_ref()
+                .map(|s| s.desired_number_scheduled)
+                .unwrap_or(0);
             out.push(ClusterSearchItem {
                 id: item_key(source_id, "DaemonSet", "apps", &ns, &name),
                 source_id,
@@ -372,6 +476,7 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = jobs {
+        loaded.insert(("batch", "jobs"));
         for j in list.items {
             let name = j.metadata.name.unwrap_or_default();
             let ns = j.metadata.namespace.unwrap_or_default();
@@ -395,10 +500,15 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = cj {
+        loaded.insert(("batch", "cronjobs"));
         for c in list.items {
             let name = c.metadata.name.unwrap_or_default();
             let ns = c.metadata.namespace.unwrap_or_default();
-            let sched = c.spec.as_ref().map(|s| s.schedule.clone()).unwrap_or_default();
+            let sched = c
+                .spec
+                .as_ref()
+                .map(|s| s.schedule.clone())
+                .unwrap_or_default();
             out.push(ClusterSearchItem {
                 id: item_key(source_id, "CronJob", "batch", &ns, &name),
                 source_id,
@@ -419,6 +529,7 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = pods {
+        loaded.insert(("", "pods"));
         for p in list.items {
             let name = p.metadata.name.unwrap_or_default();
             let ns = p.metadata.namespace.unwrap_or_default();
@@ -434,14 +545,28 @@ pub async fn warm_cluster_search_index(
                 .and_then(|s| s.container_statuses.as_ref())
                 .map(|cs| cs.iter().map(|c| c.restart_count.max(0) as u32).sum())
                 .unwrap_or(0);
-            out.push(pod_item_to_search(source_id, cluster_name, context, &ns, name, ip, phase, restarts));
+            out.push(pod_item_to_search(
+                source_id,
+                cluster_name,
+                context,
+                &ns,
+                name,
+                ip,
+                phase,
+                restarts,
+            ));
         }
     }
     if let Ok(list) = svcs {
+        loaded.insert(("", "services"));
         for s in list.items {
             let name = s.metadata.name.unwrap_or_default();
             let ns = s.metadata.namespace.unwrap_or_default();
-            let svc_type = s.spec.as_ref().and_then(|sp| sp.type_.clone()).unwrap_or_else(|| "ClusterIP".into());
+            let svc_type = s
+                .spec
+                .as_ref()
+                .and_then(|sp| sp.type_.clone())
+                .unwrap_or_else(|| "ClusterIP".into());
             let cip = s.spec.as_ref().and_then(|sp| sp.cluster_ip.clone());
             out.push(ClusterSearchItem {
                 id: item_key(source_id, "Service", "", &ns, &name),
@@ -463,6 +588,7 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = ings {
+        loaded.insert(("networking.k8s.io", "ingresses"));
         for ing in list.items {
             let name = ing.metadata.name.unwrap_or_default();
             let ns = ing.metadata.namespace.unwrap_or_default();
@@ -481,11 +607,17 @@ pub async fn warm_cluster_search_index(
                 subtitle: "Ingress".into(),
                 status_level: "ok".into(),
                 ip: None,
-                labels: ing.metadata.labels.unwrap_or_default().into_iter().collect(),
+                labels: ing
+                    .metadata
+                    .labels
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
             });
         }
     }
     if let Ok(list) = nodes {
+        loaded.insert(("", "nodes"));
         for n in list.items {
             let name = n.metadata.name.unwrap_or_default();
             let ready = n
@@ -513,7 +645,11 @@ pub async fn warm_cluster_search_index(
                 plural: "nodes".into(),
                 namespaced: false,
                 name,
-                subtitle: if ready { "Ready".into() } else { "NotReady".into() },
+                subtitle: if ready {
+                    "Ready".into()
+                } else {
+                    "NotReady".into()
+                },
                 status_level: if ready { "ok" } else { "danger" }.into(),
                 ip,
                 labels: n.metadata.labels.unwrap_or_default().into_iter().collect(),
@@ -521,11 +657,18 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = hpas {
+        loaded.insert(("autoscaling", "horizontalpodautoscalers"));
         for h in list.items {
             let name = h.metadata.name.unwrap_or_default();
             let ns = h.metadata.namespace.unwrap_or_default();
             out.push(ClusterSearchItem {
-                id: item_key(source_id, "HorizontalPodAutoscaler", "autoscaling", &ns, &name),
+                id: item_key(
+                    source_id,
+                    "HorizontalPodAutoscaler",
+                    "autoscaling",
+                    &ns,
+                    &name,
+                ),
                 source_id,
                 cluster_name: cluster_name.into(),
                 context: context.into(),
@@ -544,10 +687,15 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = pvcs {
+        loaded.insert(("", "persistentvolumeclaims"));
         for p in list.items {
             let name = p.metadata.name.unwrap_or_default();
             let ns = p.metadata.namespace.unwrap_or_default();
-            let phase = p.status.as_ref().and_then(|s| s.phase.clone()).unwrap_or_else(|| "Pending".into());
+            let phase = p
+                .status
+                .as_ref()
+                .and_then(|s| s.phase.clone())
+                .unwrap_or_else(|| "Pending".into());
             out.push(ClusterSearchItem {
                 id: item_key(source_id, "PersistentVolumeClaim", "", &ns, &name),
                 source_id,
@@ -568,6 +716,7 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = cms {
+        loaded.insert(("", "configmaps"));
         for c in list.items {
             let name = c.metadata.name.unwrap_or_default();
             let ns = c.metadata.namespace.unwrap_or_default();
@@ -591,6 +740,7 @@ pub async fn warm_cluster_search_index(
         }
     }
     if let Ok(list) = secrets {
+        loaded.insert(("", "secrets"));
         for s in list.items {
             let name = s.metadata.name.unwrap_or_default();
             let ns = s.metadata.namespace.unwrap_or_default();
@@ -614,7 +764,7 @@ pub async fn warm_cluster_search_index(
             });
         }
     }
-    out
+    ClusterSearchSnapshot { items: out, loaded }
 }
 
 pub fn filter_and_rank_search_items(
@@ -642,10 +792,9 @@ pub fn filter_and_rank_search_items(
                 .as_deref()
                 .map(|ip| ip.to_ascii_lowercase().contains(&q))
                 .unwrap_or(false);
-            let label_match = item
-                .labels
-                .iter()
-                .any(|(k, v)| k.to_ascii_lowercase().contains(&q) || v.to_ascii_lowercase().contains(&q));
+            let label_match = item.labels.iter().any(|(k, v)| {
+                k.to_ascii_lowercase().contains(&q) || v.to_ascii_lowercase().contains(&q)
+            });
 
             let score = if name_l == q {
                 0
@@ -655,7 +804,11 @@ pub fn filter_and_rank_search_items(
                 2
             } else if ip_match {
                 3
-            } else if kind_l.contains(&q) || ns_l.contains(&q) || cluster_l.contains(&q) || label_match {
+            } else if kind_l.contains(&q)
+                || ns_l.contains(&q)
+                || cluster_l.contains(&q)
+                || label_match
+            {
                 4
             } else {
                 return None;
@@ -676,6 +829,53 @@ pub fn filter_and_rank_search_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::k8s::discovery::ResourceCategory;
+
+    #[test]
+    fn search_removes_deleted_rows_only_from_successfully_refreshed_scopes() {
+        let descriptor = ApiResourceDescriptor {
+            id: "core/v1/services".into(),
+            group: String::new(),
+            version: "v1".into(),
+            kind: "Service".into(),
+            plural: "services".into(),
+            namespaced: true,
+            verbs: Vec::new(),
+            short_names: Vec::new(),
+            category: ResourceCategory::Network,
+            is_crd: false,
+            is_featured: false,
+        };
+        let row = |namespace: &str| -> DynamicResourceRow {
+            serde_json::from_value(serde_json::json!({
+                "uid": namespace, "name": "sample", "namespace": namespace,
+                "kind": "Service", "group": "", "version": "v1", "plural": "services",
+                "status": "Ready", "statusLevel": "ok", "cells": {}, "labels": {}, "age": "1m"
+            }))
+            .unwrap()
+        };
+        let mut index = ClusterSearchIndex::default();
+        index.replace_dynamic_rows(
+            1,
+            "cluster",
+            "ctx",
+            &descriptor,
+            None,
+            &[row("a"), row("b")],
+        );
+        index.replace_dynamic_rows(1, "cluster", "ctx", &descriptor, Some("a"), &[]);
+        assert_eq!(index.snapshot_items()[0].namespace, "b");
+        index.replace_cluster_snapshot(ClusterSearchSnapshot {
+            items: Vec::new(),
+            loaded: HashSet::from([("apps", "deployments")]),
+        });
+        assert_eq!(index.len(), 1);
+        index.replace_cluster_snapshot(ClusterSearchSnapshot {
+            items: Vec::new(),
+            loaded: HashSet::from([("", "services")]),
+        });
+        assert!(index.is_empty());
+    }
 
     #[test]
     fn ranks_exact_prefix_ip_and_cross_cluster_items() {

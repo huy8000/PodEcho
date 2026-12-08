@@ -4,7 +4,7 @@ use chrono::Utc;
 use kube::Client;
 use serde::{Deserialize, Serialize};
 
-use crate::k8s::client::{is_http_status, map_kube_error};
+use crate::k8s::client::{is_http_status, map_kube_error, request_with_timeout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -165,9 +165,7 @@ pub fn classify_metrics_error<T>(err: &kube::Error, resource: &str) -> MetricsRe
     if is_http_status(err, 404) {
         return MetricsResult {
             availability: MetricsAvailability::NotInstalled,
-            message: Some(
-                "集群未安装 Metrics Server（metrics.k8s.io/v1beta1 不可用）".to_string(),
-            ),
+            message: Some("集群未安装 Metrics Server（metrics.k8s.io/v1beta1 不可用）".to_string()),
             items: Vec::new(),
             fetched_at,
         };
@@ -211,7 +209,7 @@ pub async fn fetch_pod_metrics(
         }
     };
 
-    match client.request::<RawMetricsList<RawPodMetrics>>(req).await {
+    match request_with_timeout(client.request::<RawMetricsList<RawPodMetrics>>(req)).await {
         Ok(raw) => {
             let items = raw
                 .items
@@ -267,7 +265,7 @@ pub async fn fetch_node_metrics(client: &Client) -> MetricsResult<NodeMetricItem
         }
     };
 
-    match client.request::<RawMetricsList<RawNodeMetrics>>(req).await {
+    match request_with_timeout(client.request::<RawMetricsList<RawNodeMetrics>>(req)).await {
         Ok(raw) => {
             let items = raw
                 .items
@@ -313,7 +311,9 @@ pub fn format_memory_bytes(bytes: u64) -> String {
     }
 }
 
-pub fn index_node_metrics(result: &MetricsResult<NodeMetricItem>) -> HashMap<String, &NodeMetricItem> {
+pub fn index_node_metrics(
+    result: &MetricsResult<NodeMetricItem>,
+) -> HashMap<String, &NodeMetricItem> {
     result
         .items
         .iter()
@@ -344,13 +344,21 @@ mod tests {
 
     #[test]
     fn classifies_404_and_403_metrics_errors_distinctly() {
-        let not_found = kube::Error::Api(Box::new(Status::failure("NotFound", "the server could not find the requested resource").with_code(404)));
+        let not_found = kube::Error::Api(Box::new(
+            Status::failure(
+                "NotFound",
+                "the server could not find the requested resource",
+            )
+            .with_code(404),
+        ));
         let res_404: MetricsResult<PodMetricItem> =
             classify_metrics_error(&not_found, "pods.metrics.k8s.io");
         assert_eq!(res_404.availability, MetricsAvailability::NotInstalled);
         assert!(res_404.message.unwrap().contains("Metrics Server"));
 
-        let forbidden = kube::Error::Api(Box::new(Status::failure("Forbidden", "pods.metrics.k8s.io is forbidden").with_code(403)));
+        let forbidden = kube::Error::Api(Box::new(
+            Status::failure("Forbidden", "pods.metrics.k8s.io is forbidden").with_code(403),
+        ));
         let res_403: MetricsResult<PodMetricItem> =
             classify_metrics_error(&forbidden, "pods.metrics.k8s.io");
         assert_eq!(res_403.availability, MetricsAvailability::Forbidden);

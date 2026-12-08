@@ -13,7 +13,8 @@ pub struct ParsedLogMeta {
 /// 不在内存中长期保留完整 JSON AST。
 pub fn parse_log_meta(message: &str) -> ParsedLogMeta {
     let trimmed = message.trim();
-    if trimmed.starts_with('{') && trimmed.ends_with('}')
+    if trimmed.starts_with('{')
+        && trimmed.ends_with('}')
         && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed)
     {
         let level = extract_json_level(&map);
@@ -135,7 +136,10 @@ pub fn detect_text_level(line: &str) -> LogLevel {
     let prefix: String = line.chars().take(120).collect();
     let upper = prefix.to_ascii_uppercase();
 
-    if has_level_token(&upper, &["ERROR", "FATAL", "PANIC", "LEVEL=ERROR", "LVL=ERROR"]) {
+    if has_level_token(
+        &upper,
+        &["ERROR", "FATAL", "PANIC", "LEVEL=ERROR", "LVL=ERROR"],
+    ) {
         return LogLevel::Error;
     }
     if has_level_token(&upper, &["WARN", "WARNING", "LEVEL=WARN", "LVL=WARN"]) {
@@ -155,8 +159,8 @@ fn has_level_token(upper: &str, tokens: &[&str]) -> bool {
         if let Some(idx) = upper.find(tok) {
             let before_ok = idx == 0 || !upper.as_bytes()[idx - 1].is_ascii_alphanumeric();
             let after_idx = idx + tok.len();
-            let after_ok = after_idx >= upper.len()
-                || !upper.as_bytes()[after_idx].is_ascii_alphanumeric();
+            let after_ok =
+                after_idx >= upper.len() || !upper.as_bytes()[after_idx].is_ascii_alphanumeric();
             if before_ok && after_ok {
                 return true;
             }

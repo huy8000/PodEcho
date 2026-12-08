@@ -10,7 +10,8 @@ use podecho_core::k8s::discovery::{
     ApiResourceDescriptor, DiscoverySnapshot, discover_api_resources as core_discover_api_resources,
 };
 use podecho_core::k8s::dynamic::{
-    DynamicResourceListResult, describe_dynamic_resource as core_describe_dynamic_resource,
+    DynamicResourceListResult,
+    describe_dynamic_resource_with_client as core_describe_dynamic_resource_with_client,
     get_dynamic_resource_yaml as core_get_dynamic_resource_yaml,
     list_dynamic_resources as core_list_dynamic_resources,
 };
@@ -21,9 +22,6 @@ use podecho_core::k8s::inspect::{
 use podecho_core::k8s::metrics::{
     MetricsResult, NodeMetricItem, PodMetricItem, fetch_node_metrics, fetch_pod_metrics,
 };
-use podecho_core::k8s::network::{
-    NamespaceNetworkTopology, fetch_namespace_network_topology,
-};
 use podecho_core::k8s::models::{
     ContextWindowResult, CopySelectionResult, K8sEventItem, K8sServiceItem, KubeContext,
     LogFilterCriteria, LogSourceTarget, LogStreamEvent, LogStreamRequest, NamespaceListResult,
@@ -31,6 +29,7 @@ use podecho_core::k8s::models::{
     PortProbeResult, ResourceLoadState, RestartPermissionStatus, RolloutProgressEvent,
     SavedPortForwardRule,
 };
+use podecho_core::k8s::network::{NamespaceNetworkTopology, fetch_namespace_network_topology};
 use podecho_core::k8s::port_forward::{
     PortForwardManager, probe_local_port as core_probe_local_port,
 };
@@ -45,17 +44,15 @@ use podecho_core::k8s::search::{
 };
 use podecho_core::k8s::session::{ClusterSession, ClusterSessionPool};
 use podecho_core::k8s::terminal::{TerminalEvent, TerminalManager, TerminalStartRequest};
-use podecho_core::k8s::watcher::{
-    DynamicWatchEvent, ResourceWatchEvent, ResourceWatchManager,
-};
+use podecho_core::k8s::watcher::{DynamicWatchEvent, ResourceWatchEvent, ResourceWatchManager};
 use podecho_core::kubectl::error::KubectlError;
 use podecho_core::logging::coordinator::LogStreamManager;
 use podecho_core::provider::{ClusterProvider, KubectlProvider};
 use podecho_core::state::{
     AppPreferences, default_preferences_path, load_preferences, save_preferences,
 };
-use tauri::{State, WebviewWindow};
 use tauri::ipc::Channel;
+use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -334,7 +331,9 @@ pub async fn list_resources(
     namespace: String,
 ) -> Result<NamespaceResourcesSnapshot, KubectlError> {
     let provider = state.provider_for_source(source_id).await?;
-    provider.list_namespace_resources(&context, &namespace).await
+    provider
+        .list_namespace_resources(&context, &namespace)
+        .await
 }
 
 #[tauri::command]
@@ -571,7 +570,9 @@ pub async fn trigger_deployment_rollout_restart(
     container_filter: Option<String>,
     on_progress: Channel<RolloutProgressEvent>,
 ) -> Result<u64, KubectlError> {
-    let _source = state.ensure_writable(source_id, "滚动重启 Deployment").await?;
+    let _source = state
+        .ensure_writable(source_id, "滚动重启 Deployment")
+        .await?;
     let options = state.kubectl_options().await;
     drop(_source);
     let stream_manager = Arc::clone(&state.stream_manager);
@@ -636,11 +637,12 @@ pub async fn restart_pod_direct(
     context: String,
     namespace: String,
     pod_name: String,
+    pod_uid: String,
 ) -> Result<(), KubectlError> {
     let _source = state.ensure_writable(source_id, "删除或重建 Pod").await?;
     let options = state.kubectl_options().await;
     drop(_source);
-    core_delete_pod_for_restart(&options, &context, &namespace, &pod_name).await
+    core_delete_pod_for_restart(&options, &context, &namespace, &pod_name, &pod_uid).await
 }
 
 #[tauri::command]
@@ -1031,14 +1033,16 @@ pub async fn list_dynamic_resources(
     namespace: Option<String>,
 ) -> Result<DynamicResourceListResult, KubectlError> {
     let session = state.session_for_source(source_id, &context).await?;
-    let result = core_list_dynamic_resources(&session.client, &descriptor, namespace.as_deref()).await?;
+    let result =
+        core_list_dynamic_resources(&session.client, &descriptor, namespace.as_deref()).await?;
     {
         let mut idx = session.search_index.write().await;
-        idx.upsert_dynamic_rows(
+        idx.replace_dynamic_rows(
             session.source_id,
             &session.cluster_name,
             &session.context,
-            descriptor.namespaced,
+            &descriptor,
+            namespace.as_deref(),
             &result.rows,
         );
     }
@@ -1079,11 +1083,16 @@ pub async fn describe_dynamic_resource(
     group: String,
     name: String,
 ) -> Result<ResourceDescribeResult, KubectlError> {
-    let _source = state.source_guard(source_id).await?;
-    let options = state.kubectl_options().await;
-    core_describe_dynamic_resource(
-        &options,
-        &context,
+    let session = state.session_for_source(source_id, &context).await?;
+    let cached = session
+        .discovery
+        .read()
+        .await
+        .as_ref()
+        .map(|snap| snap.resources.clone());
+    core_describe_dynamic_resource_with_client(
+        &session.client,
+        cached.as_deref(),
         namespace.as_deref(),
         &plural,
         &group,
@@ -1135,7 +1144,7 @@ pub async fn search_global_resources(
             .await
             .needs_cluster_warm(std::time::Duration::from_secs(30));
         if needs_warm {
-            let items = warm_cluster_search_index(
+            let snapshot = warm_cluster_search_index(
                 &active_session.client,
                 active_session.source_id,
                 &active_session.cluster_name,
@@ -1143,10 +1152,7 @@ pub async fn search_global_resources(
             )
             .await;
             let mut idx = active_session.search_index.write().await;
-            for item in items {
-                idx.upsert(item);
-            }
-            idx.mark_cluster_warmed();
+            idx.replace_cluster_snapshot(snapshot);
         }
     }
 
@@ -1188,7 +1194,8 @@ pub async fn search_global_resources(
     }
 
     if matches!(scope, SearchScope::ConnectedClusters) && connected_clusters.len() <= 1 {
-        warnings.push("当前仅有 1 个已连接集群，切换到其他集群浏览后将自动加入跨集群搜索缓存".into());
+        warnings
+            .push("当前仅有 1 个已连接集群，切换到其他集群浏览后将自动加入跨集群搜索缓存".into());
     }
 
     let items = filter_and_rank_search_items(candidates, &query, max_items);
@@ -1267,17 +1274,21 @@ pub async fn export_diagnostic_bundle(
         return Ok(None);
     };
 
-    let path = file_path.into_path().map_err(|e| KubectlError::CommandFailed {
-        exit_code: None,
-        detail: format!("无效的保存路径：{e}"),
-    })?;
+    let path = file_path
+        .into_path()
+        .map_err(|e| KubectlError::CommandFailed {
+            exit_code: None,
+            detail: format!("无效的保存路径：{e}"),
+        })?;
 
-    let result =
-        build_diagnostic_bundle_zip(&path, &options, session.as_deref(), &request).await?;
+    let result = build_diagnostic_bundle_zip(&path, &options, session.as_deref(), &request).await?;
     Ok(Some(result))
 }
 
-pub(crate) fn check_writable_policy(prefs: &AppPreferences, action: &str) -> Result<(), KubectlError> {
+pub(crate) fn check_writable_policy(
+    prefs: &AppPreferences,
+    action: &str,
+) -> Result<(), KubectlError> {
     if prefs.active_profile().is_some_and(|p| p.read_only) {
         return Err(KubectlError::ReadOnlyBlocked {
             action: action.to_string(),

@@ -837,7 +837,7 @@ export function formatKubectlError(err: KubectlError): { title: string; detail: 
       };
     case "command_failed":
       return {
-        title: `kubectl 执行失败${err.exit_code !== null ? ` (退出码 ${err.exit_code})` : ""}`,
+        title: `Kubernetes 请求失败${err.exit_code !== null ? ` (${err.exit_code})` : ""}`,
         detail: err.detail,
       };
   }
