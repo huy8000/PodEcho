@@ -22,6 +22,10 @@ pub struct ClusterPreferences {
     pub saved_port_forwards_by_target: HashMap<String, Vec<SavedPortForwardRule>>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KubeconfigProfile {
@@ -36,6 +40,12 @@ pub struct KubeconfigProfile {
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default = "default_true")]
+    pub allow_port_forward_in_read_only: bool,
+    #[serde(default)]
+    pub is_production: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,11 +73,13 @@ pub struct AppPreferences {
 }
 
 impl AppPreferences {
-    pub fn active_kubeconfig_path(&self) -> Option<PathBuf> {
+    pub fn active_profile(&self) -> Option<&KubeconfigProfile> {
         let id = self.active_kubeconfig_id?;
-        self.kubeconfigs
-            .iter()
-            .find(|profile| profile.id == id)
+        self.kubeconfigs.iter().find(|profile| profile.id == id)
+    }
+
+    pub fn active_kubeconfig_path(&self) -> Option<PathBuf> {
+        self.active_profile()
             .map(|profile| PathBuf::from(&profile.path))
     }
 
@@ -103,7 +115,30 @@ impl AppPreferences {
             server,
             group,
             note,
+            read_only: false,
+            allow_port_forward_in_read_only: true,
+            is_production: false,
         });
+    }
+
+    pub fn set_profile_safety(
+        &mut self,
+        id: u64,
+        read_only: Option<bool>,
+        allow_port_forward_in_read_only: Option<bool>,
+        is_production: Option<bool>,
+    ) {
+        if let Some(profile) = self.kubeconfigs.iter_mut().find(|p| p.id == id) {
+            if let Some(ro) = read_only {
+                profile.read_only = ro;
+            }
+            if let Some(allow_pf) = allow_port_forward_in_read_only {
+                profile.allow_port_forward_in_read_only = allow_pf;
+            }
+            if let Some(prod) = is_production {
+                profile.is_production = prod;
+            }
+        }
     }
 
     pub fn add_kubeconfig(
@@ -447,5 +482,28 @@ mod tests {
         prefs.delete_cluster_group("production");
         assert!(prefs.cluster_groups.is_empty());
         assert_eq!(prefs.kubeconfigs.iter().find(|p| p.id == id).unwrap().group, None);
+    }
+
+    #[test]
+    fn deserializes_legacy_profiles_with_safe_defaults_and_persists_safety_flags() {
+        let legacy_json = r#"{
+            "activeKubeconfigId": 1,
+            "kubeconfigs": [
+                { "id": 1, "name": "legacy-cluster", "path": "/tmp/legacy.yaml" }
+            ]
+        }"#;
+        let mut prefs: AppPreferences = serde_json::from_str(legacy_json).unwrap();
+        let active = prefs.active_profile().unwrap();
+        assert!(!active.read_only);
+        assert!(active.allow_port_forward_in_read_only);
+        assert!(!active.is_production);
+
+        prefs.set_profile_safety(1, Some(true), Some(false), Some(true));
+        let serialized = serde_json::to_string(&prefs).unwrap();
+        let reloaded: AppPreferences = serde_json::from_str(&serialized).unwrap();
+        let reloaded_active = reloaded.active_profile().unwrap();
+        assert!(reloaded_active.read_only);
+        assert!(!reloaded_active.allow_port_forward_in_read_only);
+        assert!(reloaded_active.is_production);
     }
 }

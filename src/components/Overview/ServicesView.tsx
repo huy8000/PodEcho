@@ -114,6 +114,7 @@ export function ServicesView() {
     connectionError,
     sidebarCollapsed,
     pinnedTargets,
+    preferences,
     copyToast,
     toggleSidebar,
     refreshResources,
@@ -123,6 +124,18 @@ export function ServicesView() {
     copyTextToClipboard,
     openRestartDialog,
   } = useAppStore();
+
+  const activeProfile = useMemo(
+    () =>
+      preferences?.kubeconfigs.find(
+        (k) => k.id === preferences?.activeKubeconfigId,
+      ) ?? null,
+    [preferences],
+  );
+  const isReadOnly = Boolean(activeProfile?.readOnly);
+  const pfBlocked = Boolean(
+    activeProfile?.readOnly && !activeProfile?.allowPortForwardInReadOnly,
+  );
 
   const [query, setQuery] = useState("");
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
@@ -237,6 +250,16 @@ export function ServicesView() {
               title={`${selectedContext} / ${selectedNamespace || "-"}`}
             >
               {selectedContext} / {selectedNamespace || "-"}
+            </span>
+          )}
+          {activeProfile?.isProduction && (
+            <span className="rounded bg-[var(--bg-log-error)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-danger)]">
+              {t("safety.badgeProd")}
+            </span>
+          )}
+          {activeProfile?.readOnly && (
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-warn)]">
+              {t("safety.badgeReadOnly")}
             </span>
           )}
         </div>
@@ -444,7 +467,7 @@ export function ServicesView() {
                                   icon: (
                                     <ArrowRightLeft className="h-3.5 w-3.5" />
                                   ),
-                                  disabled: !hasPods,
+                                  disabled: !hasPods || pfBlocked,
                                   onClick: () =>
                                     openPortForwardForTarget({
                                       targetKind:
@@ -484,7 +507,7 @@ export function ServicesView() {
                                 },
                               ];
 
-                              if (row.kind === "Deployment" || hasPods) {
+                              if ((row.kind === "Deployment" || hasPods) && !isReadOnly) {
                                 items.push(
                                   { type: "divider", key: "div-ops" },
                                   {
@@ -595,7 +618,12 @@ export function ServicesView() {
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  disabled={!hasPods}
+                                  disabled={!hasPods || pfBlocked}
+                                  title={
+                                    pfBlocked
+                                      ? t("safety.readOnlyBanner")
+                                      : undefined
+                                  }
                                   onClick={() =>
                                     void openTargetLogs({
                                       uid: row.uid,
@@ -616,7 +644,12 @@ export function ServicesView() {
 
                                 <button
                                   type="button"
-                                  disabled={!hasPods}
+                                  disabled={!hasPods || pfBlocked}
+                                  title={
+                                    pfBlocked
+                                      ? t("safety.readOnlyBanner")
+                                      : undefined
+                                  }
                                   onClick={() =>
                                     openPortForwardForTarget({
                                       targetKind:

@@ -7,8 +7,10 @@ import { RolloutStatusBanner } from "../Inspector/RolloutStatusBanner";
 import { RuntimeConfigTab } from "../Inspector/RuntimeConfigTab";
 import { ContextWindowDialog } from "../LogViewer/ContextWindowDialog";
 import { ServicesView } from "../Overview/ServicesView";
+import { ContainerTerminalTab } from "./ContainerTerminalTab";
 import { LogStreamView } from "./LogStreamView";
 import { WorkbenchEventsTab } from "./WorkbenchEventsTab";
+import { WorkbenchInspectTab } from "./WorkbenchInspectTab";
 import { WorkbenchOverviewTab } from "./WorkbenchOverviewTab";
 
 function readScrollTop(): number {
@@ -30,6 +32,7 @@ export function ServiceWorkbench() {
     selectedNamespace,
     selectedTarget,
     resources,
+    preferences,
     workbenchTab,
     sidebarCollapsed,
     pinnedTargets,
@@ -79,6 +82,14 @@ export function ServiceWorkbench() {
   if (!selectedTarget) {
     return <ServicesView />;
   }
+
+  const activeProfile = useMemo(
+    () =>
+      preferences?.kubeconfigs.find(
+        (k) => k.id === preferences?.activeKubeconfigId,
+      ) ?? null,
+    [preferences],
+  );
 
   const isPinned = pinnedTargets.some(
     (p) =>
@@ -190,6 +201,16 @@ export function ServiceWorkbench() {
               {t(`wb.subview.${workbenchTab}`)}
             </span>
           )}
+          {activeProfile?.isProduction && (
+            <span className="shrink-0 rounded bg-[var(--bg-log-error)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-danger)]">
+              {t("safety.badgeProd")}
+            </span>
+          )}
+          {activeProfile?.readOnly && (
+            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-warn)]">
+              {t("safety.badgeReadOnly")}
+            </span>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -241,6 +262,10 @@ export function ServiceWorkbench() {
         <LogStreamView />
       ) : workbenchTab === "events" ? (
         <WorkbenchEventsTab />
+      ) : workbenchTab === "inspect" ? (
+        <WorkbenchInspectTab />
+      ) : workbenchTab === "terminal" ? (
+        <ContainerTerminalTab />
       ) : (
         <div className="scroller flex-1 overflow-y-auto px-6 py-5">
           <div className="mx-auto max-w-5xl">

@@ -382,6 +382,16 @@ export function ClustersHomeView() {
                                       >
                                         {profile.name}
                                       </span>
+                                      {profile.isProduction && (
+                                        <span className="shrink-0 rounded bg-[var(--bg-log-error)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-danger)]">
+                                          {t("safety.badgeProd")}
+                                        </span>
+                                      )}
+                                      {profile.readOnly && (
+                                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-warn)]">
+                                          {t("safety.badgeReadOnly")}
+                                        </span>
+                                      )}
                                       {profile.group && groupStyle && (
                                         <span
                                           className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${groupStyle.badge}`}

@@ -1,14 +1,19 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowRightLeft,
   Bell,
+  CheckCircle2,
   Copy,
+  FileCode2,
   History,
+  Network,
   RotateCcw,
   RotateCw,
   ScrollText,
   Settings2,
+  Terminal,
 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
@@ -28,15 +33,34 @@ export function WorkbenchOverviewTab() {
     selectedNamespace,
     selectedTarget,
     resources,
+    preferences,
     eventsState,
+    networkTopology,
+    loadingNetwork,
     setWorkbenchTab,
+    navigateTo,
     openTargetLogs,
+    openInspectFor,
+    openTerminalFor,
+    loadNetworkTopology,
     switchPodOrContainer,
     setPreviousMode,
     openPortForwardForTarget,
     copyTextToClipboard,
     openRestartDialog,
   } = useAppStore();
+
+  const activeProfile = useMemo(
+    () =>
+      preferences?.kubeconfigs.find(
+        (k) => k.id === preferences?.activeKubeconfigId,
+      ) ?? null,
+    [preferences],
+  );
+  const isReadOnly = Boolean(activeProfile?.readOnly);
+  const pfBlocked = Boolean(
+    activeProfile?.readOnly && !activeProfile?.allowPortForwardInReadOnly,
+  );
 
   const warningEventsCount = useMemo(() => {
     if (eventsState?.status !== "loaded") return 0;
@@ -75,6 +99,45 @@ export function WorkbenchOverviewTab() {
     }
     return null;
   }, [selectedTarget, resources]);
+
+  const firstRunningTerminalTarget = useMemo(() => {
+    if (!selectedTarget) return null;
+    for (const p of selectedTarget.pods) {
+      for (const c of p.containers) {
+        if (c.state === "Running") {
+          return { podName: p.name, containerName: c.name };
+        }
+      }
+    }
+    return null;
+  }, [selectedTarget]);
+
+  const relatedServices = useMemo(() => {
+    if (!selectedTarget || networkTopology?.services.status !== "loaded") return [];
+    const podNames = new Set(selectedTarget.pods.map((p) => p.name));
+    return networkTopology.services.data.filter((svc) =>
+      svc.targetPods.some((tp) => podNames.has(tp.name)),
+    );
+  }, [networkTopology, selectedTarget]);
+
+  useEffect(() => {
+    if (
+      selectedTarget &&
+      selectedContext &&
+      selectedNamespace &&
+      !networkTopology &&
+      !loadingNetwork
+    ) {
+      void loadNetworkTopology();
+    }
+  }, [
+    selectedTarget,
+    selectedContext,
+    selectedNamespace,
+    networkTopology,
+    loadingNetwork,
+    loadNetworkTopology,
+  ]);
 
   if (!selectedTarget) return null;
 
@@ -118,6 +181,10 @@ export function WorkbenchOverviewTab() {
   const firstPort =
     selectedTarget.pods[0]?.containers.flatMap((c) => c.ports)[0]
       ?.containerPort ?? null;
+
+  const isStandaloneSinglePod = Boolean(
+    isSinglePod && singlePod && !singlePod.ownerKind,
+  );
 
   return (
     <div className="scroller flex-1 overflow-y-auto px-6 py-5">
@@ -216,6 +283,8 @@ export function WorkbenchOverviewTab() {
 
             <button
               type="button"
+              disabled={pfBlocked}
+              title={pfBlocked ? t("safety.readOnlyBanner") : undefined}
               onClick={() =>
                 openPortForwardForTarget({
                   targetKind:
@@ -227,10 +296,45 @@ export function WorkbenchOverviewTab() {
                   remotePort: firstPort,
                 })
               }
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <ArrowRightLeft className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
               <span>{t("ov.localPortForward")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                openInspectFor(selectedTarget.kind, selectedTarget.name)
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+            >
+              <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{t("ov.yamlDescribe")}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isReadOnly || !firstRunningTerminalTarget}
+              title={
+                isReadOnly
+                  ? t("ov.terminalDisabledRo")
+                  : !firstRunningTerminalTarget
+                    ? t("ov.terminalDisabledNotRunning")
+                    : undefined
+              }
+              onClick={() => {
+                if (firstRunningTerminalTarget) {
+                  openTerminalFor(
+                    firstRunningTerminalTarget.podName,
+                    firstRunningTerminalTarget.containerName,
+                  );
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Terminal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{t("ov.terminal")}</span>
             </button>
 
             <button
@@ -260,6 +364,8 @@ export function WorkbenchOverviewTab() {
               selectedTarget.pods.length > 0) && (
               <button
                 type="button"
+                disabled={isReadOnly}
+                title={isReadOnly ? t("safety.readOnlyBanner") : undefined}
                 onClick={() =>
                   openRestartDialog({
                     context: selectedContext,
@@ -273,14 +379,60 @@ export function WorkbenchOverviewTab() {
                     readyReplicas: selectedTarget.readyReplicas,
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs font-medium text-[var(--status-danger)] transition hover:border-[var(--status-danger)]/50 hover:bg-[var(--bg-log-error)]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-2 text-xs font-medium text-[var(--status-danger)] transition hover:border-[var(--status-danger)]/50 hover:bg-[var(--bg-log-error)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <RotateCw className="h-3.5 w-3.5" />
-                <span>{t("restart.btn")}</span>
+                <span>
+                  {isStandaloneSinglePod
+                    ? t("restart.deleteStandaloneBtn")
+                    : t("restart.btn")}
+                </span>
               </button>
             )}
           </div>
         </section>
+
+        {relatedServices.length > 0 && (
+          <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs">
+            <div className="mb-2.5 flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                {t("ov.relatedServices")}
+              </span>
+              <button
+                type="button"
+                onClick={() => navigateTo("network")}
+                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-accent)] hover:underline"
+              >
+                <Network className="h-3 w-3" />
+                <span>{t("sidebar.nav.network")}</span>
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {relatedServices.map((svc) => (
+                <button
+                  key={svc.uid}
+                  type="button"
+                  onClick={() => openInspectFor("Service", svc.name)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--text-accent)]"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      svc.health === "error"
+                        ? "bg-[var(--status-danger)]"
+                        : svc.health === "warn"
+                          ? "bg-[var(--status-warn)]"
+                          : "bg-[var(--status-ok)]"
+                    }`}
+                  />
+                  <span className="font-mono-log font-medium">{svc.name}</span>
+                  <span className="text-[var(--text-muted)]">
+                    ({svc.ports.map((p) => `${p.port}→${p.targetPort}`).join(", ")})
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Pod 与容器明细 */}
         <section className="space-y-3">
@@ -313,6 +465,21 @@ export function WorkbenchOverviewTab() {
                       >
                         {pod.name}
                       </span>
+                      {pod.nodeName && (
+                        <span className="hidden rounded bg-[var(--bg-window)] px-1.5 py-0.5 font-mono-log text-[10px] text-[var(--text-muted)] sm:inline-block">
+                          {pod.nodeName}
+                        </span>
+                      )}
+                      {pod.podIp && (
+                        <span className="hidden rounded bg-[var(--bg-window)] px-1.5 py-0.5 font-mono-log text-[10px] text-[var(--text-muted)] md:inline-block">
+                          {pod.podIp}
+                        </span>
+                      )}
+                      {pod.qosClass && (
+                        <span className="hidden rounded bg-[var(--bg-window)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] lg:inline-block">
+                          {pod.qosClass}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
@@ -320,6 +487,14 @@ export function WorkbenchOverviewTab() {
                         {pod.phase} · {pod.readyContainers}/{pod.totalContainers}{" "}
                         {t("ov.readySuffix")}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => openInspectFor("Pod", pod.name)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      >
+                        <FileCode2 className="h-3 w-3" />
+                        <span>YAML</span>
+                      </button>
                       {selectedTarget.pods.length > 1 && (
                         <>
                           <button
@@ -354,6 +529,10 @@ export function WorkbenchOverviewTab() {
                           </button>
                           <button
                             type="button"
+                            disabled={isReadOnly}
+                            title={
+                              isReadOnly ? t("safety.readOnlyBanner") : undefined
+                            }
                             onClick={() =>
                               openRestartDialog({
                                 context: selectedContext,
@@ -364,7 +543,7 @@ export function WorkbenchOverviewTab() {
                                 pods: [pod],
                               })
                             }
-                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--status-danger)] transition hover:border-[var(--status-danger)]/45 hover:bg-[var(--bg-log-error)]"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 py-1 text-[11px] text-[var(--status-danger)] transition hover:border-[var(--status-danger)]/45 hover:bg-[var(--bg-log-error)] disabled:cursor-not-allowed disabled:opacity-45"
                           >
                             <RotateCcw className="h-3 w-3" />
                             <span>{t("ov.restartSinglePodBtn")}</span>
@@ -373,6 +552,122 @@ export function WorkbenchOverviewTab() {
                       )}
                     </div>
                   </div>
+
+                  {/* Pod 状态条件 */}
+                  {pod.conditions.length > 0 && (
+                    <div className="mt-2.5 space-y-1.5 border-b border-[var(--border-subtle)] pb-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="mr-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          {t("ov.podConditions")}
+                        </span>
+                        {pod.conditions.map((cond) => {
+                          const ok = cond.status === "True";
+                          return (
+                            <span
+                              key={cond.conditionType}
+                              title={
+                                [cond.reason, cond.message]
+                                  .filter(Boolean)
+                                  .join(" - ") || cond.status
+                              }
+                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                                ok
+                                  ? "bg-emerald-500/10 text-[var(--status-ok)]"
+                                  : cond.status === "False"
+                                    ? "bg-[var(--bg-log-error)] text-[var(--status-danger)]"
+                                    : "bg-amber-500/15 text-[var(--status-warn)]"
+                              }`}
+                            >
+                              {ok ? (
+                                <CheckCircle2 className="h-2.5 w-2.5" />
+                              ) : (
+                                <AlertTriangle className="h-2.5 w-2.5" />
+                              )}
+                              <span>
+                                {cond.conditionType}: {cond.status}
+                              </span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                      {pod.conditions
+                        .filter(
+                          (c) => c.status !== "True" && (c.reason || c.message),
+                        )
+                        .map((c) => (
+                          <div
+                            key={`${c.conditionType}-detail`}
+                            className="flex items-start gap-1.5 rounded-lg bg-[var(--bg-log-error)]/70 px-2.5 py-1.5 text-[11px] text-[var(--status-danger)]"
+                          >
+                            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                            <span>
+                              <strong className="font-semibold">
+                                {c.conditionType}
+                              </strong>
+                              {c.reason ? ` (${c.reason})` : ""}
+                              {c.message ? `：${c.message}` : ""}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+
+                  {/* Init 容器 */}
+                  {pod.initContainers.length > 0 && (
+                    <div className="mt-2.5 space-y-1.5 border-b border-[var(--border-subtle)] pb-2.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        {t("ov.initContainers")} ({pod.initContainers.length})
+                      </div>
+                      <div className="space-y-1.5">
+                        {pod.initContainers.map((ic) => (
+                          <div
+                            key={ic.name}
+                            className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)]/50 px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                    ic.state === "Completed"
+                                      ? "bg-[var(--status-ok)]"
+                                      : ic.stateReason
+                                        ? "bg-[var(--status-danger)]"
+                                        : "bg-[var(--status-warn)]"
+                                  }`}
+                                />
+                                <span className="font-mono-log font-semibold text-[var(--text-primary)]">
+                                  {ic.name}
+                                </span>
+                                <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                                  {ic.state}
+                                  {ic.stateReason ? ` (${ic.stateReason})` : ""}
+                                </span>
+                                <span className="font-mono-log truncate text-[10px] text-[var(--text-muted)]">
+                                  {ic.image}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWorkbenchTab("logs");
+                                  void switchPodOrContainer(pod.name, ic.name);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
+                              >
+                                <ScrollText className="h-2.5 w-2.5" />
+                                <span>{t("services.logs")}</span>
+                              </button>
+                            </div>
+                            {ic.stateMessage && (
+                              <div className="font-mono-log text-[10.5px] text-[var(--status-danger)]">
+                                {ic.stateMessage}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="mt-3 space-y-2.5">
                     {pod.containers.map((c) => {
@@ -426,6 +721,22 @@ export function WorkbenchOverviewTab() {
                               </span>
                               <button
                                 type="button"
+                                disabled={isReadOnly || c.state !== "Running"}
+                                title={
+                                  isReadOnly
+                                    ? t("ov.terminalDisabledRo")
+                                    : c.state !== "Running"
+                                      ? t("ov.terminalDisabledNotRunning")
+                                      : undefined
+                                }
+                                onClick={() => openTerminalFor(pod.name, c.name)}
+                                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] disabled:cursor-not-allowed disabled:opacity-45"
+                              >
+                                <Terminal className="h-3 w-3" />
+                                <span>{t("ov.terminal")}</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => {
                                   setWorkbenchTab("logs");
                                   void switchPodOrContainer(pod.name, c.name);
@@ -450,6 +761,17 @@ export function WorkbenchOverviewTab() {
                               )}
                             </div>
                           </div>
+
+                          {(c.stateMessage || c.lastTerminationMessage) && (
+                            <div className="mt-2 space-y-1 rounded-lg bg-[var(--bg-log-error)]/55 px-2.5 py-1.5 font-mono-log text-[10.5px] text-[var(--status-danger)]">
+                              {c.stateMessage && <div>{c.stateMessage}</div>}
+                              {c.lastTerminationMessage && (
+                                <div className="text-[var(--text-secondary)]">
+                                  Last: {c.lastTerminationMessage}
+                                </div>
+                              )}
+                            </div>
+                          )}
 
                           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[var(--text-secondary)]">
                             <div className="flex min-w-0 items-center gap-1.5">
@@ -491,6 +813,7 @@ export function WorkbenchOverviewTab() {
                                   <button
                                     key={`${port.containerPort}-${idx}`}
                                     type="button"
+                                    disabled={pfBlocked}
                                     onClick={() =>
                                       openPortForwardForTarget({
                                         targetKind: "pod",
@@ -498,8 +821,12 @@ export function WorkbenchOverviewTab() {
                                         remotePort: port.containerPort,
                                       })
                                     }
-                                    className="font-mono-log inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
-                                    title={`点击转发端口 ${port.containerPort}`}
+                                    className="font-mono-log inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] disabled:cursor-not-allowed disabled:opacity-45"
+                                    title={
+                                      pfBlocked
+                                        ? t("safety.readOnlyBanner")
+                                        : `点击转发端口 ${port.containerPort}`
+                                    }
                                   >
                                     <span>
                                       {port.name ? `${port.name}:` : ""}

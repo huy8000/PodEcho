@@ -13,6 +13,7 @@ import {
   getPreferences,
   listContexts,
   listNamespaces,
+  listNetworkTopology,
   listPortForwards,
   listResources,
   listServices,
@@ -47,6 +48,8 @@ import {
   type LogSourceTarget,
   type LogStreamEvent,
   type LogTab,
+  type LogTimeRange,
+  type NamespaceNetworkTopology,
   type NamespaceResourcesSnapshot,
   type NavSection,
   type PinnedTarget,
@@ -118,6 +121,8 @@ function createEmptyTab(
     selectionAnchorId: null,
     selectionFocusId: null,
     logBufferId: null,
+    logTimeRange: "default",
+    logSinceCustom: null,
   };
 }
 
@@ -133,7 +138,10 @@ export function resolveLogTargets(target: SelectedTarget): LogSourceTarget[] {
       for (const c of pod.containers) {
         result.push({ podName: pod.name, containerName: c.name });
       }
-    } else if (pod.containers.some((c) => c.name === target.selectedContainerName)) {
+    } else if (
+      pod.containers.some((c) => c.name === target.selectedContainerName) ||
+      pod.initContainers.some((c) => c.name === target.selectedContainerName)
+    ) {
       result.push({
         podName: pod.name,
         containerName: target.selectedContainerName,
@@ -147,13 +155,21 @@ export function computeStreamKey(
   context: string,
   namespace: string,
   target: SelectedTarget | null,
+  logTimeRange: LogTimeRange = "default",
+  logSinceCustom: string | null = null,
 ): string | null {
   if (!context || !namespace || !target) return null;
   const resolved = resolveLogTargets(target)
     .map((t) => `${t.podName}/${t.containerName}`)
     .sort()
     .join(",");
-  return `${context}|${namespace}|${target.previousMode ? "prev" : "live"}|${resolved}`;
+  const timePart =
+    target.previousMode
+      ? "prev"
+      : logTimeRange === "custom"
+        ? `custom:${logSinceCustom ?? ""}`
+        : logTimeRange;
+  return `${context}|${namespace}|${target.previousMode ? "prev" : "live"}|${timePart}|${resolved}`;
 }
 
 function matchesScope(state: AppStoreState, context: string, namespace: string) {
@@ -287,6 +303,15 @@ interface AppStoreState {
   servicesState: ResourceLoadState<K8sServiceItem[]> | null;
   portForwardPrefill: PortForwardPrefill | null;
 
+  // v1.2: 网络拓扑、时间范围日志、YAML/Describe 与容器终端
+  networkTopology: NamespaceNetworkTopology | null;
+  loadingNetwork: boolean;
+  networkError: KubectlError | null;
+  logTimeRange: LogTimeRange;
+  logSinceCustom: string | null;
+  inspectTarget: { kind: string; name: string } | null;
+  terminalTarget: { podName: string; containerName: string } | null;
+
   // 统一重启弹窗状态（支持滚动重启与直接重启 Pod）
   restartPermission: RestartPermissionStatus | null;
   checkingRestartPermission: boolean;
@@ -362,6 +387,10 @@ interface AppStoreState {
     podName?: string,
     containerName?: string,
   ) => Promise<void>;
+  setLogTimeRange: (range: LogTimeRange, customIso?: string | null) => Promise<void>;
+  openInspectFor: (kind: string, name: string) => void;
+  openTerminalFor: (podName: string, containerName: string) => void;
+  loadNetworkTopology: () => Promise<void>;
   reconnectStream: () => Promise<void>;
   setFollowing: (following: boolean) => void;
   jumpToBottom: () => void;
@@ -428,6 +457,8 @@ function saveCurrentTabIntoList(
       state.selectedContext,
       state.selectedNamespace,
       state.selectedTarget,
+      state.logTimeRange,
+      state.logSinceCustom,
     );
     return {
       ...tab,
@@ -450,6 +481,8 @@ function saveCurrentTabIntoList(
       selectionAnchorId: state.selectionAnchorId,
       selectionFocusId: state.selectionFocusId,
       logBufferId: state.logBufferId,
+      logTimeRange: state.logTimeRange,
+      logSinceCustom: state.logSinceCustom,
     };
   });
 }
@@ -518,6 +551,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   portForwards: [],
   servicesState: null,
   portForwardPrefill: null,
+
+  networkTopology: null,
+  loadingNetwork: false,
+  networkError: null,
+  logTimeRange: "default",
+  logSinceCustom: null,
+  inspectTarget: null,
+  terminalTarget: null,
 
   restartPermission: null,
   checkingRestartPermission: false,
@@ -800,6 +841,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       portForwards: [],
       servicesState: null,
       portForwardPrefill: null,
+      networkTopology: null,
+      loadingNetwork: false,
+      networkError: null,
+      logTimeRange: "default",
+      logSinceCustom: null,
+      inspectTarget: null,
+      terminalTarget: null,
       restartPermission: null,
       checkingRestartPermission: false,
       pendingRestart: null,
@@ -836,6 +884,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       namespaces: [],
       resources: null,
       servicesState: null,
+      networkTopology: null,
+      networkError: null,
+      inspectTarget: null,
+      terminalTarget: null,
       selectedTarget: null,
       activeTabId: null,
       tabs: saveCurrentTabIntoList(get()),
@@ -904,6 +956,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       resources: null,
       selectedTarget: null,
       servicesState: null,
+      networkTopology: null,
+      networkError: null,
+      inspectTarget: null,
+      terminalTarget: null,
       activeTabId: null,
       tabs: saveCurrentTabIntoList(get()),
       activeStreamKey: null,
@@ -1011,6 +1067,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
     if (nav === "port_forwards") {
       void get().loadServices();
+    } else if (nav === "network") {
+      void get().loadNetworkTopology();
     }
   },
 
@@ -1123,6 +1181,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       wrapLines: targetTab.wrapLines,
       structuredJsonMode: targetTab.structuredJsonMode,
       workbenchTab: targetTab.workbenchTab,
+      logTimeRange: targetTab.logTimeRange ?? "default",
+      logSinceCustom: targetTab.logSinceCustom ?? null,
+      inspectTarget: null,
+      terminalTarget: null,
       selectionAnchorId: !canReuseStream || state.logBufferId === targetTab.logBufferId
         ? targetTab.selectionAnchorId : null,
       selectionFocusId: !canReuseStream || state.logBufferId === targetTab.logBufferId
@@ -1368,6 +1430,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       excludeTerms: savedExcludes,
       fieldFilter: null,
       inspectedLogEntry: null,
+      logTimeRange: "default",
+      logSinceCustom: null,
+      inspectTarget: null,
+      terminalTarget: null,
       contextWindow: null,
       streamError: null,
       streamStatusReason: null,
@@ -1512,6 +1578,65 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
 
     await ensureActiveLogStream(get, set);
+  },
+
+  setLogTimeRange: async (range, customIso) => {
+    const { selectedTarget, selectedContext, selectedNamespace, activeTabId, tabs } = get();
+    if (!selectedTarget || !selectedContext || !selectedNamespace) return;
+    const nextCustom = range === "custom" ? (customIso ?? get().logSinceCustom) : null;
+    const streamKey = computeStreamKey(
+      selectedContext,
+      selectedNamespace,
+      selectedTarget,
+      range,
+      nextCustom,
+    );
+    set({
+      logTimeRange: range,
+      logSinceCustom: nextCustom,
+      tabs: tabs.map((t) =>
+        t.id === activeTabId
+          ? { ...t, logTimeRange: range, logSinceCustom: nextCustom, streamKey, logBufferId: null }
+          : t,
+      ),
+      activeStreamKey: null,
+      logBufferId: null,
+      logs: [],
+      droppedCount: 0,
+      unreadWhilePaused: 0,
+      selectionAnchorId: null,
+      selectionFocusId: null,
+      inspectedLogEntry: null,
+      contextWindow: null,
+      activeMatchIndex: 0,
+      streamError: null,
+      streamStatusReason: null,
+    });
+    if (get().workbenchTab === "logs" && !selectedTarget.previousMode) {
+      await ensureActiveLogStream(get, set, true);
+    }
+  },
+
+  openInspectFor: (kind, name) => {
+    set({ inspectTarget: { kind, name } });
+    get().setWorkbenchTab("inspect");
+  },
+
+  openTerminalFor: (podName, containerName) => {
+    const state = get();
+    const activeProfile = state.preferences?.kubeconfigs.find(
+      (k) => k.id === state.preferences?.activeKubeconfigId,
+    );
+    if (activeProfile?.readOnly) {
+      const msg = "当前集群处于只读模式，已禁止打开容器终端";
+      set({ copyToast: msg });
+      setTimeout(() => {
+        if (get().copyToast === msg) set({ copyToast: null });
+      }, 2800);
+      return;
+    }
+    set({ terminalTarget: { podName, containerName } });
+    get().setWorkbenchTab("terminal");
   },
 
   reconnectStream: async () => {
@@ -1842,6 +1967,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  loadNetworkTopology: async () => {
+    const { selectedContext, selectedNamespace } = get();
+    if (!selectedContext || !selectedNamespace) return;
+    const selectedSource = sourceRevision;
+    const current = () =>
+      selectedSource === sourceRevision &&
+      matchesScope(get(), selectedContext, selectedNamespace);
+    set({ loadingNetwork: true, networkError: null });
+    try {
+      const topo = await listNetworkTopology(selectedContext, selectedNamespace);
+      if (current()) {
+        set({ networkTopology: topo, loadingNetwork: false });
+      }
+    } catch (err) {
+      if (current()) {
+        set({
+          loadingNetwork: false,
+          networkError: asKubectlError(err),
+        });
+      }
+    }
+  },
+
   createPortForward: async (req) => {
     const sourceId = get().preferences?.activeKubeconfigId ?? null;
     const isActiveSource = () => (get().preferences?.activeKubeconfigId ?? null) === sourceId;
@@ -2158,7 +2306,13 @@ async function ensureActiveLogStream(
   const targets = resolveLogTargets(selectedTarget);
   if (targets.length === 0) return;
 
-  const streamKey = computeStreamKey(selectedContext, selectedNamespace, selectedTarget);
+  const streamKey = computeStreamKey(
+    selectedContext,
+    selectedNamespace,
+    selectedTarget,
+    state.logTimeRange,
+    state.logSinceCustom,
+  );
   if (
     !reconnect && state.activeStreamKey === streamKey &&
     (state.streamStatus === "streaming" || state.streamStatus === "connecting" ||
@@ -2166,6 +2320,23 @@ async function ensureActiveLogStream(
   ) return;
 
   const previous = selectedTarget.previousMode;
+  const sinceSeconds = previous
+    ? null
+    : state.logTimeRange === "5m"
+      ? 300
+      : state.logTimeRange === "15m"
+        ? 900
+        : state.logTimeRange === "1h"
+          ? 3600
+          : state.logTimeRange === "6h"
+            ? 21600
+            : state.logTimeRange === "24h"
+              ? 86400
+              : null;
+  const sinceTime =
+    !previous && state.logTimeRange === "custom" && state.logSinceCustom
+      ? state.logSinceCustom
+      : null;
   const request = ++logRequest;
   const resumeBufferId = previous ? null : state.logBufferId;
   const afterLogId = resumeBufferId === null ? null : (state.logs.at(-1)?.id ?? null);
@@ -2228,6 +2399,8 @@ async function ensureActiveLogStream(
         namespace: selectedNamespace,
         targets,
         previous,
+        sinceSeconds,
+        sinceTime,
         resumeBufferId,
         afterLogId,
         onEvent,

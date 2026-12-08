@@ -3,6 +3,13 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use podecho_core::env::{EnvironmentStatus, KubectlOptions};
+use podecho_core::k8s::inspect::{
+    InspectResourceKind, ResourceDescribeResult, ResourceYamlResult,
+    describe_resource as core_describe_resource, get_resource_yaml as core_get_resource_yaml,
+};
+use podecho_core::k8s::network::{
+    NamespaceNetworkTopology, fetch_namespace_network_topology,
+};
 use podecho_core::k8s::models::{
     ContextWindowResult, CopySelectionResult, K8sEventItem, K8sServiceItem, KubeContext,
     LogFilterCriteria, LogSourceTarget, LogStreamEvent, LogStreamRequest, NamespaceListResult,
@@ -18,6 +25,7 @@ use podecho_core::k8s::rollout::{
     check_pod_delete_permission as core_check_pod_delete_permission,
     delete_pod_for_restart as core_delete_pod_for_restart,
 };
+use podecho_core::k8s::terminal::{TerminalEvent, TerminalManager, TerminalStartRequest};
 use podecho_core::kubectl::error::KubectlError;
 use podecho_core::logging::coordinator::LogStreamManager;
 use podecho_core::provider::{ClusterProvider, KubectlProvider};
@@ -37,6 +45,7 @@ pub struct AppState {
     pub stream_manager: Arc<LogStreamManager>,
     pub rollout_tracker: Arc<RolloutTracker>,
     pub port_forward_manager: Arc<PortForwardManager>,
+    pub terminal_manager: Arc<TerminalManager>,
 }
 
 impl AppState {
@@ -53,6 +62,7 @@ impl AppState {
             stream_manager: Arc::new(LogStreamManager::new()),
             rollout_tracker: Arc::new(RolloutTracker::new()),
             port_forward_manager: Arc::new(PortForwardManager::new()),
+            terminal_manager: Arc::new(TerminalManager::new()),
         }
     }
 
@@ -101,6 +111,35 @@ impl AppState {
             });
         }
         Ok(guard)
+    }
+
+    pub(crate) async fn ensure_writable(
+        &self,
+        source_id: Option<u64>,
+        action: &str,
+    ) -> Result<RwLockReadGuard<'_, ()>, KubectlError> {
+        let guard = self.source_guard(source_id).await?;
+        let prefs = self.prefs.lock().await;
+        check_writable_policy(&prefs, action)?;
+        Ok(guard)
+    }
+
+    pub(crate) async fn ensure_port_forward_allowed(
+        &self,
+        source_id: Option<u64>,
+    ) -> Result<RwLockReadGuard<'_, ()>, KubectlError> {
+        let guard = self.source_guard(source_id).await?;
+        let prefs = self.prefs.lock().await;
+        check_port_forward_policy(&prefs)?;
+        Ok(guard)
+    }
+
+    pub(crate) async fn is_active_read_only(&self) -> bool {
+        self.prefs
+            .lock()
+            .await
+            .active_profile()
+            .is_some_and(|p| p.read_only)
     }
 
     pub(crate) fn prefs_path_required(&self) -> Result<&PathBuf, String> {
@@ -262,6 +301,50 @@ pub async fn list_target_events(
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
+pub async fn get_resource_yaml(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    namespace: String,
+    kind: String,
+    name: String,
+    reveal_secrets: Option<bool>,
+    hide_managed_fields: Option<bool>,
+) -> Result<ResourceYamlResult, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
+    let options = state.kubectl_options().await;
+    drop(_source);
+    let parsed_kind = InspectResourceKind::parse(&kind)?;
+    core_get_resource_yaml(
+        &options,
+        &context,
+        &namespace,
+        parsed_kind,
+        &name,
+        reveal_secrets.unwrap_or(false),
+        hide_managed_fields.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn describe_resource(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    namespace: String,
+    kind: String,
+    name: String,
+) -> Result<ResourceDescribeResult, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
+    let options = state.kubectl_options().await;
+    drop(_source);
+    let parsed_kind = InspectResourceKind::parse(&kind)?;
+    core_describe_resource(&options, &context, &namespace, parsed_kind, &name).await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
 pub async fn start_log_stream(
     state: State<'_, AppState>,
     source_id: Option<u64>,
@@ -270,6 +353,8 @@ pub async fn start_log_stream(
     targets: Vec<LogSourceTarget>,
     tail_lines: Option<u32>,
     previous: Option<bool>,
+    since_seconds: Option<u64>,
+    since_time: Option<String>,
     resume_buffer_id: Option<u64>,
     after_log_id: Option<u64>,
     on_event: Channel<LogStreamEvent>,
@@ -289,6 +374,8 @@ pub async fn start_log_stream(
         targets,
         tail_lines: tail_lines.unwrap_or(default_tail),
         previous: is_previous,
+        since_seconds,
+        since_time,
         resume_buffer_id,
         after_log_id,
     };
@@ -409,6 +496,13 @@ pub async fn check_deployment_restart_permission(
         .source_guard(source_id)
         .await
         .map_err(|error| error.to_string())?;
+    if state.is_active_read_only().await {
+        return Ok(RestartPermissionStatus {
+            allowed: false,
+            reason: Some("当前集群处于只读模式，已禁止变更操作".into()),
+            degraded: false,
+        });
+    }
     let options = state.kubectl_options().await;
     drop(_source);
     Ok(core_check_restart_permission(&options, &context, &namespace, &deployment_name).await)
@@ -425,7 +519,7 @@ pub async fn trigger_deployment_rollout_restart(
     container_filter: Option<String>,
     on_progress: Channel<RolloutProgressEvent>,
 ) -> Result<u64, KubectlError> {
-    let _source = state.source_guard(source_id).await?;
+    let _source = state.ensure_writable(source_id, "滚动重启 Deployment").await?;
     let options = state.kubectl_options().await;
     drop(_source);
     let stream_manager = Arc::clone(&state.stream_manager);
@@ -471,6 +565,13 @@ pub async fn check_pod_delete_permission(
         .source_guard(source_id)
         .await
         .map_err(|error| error.to_string())?;
+    if state.is_active_read_only().await {
+        return Ok(RestartPermissionStatus {
+            allowed: false,
+            reason: Some("当前集群处于只读模式，已禁止删除或重建 Pod".into()),
+            degraded: false,
+        });
+    }
     let options = state.kubectl_options().await;
     drop(_source);
     Ok(core_check_pod_delete_permission(&options, &context, &namespace, &pod_name).await)
@@ -484,7 +585,7 @@ pub async fn restart_pod_direct(
     namespace: String,
     pod_name: String,
 ) -> Result<(), KubectlError> {
-    let _source = state.source_guard(source_id).await?;
+    let _source = state.ensure_writable(source_id, "删除或重建 Pod").await?;
     let options = state.kubectl_options().await;
     drop(_source);
     core_delete_pod_for_restart(&options, &context, &namespace, &pod_name).await
@@ -528,6 +629,19 @@ pub async fn list_services(
 }
 
 #[tauri::command]
+pub async fn list_network_topology(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    namespace: String,
+) -> Result<NamespaceNetworkTopology, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
+    let options = state.kubectl_options().await;
+    drop(_source);
+    fetch_namespace_network_topology(&options, &context, &namespace).await
+}
+
+#[tauri::command]
 pub async fn probe_local_port(port: u16) -> Result<PortProbeResult, String> {
     Ok(core_probe_local_port(port))
 }
@@ -552,7 +666,7 @@ pub async fn start_port_forward(
     on_update: Channel<PortForwardEntry>,
 ) -> Result<PortForwardEntry, String> {
     let _source = state
-        .source_guard(source_id)
+        .ensure_port_forward_allowed(source_id)
         .await
         .map_err(|error| error.to_string())?;
     if request.local_port == 0 || request.remote_port == 0 {
@@ -605,6 +719,70 @@ pub async fn stop_port_forward(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn start_terminal_session(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    request: TerminalStartRequest,
+    on_event: Channel<TerminalEvent>,
+) -> Result<u64, KubectlError> {
+    let _source = state.ensure_writable(source_id, "打开容器终端").await?;
+    let options = state.kubectl_options().await;
+    drop(_source);
+    state
+        .terminal_manager
+        .start_session(source_id, options, request, move |ev| {
+            let _ = on_event.send(ev);
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn write_terminal_input(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    session_id: u64,
+    data: Vec<u8>,
+) -> Result<(), String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    state.terminal_manager.write_input(session_id, &data).await
+}
+
+#[tauri::command]
+pub async fn resize_terminal_session(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    session_id: u64,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    state
+        .terminal_manager
+        .resize_session(session_id, cols, rows)
+        .await
+}
+
+#[tauri::command]
+pub async fn close_terminal_session(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    session_id: u64,
+) -> Result<(), String> {
+    let _source = state
+        .source_guard(source_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    state.terminal_manager.close_session(session_id).await;
+    Ok(())
+}
+
 fn open_url_in_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -652,6 +830,7 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn cleanup_before_relaunch(state: State<'_, AppState>) -> Result<(), String> {
+    state.terminal_manager.stop_all().await;
     state.port_forward_manager.stop_all().await;
     state.rollout_tracker.stop().await;
     state.stream_manager.stop().await;
@@ -722,4 +901,53 @@ async fn run_clipboard_cmd(program: &str, args: &[&str], text: &str) -> Result<(
         return Err(format!("{program} 执行失败: {err}"));
     }
     Ok(())
+}
+
+pub(crate) fn check_writable_policy(prefs: &AppPreferences, action: &str) -> Result<(), KubectlError> {
+    if prefs.active_profile().is_some_and(|p| p.read_only) {
+        return Err(KubectlError::ReadOnlyBlocked {
+            action: action.to_string(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn check_port_forward_policy(prefs: &AppPreferences) -> Result<(), KubectlError> {
+    if let Some(profile) = prefs.active_profile()
+        && profile.read_only
+        && !profile.allow_port_forward_in_read_only
+    {
+        return Err(KubectlError::ReadOnlyBlocked {
+            action: "建立本地端口转发".to_string(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_policy_blocks_mutations_and_respects_port_forward_toggle() {
+        let mut prefs = AppPreferences::default();
+        let id = prefs
+            .add_kubeconfig("prod".into(), "/tmp/p.yaml".into(), None, None, None, None)
+            .unwrap();
+        prefs.activate_kubeconfig(Some(id)).unwrap();
+
+        assert!(check_writable_policy(&prefs, "滚动重启 Deployment").is_ok());
+        assert!(check_port_forward_policy(&prefs).is_ok());
+
+        // Enable read-only with port-forward allowed
+        prefs.set_profile_safety(id, Some(true), Some(true), Some(true));
+        let err = check_writable_policy(&prefs, "打开容器终端").unwrap_err();
+        assert!(matches!(err, KubectlError::ReadOnlyBlocked { .. }));
+        assert!(check_port_forward_policy(&prefs).is_ok());
+
+        // Disallow port-forward in read-only
+        prefs.set_profile_safety(id, Some(true), Some(false), Some(true));
+        let pf_err = check_port_forward_policy(&prefs).unwrap_err();
+        assert!(matches!(pf_err, KubectlError::ReadOnlyBlocked { .. }));
+    }
 }

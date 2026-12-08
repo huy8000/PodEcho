@@ -297,6 +297,8 @@ impl LogStreamManager {
                         request.tail_lines,
                         request.previous,
                         last_timestamps.remove(&key),
+                        request.since_seconds,
+                        request.since_time.clone(),
                         false,
                         cancel.clone(),
                         tx.clone(),
@@ -361,6 +363,8 @@ impl LogStreamManager {
                                             src.container_name,
                                             request.tail_lines,
                                             false,
+                                            None,
+                                            None,
                                             None,
                                             true,
                                             cancel.clone(),
@@ -522,6 +526,45 @@ fn log_batch(session_id: u64, buffer: &LogBuffer, mut entries: Vec<LogEntry>) ->
     }
 }
 
+pub fn build_logs_args(
+    pod: &str,
+    container: &str,
+    tail_lines: u32,
+    previous: bool,
+    resume_since: Option<&str>,
+    req_since_seconds: Option<u64>,
+    req_since_time: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        "logs".to_string(),
+        pod.to_string(),
+        "-c".to_string(),
+        container.to_string(),
+        "--timestamps=true".to_string(),
+    ];
+    if previous {
+        args.push(format!("--tail={tail_lines}"));
+        args.push("--previous".to_string());
+        return args;
+    }
+
+    if let Some(since) = resume_since {
+        args.push(format!("--tail={tail_lines}"));
+        args.push("-f".to_string());
+        args.push(format!("--since-time={since}"));
+    } else if let Some(since_time) = req_since_time.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("-f".to_string());
+        args.push(format!("--since-time={since_time}"));
+    } else if let Some(secs) = req_since_seconds.filter(|&s| s > 0) {
+        args.push("-f".to_string());
+        args.push(format!("--since={secs}s"));
+    } else {
+        args.push(format!("--tail={tail_lines}"));
+        args.push("-f".to_string());
+    }
+    args
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_target_stream(
     join_set: &mut JoinSet<()>,
@@ -531,7 +574,9 @@ fn spawn_target_stream(
     container: String,
     tail_lines: u32,
     previous: bool,
-    since_time: Option<String>,
+    resume_since: Option<String>,
+    req_since_seconds: Option<u64>,
+    req_since_time: Option<String>,
     retry_while_starting: bool,
     cancel: CancellationToken,
     merged_tx: mpsc::Sender<MergedStreamMsg>,
@@ -539,22 +584,15 @@ fn spawn_target_stream(
     join_set.spawn(async move {
         let mut attempts = 0usize;
         loop {
-            let mut args = vec![
-                "logs".to_string(),
-                pod.clone(),
-                "-c".to_string(),
-                container.clone(),
-                format!("--tail={tail_lines}"),
-                "--timestamps=true".to_string(),
-            ];
-            if previous {
-                args.push("--previous".to_string());
-            } else {
-                args.push("-f".to_string());
-                if let Some(since) = &since_time {
-                    args.push(format!("--since-time={since}"));
-                }
-            }
+            let args = build_logs_args(
+                &pod,
+                &container,
+                tail_lines,
+                previous,
+                resume_since.as_deref(),
+                req_since_seconds,
+                req_since_time.as_deref(),
+            );
 
             let (sub_tx, mut sub_rx) = mpsc::channel::<StreamOutput>(512);
             let pod_hint = format!("pod/{pod}");
@@ -668,6 +706,8 @@ mod tests {
             targets: Vec::new(),
             tail_lines: 500,
             previous: false,
+            since_seconds: None,
+            since_time: None,
             resume_buffer_id: None,
             after_log_id: None,
         };
@@ -767,5 +807,54 @@ mod tests {
         let (ts2, msg2) = parse_k8s_log_line("plain log line without timestamp");
         assert_eq!(ts2, None);
         assert_eq!(msg2, "plain log line without timestamp");
+    }
+
+    #[test]
+    fn builds_logs_args_for_default_previous_since_seconds_since_time_and_resume() {
+        assert_eq!(
+            build_logs_args("web-0", "app", 500, false, None, None, None),
+            vec!["logs", "web-0", "-c", "app", "--timestamps=true", "--tail=500", "-f"]
+        );
+        assert_eq!(
+            build_logs_args("web-0", "app", 2000, true, None, Some(300), None),
+            vec!["logs", "web-0", "-c", "app", "--timestamps=true", "--tail=2000", "--previous"]
+        );
+        assert_eq!(
+            build_logs_args("web-0", "app", 500, false, None, Some(900), None),
+            vec!["logs", "web-0", "-c", "app", "--timestamps=true", "-f", "--since=900s"]
+        );
+        assert_eq!(
+            build_logs_args("web-0", "app", 500, false, None, None, Some("2026-12-08T02:00:00Z")),
+            vec![
+                "logs",
+                "web-0",
+                "-c",
+                "app",
+                "--timestamps=true",
+                "-f",
+                "--since-time=2026-12-08T02:00:00Z"
+            ]
+        );
+        assert_eq!(
+            build_logs_args(
+                "web-0",
+                "app",
+                500,
+                false,
+                Some("2026-12-08T02:05:00Z"),
+                Some(900),
+                None
+            ),
+            vec![
+                "logs",
+                "web-0",
+                "-c",
+                "app",
+                "--timestamps=true",
+                "--tail=500",
+                "-f",
+                "--since-time=2026-12-08T02:05:00Z"
+            ]
+        );
     }
 }

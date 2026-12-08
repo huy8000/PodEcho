@@ -15,15 +15,20 @@ import type {
   LogStreamEvent,
   ManualClusterConfig,
   NamespaceListResult,
+  NamespaceNetworkTopology,
   NamespaceResourcesSnapshot,
   ParsedClusterConfig,
   PinnedTarget,
   PortForwardEntry,
   PortForwardRequest,
   PortProbeResult,
+  ResourceDescribeResult,
   ResourceLoadState,
+  ResourceYamlResult,
   RestartPermissionStatus,
   RolloutProgressEvent,
+  TerminalEvent,
+  TerminalStartRequest,
 } from "../types/k8s";
 
 let activeSourceId: number | null = null;
@@ -73,6 +78,11 @@ export function addClusterFromYaml(
   group?: string | null,
   groupColor?: string | null,
   note?: string | null,
+  safety?: {
+    readOnly?: boolean;
+    allowPortForwardInReadOnly?: boolean;
+    isProduction?: boolean;
+  },
 ): Promise<AppPreferences> {
   return invoke("add_cluster_from_yaml", {
     name,
@@ -80,6 +90,9 @@ export function addClusterFromYaml(
     group: group ?? null,
     groupColor: groupColor ?? null,
     note: note ?? null,
+    readOnly: safety?.readOnly ?? null,
+    allowPortForwardInReadOnly: safety?.allowPortForwardInReadOnly ?? null,
+    isProduction: safety?.isProduction ?? null,
   });
 }
 
@@ -89,12 +102,20 @@ export function addClusterManual(
   group?: string | null,
   groupColor?: string | null,
   note?: string | null,
+  safety?: {
+    readOnly?: boolean;
+    allowPortForwardInReadOnly?: boolean;
+    isProduction?: boolean;
+  },
 ): Promise<AppPreferences> {
   return invoke("add_cluster_manual", {
     name,
     group: group ?? null,
     groupColor: groupColor ?? null,
     note: note ?? null,
+    readOnly: safety?.readOnly ?? null,
+    allowPortForwardInReadOnly: safety?.allowPortForwardInReadOnly ?? null,
+    isProduction: safety?.isProduction ?? null,
     config,
   });
 }
@@ -129,6 +150,9 @@ export function updateKubeconfig(
     group?: string | null;
     groupColor?: string | null;
     note?: string | null;
+    readOnly?: boolean;
+    allowPortForwardInReadOnly?: boolean;
+    isProduction?: boolean;
     yaml?: string;
     manualConfig?: ManualClusterConfig;
   },
@@ -139,6 +163,9 @@ export function updateKubeconfig(
     group: params.group ?? null,
     groupColor: params.groupColor ?? null,
     note: params.note ?? null,
+    readOnly: params.readOnly ?? null,
+    allowPortForwardInReadOnly: params.allowPortForwardInReadOnly ?? null,
+    isProduction: params.isProduction ?? null,
     yaml: params.yaml ?? null,
     manualConfig: params.manualConfig ?? null,
   });
@@ -218,6 +245,8 @@ export async function startLogStream(params: {
   targets: LogSourceTarget[];
   tailLines?: number;
   previous?: boolean;
+  sinceSeconds?: number | null;
+  sinceTime?: string | null;
   resumeBufferId: number | null;
   afterLogId: number | null;
   onEvent: (event: LogStreamEvent) => void;
@@ -230,6 +259,8 @@ export async function startLogStream(params: {
     targets: params.targets,
     tailLines: params.tailLines ?? (params.previous ? 2000 : 500),
     previous: params.previous ?? false,
+    sinceSeconds: params.sinceSeconds ?? null,
+    sinceTime: params.sinceTime ?? null,
     resumeBufferId: params.resumeBufferId,
     afterLogId: params.afterLogId,
     onEvent: channel,
@@ -345,6 +376,79 @@ export async function listServices(
     context,
     namespace,
   });
+}
+
+export async function listNetworkTopology(
+  context: string,
+  namespace: string,
+): Promise<NamespaceNetworkTopology> {
+  return invokeScoped<NamespaceNetworkTopology>("list_network_topology", {
+    context,
+    namespace,
+  });
+}
+
+export async function getResourceYaml(params: {
+  context: string;
+  namespace: string;
+  kind: string;
+  name: string;
+  revealSecrets?: boolean;
+  hideManagedFields?: boolean;
+}): Promise<ResourceYamlResult> {
+  return invokeScoped<ResourceYamlResult>("get_resource_yaml", {
+    context: params.context,
+    namespace: params.namespace,
+    kind: params.kind,
+    name: params.name,
+    revealSecrets: params.revealSecrets ?? false,
+    hideManagedFields: params.hideManagedFields ?? true,
+  });
+}
+
+export async function describeResource(params: {
+  context: string;
+  namespace: string;
+  kind: string;
+  name: string;
+}): Promise<ResourceDescribeResult> {
+  return invokeScoped<ResourceDescribeResult>("describe_resource", {
+    context: params.context,
+    namespace: params.namespace,
+    kind: params.kind,
+    name: params.name,
+  });
+}
+
+export async function startTerminalSession(
+  request: TerminalStartRequest,
+  onEvent: (event: TerminalEvent) => void,
+): Promise<number> {
+  const channel = new Channel<TerminalEvent>();
+  channel.onmessage = onEvent;
+  return invokeScoped<number>("start_terminal_session", {
+    request,
+    onEvent: channel,
+  });
+}
+
+export async function writeTerminalInput(
+  sessionId: number,
+  data: number[],
+): Promise<void> {
+  return invokeScoped("write_terminal_input", { sessionId, data });
+}
+
+export async function resizeTerminalSession(
+  sessionId: number,
+  cols: number,
+  rows: number,
+): Promise<void> {
+  return invokeScoped("resize_terminal_session", { sessionId, cols, rows });
+}
+
+export async function closeTerminalSession(sessionId: number): Promise<void> {
+  return invokeScoped("close_terminal_session", { sessionId });
 }
 
 export async function probeLocalPort(port: number): Promise<PortProbeResult> {

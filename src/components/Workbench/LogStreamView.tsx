@@ -37,6 +37,7 @@ import {
   type LogFieldFilter,
   type LogLevel,
   type LogLevelFilter,
+  type LogTimeRange,
 } from "../../types/k8s";
 import { ContextWindowDialog } from "../LogViewer/ContextWindowDialog";
 import { JsonInspectorDrawer } from "../LogViewer/JsonInspectorDrawer";
@@ -216,8 +217,11 @@ export function LogStreamView() {
     copyToast,
     forceShowLogSource,
     rolloutProgress,
+    logTimeRange,
+    logSinceCustom,
     switchPodOrContainer,
     setPreviousMode,
+    setLogTimeRange,
     reconnectStream,
     setFollowing,
     jumpToBottom,
@@ -247,6 +251,7 @@ export function LogStreamView() {
   const optionsRef = useRef<HTMLDivElement>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [newExcludeInput, setNewExcludeInput] = useState("");
+  const [customTimeInput, setCustomTimeInput] = useState("");
   const draggingRef = useRef(false);
   const dragAnchorRef = useRef<number | null>(null);
 
@@ -666,7 +671,7 @@ export function LogStreamView() {
         </div>
 
         {/* 2. 一体化搜索药丸 */}
-        <div className="flex h-7 w-[340px] max-w-full min-w-0 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] pl-2.5 pr-1 transition focus-within:border-[var(--text-accent)]">
+        <div className="flex h-7 min-w-[140px] max-w-[280px] flex-1 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-window)] pl-2.5 pr-1 transition focus-within:border-[var(--text-accent)]">
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <input
             ref={searchInputRef}
@@ -757,6 +762,39 @@ export function LogStreamView() {
                 {opt.label}
               </button>
             ))}
+          </div>
+
+          {/* 3.5 时间范围选择 */}
+          <div className="flex items-center gap-1">
+            <select
+              value={logTimeRange}
+              disabled={selectedTarget.previousMode}
+              title={t("logs.timeRange.hint")}
+              onChange={(e) => {
+                const next = e.target.value as LogTimeRange;
+                if (next === "custom") {
+                  if (!customTimeInput) {
+                    const d = new Date(Date.now() - 15 * 60 * 1000);
+                    const pad = (n: number) => String(n).padStart(2, "0");
+                    setCustomTimeInput(
+                      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
+                    );
+                  }
+                  void setLogTimeRange("custom", logSinceCustom ?? new Date(Date.now() - 15 * 60 * 1000).toISOString());
+                } else {
+                  void setLogTimeRange(next, null);
+                }
+              }}
+              className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)] disabled:opacity-45"
+            >
+              <option value="default">{t("logs.timeRange.default")}</option>
+              <option value="5m">{t("logs.timeRange.5m")}</option>
+              <option value="15m">{t("logs.timeRange.15m")}</option>
+              <option value="1h">{t("logs.timeRange.1h")}</option>
+              <option value="6h">{t("logs.timeRange.6h")}</option>
+              <option value="24h">{t("logs.timeRange.24h")}</option>
+              <option value="custom">{t("logs.timeRange.custom")}</option>
+            </select>
           </div>
 
           {/* 4. 流控开关 */}
@@ -926,6 +964,37 @@ export function LogStreamView() {
           </div>
         </div>
       </div>
+
+      {/* 自定义时间范围二级条 */}
+      {logTimeRange === "custom" && !selectedTarget.previousMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-1.5 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+              {t("logs.timeRange.custom")}:
+            </span>
+            <input
+              type="datetime-local"
+              value={customTimeInput}
+              onChange={(e) => setCustomTimeInput(e.target.value)}
+              className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!customTimeInput) return;
+                const iso = new Date(customTimeInput).toISOString();
+                void setLogTimeRange("custom", iso);
+              }}
+              className="h-7 rounded-lg bg-[var(--text-accent)] px-2.5 text-[11px] font-medium text-white hover:opacity-90"
+            >
+              {t("logs.timeRange.apply")}
+            </button>
+          </div>
+          <span className="text-[10.5px] text-[var(--text-muted)]">
+            {t("logs.timeRange.hint")}
+          </span>
+        </div>
+      )}
 
       {/* 上次重启前日志（--previous）专属上下文条 */}
       {selectedTarget.previousMode && previousTargetMeta && (

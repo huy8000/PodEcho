@@ -56,14 +56,28 @@ pub struct ResourceRequirementsSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PodConditionInfo {
+    pub condition_type: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+    pub last_transition_time: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ContainerInfo {
     pub name: String,
     pub ready: bool,
     pub restart_count: u32,
     pub state: String,
     pub state_reason: Option<String>,
+    pub state_message: Option<String>,
+    pub started_at: Option<String>,
     pub last_termination_reason: Option<String>,
+    pub last_termination_message: Option<String>,
     pub last_exit_code: Option<i32>,
+    pub last_finished_at: Option<String>,
     pub image: String,
     pub image_id: Option<String>,
     pub ports: Vec<ContainerPortInfo>,
@@ -85,6 +99,14 @@ pub struct PodItem {
     pub total_containers: u32,
     pub restart_count: u32,
     pub containers: Vec<ContainerInfo>,
+    #[serde(default)]
+    pub init_containers: Vec<ContainerInfo>,
+    #[serde(default)]
+    pub conditions: Vec<PodConditionInfo>,
+    pub node_name: Option<String>,
+    pub pod_ip: Option<String>,
+    pub qos_class: Option<String>,
+    pub start_time: Option<String>,
     pub owner_kind: Option<WorkloadKind>,
     pub owner_name: Option<String>,
 }
@@ -156,6 +178,10 @@ pub struct LogStreamRequest {
     pub targets: Vec<LogSourceTarget>,
     pub tail_lines: u32,
     pub previous: bool,
+    #[serde(default)]
+    pub since_seconds: Option<u64>,
+    #[serde(default)]
+    pub since_time: Option<String>,
     pub resume_buffer_id: Option<u64>,
     pub after_log_id: Option<u64>,
 }
@@ -408,9 +434,28 @@ pub struct RolloutProgressEvent {
 
 // --- 内部 kubectl JSON 解码辅助结构 ---
 
+pub(crate) fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_default())
+}
+
+pub(crate) fn deserialize_null_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<Vec<T>>::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
 pub struct K8sList<T> {
-    #[serde(default = "Vec::new")]
+    #[serde(default = "Vec::new", deserialize_with = "deserialize_null_vec")]
     pub items: Vec<T>,
 }
 
@@ -433,9 +478,11 @@ pub struct K8sObjectMeta {
     pub generation: Option<i64>,
     #[serde(default)]
     pub creation_timestamp: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub labels: HashMap<String, String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub annotations: HashMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub owner_references: Vec<K8sOwnerReference>,
 }
 
@@ -557,8 +604,11 @@ pub struct K8sPod {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct K8sPodSpec {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub containers: Vec<K8sContainerSpec>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub init_containers: Vec<K8sContainerSpec>,
+    pub node_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -648,8 +698,27 @@ pub struct K8sResourceRequirements {
 #[serde(rename_all = "camelCase")]
 pub struct K8sPodStatus {
     pub phase: Option<String>,
-    #[serde(default)]
+    #[serde(rename = "podIP")]
+    pub pod_ip: Option<String>,
+    pub qos_class: Option<String>,
+    pub start_time: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub conditions: Vec<K8sPodCondition>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub container_statuses: Vec<K8sContainerStatus>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub init_container_statuses: Vec<K8sContainerStatus>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct K8sPodCondition {
+    #[serde(rename = "type")]
+    pub condition_type: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+    pub last_transition_time: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -677,7 +746,13 @@ pub struct K8sRawService {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct K8sServiceSpec {
-    #[serde(default)]
+    #[serde(rename = "type")]
+    pub service_type: Option<String>,
+    #[serde(rename = "clusterIP")]
+    pub cluster_ip: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub selector: HashMap<String, String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub ports: Vec<K8sServicePort>,
 }
 
@@ -687,6 +762,7 @@ pub struct K8sServicePort {
     pub name: Option<String>,
     pub port: u16,
     pub target_port: Option<serde_json::Value>,
+    pub node_port: Option<u16>,
     pub protocol: Option<String>,
 }
 

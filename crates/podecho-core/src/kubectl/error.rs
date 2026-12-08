@@ -10,6 +10,12 @@ pub enum KubectlError {
     #[error("找不到 kubeconfig 登录凭据插件：{plugin}")]
     CredentialPluginMissing { plugin: String, detail: String },
 
+    #[error("TLS 证书校验失败，请检查集群 CA 证书或证书有效期")]
+    TlsError { detail: String },
+
+    #[error("当前集群处于只读模式，已拦截操作：{action}")]
+    ReadOnlyBlocked { action: String },
+
     #[error("无法连接到远程集群（网络不可达、VPN 未连接或超时）")]
     NetworkUnreachable { detail: String },
 
@@ -98,6 +104,19 @@ pub fn classify_stderr(
     {
         return KubectlError::NotFound {
             resource: resource_hint.to_string(),
+            detail: trimmed.to_string(),
+        };
+    }
+
+    // 5. TLS 证书错误（必须在通用网络错误之前检测）
+    if lower.contains("x509:")
+        || lower.contains("certificate signed by unknown authority")
+        || lower.contains("certificate has expired")
+        || lower.contains("bad certificate")
+        || lower.contains("tls: ")
+        || lower.contains("remote error: tls:")
+    {
+        return KubectlError::TlsError {
             detail: trimmed.to_string(),
         };
     }
@@ -202,6 +221,21 @@ mod tests {
             ),
             KubectlError::PreviousLogUnavailable { .. }
         ));
+
+        assert!(matches!(
+            classify_stderr(
+                Some(1),
+                "Unable to connect to the server: tls: failed to verify certificate: x509: certificate signed by unknown authority",
+                "pods",
+                "list"
+            ),
+            KubectlError::TlsError { .. }
+        ));
+
+        let ro = KubectlError::ReadOnlyBlocked {
+            action: "重启 Deployment".into(),
+        };
+        assert!(ro.to_string().contains("只读模式"));
 
         assert!(matches!(
             classify_stderr(Some(2), "some unexpected kubectl error", "pods", "get"),

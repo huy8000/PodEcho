@@ -25,6 +25,9 @@ pub struct ImportClusterItem {
     pub group: Option<String>,
     pub group_color: Option<String>,
     pub note: Option<String>,
+    pub read_only: Option<bool>,
+    pub allow_port_forward_in_read_only: Option<bool>,
+    pub is_production: Option<bool>,
 }
 
 #[tauri::command]
@@ -92,6 +95,30 @@ pub async fn inspect_kubeconfig_file(
     Ok(items)
 }
 
+struct NormalizedImportItem {
+    context_name: String,
+    name: String,
+    group: Option<String>,
+    group_color: Option<String>,
+    note: Option<String>,
+    read_only: Option<bool>,
+    allow_port_forward_in_read_only: Option<bool>,
+    is_production: Option<bool>,
+}
+
+struct ExportedImportItem {
+    name: String,
+    context_name: String,
+    server: Option<String>,
+    group: Option<String>,
+    group_color: Option<String>,
+    note: Option<String>,
+    read_only: Option<bool>,
+    allow_port_forward_in_read_only: Option<bool>,
+    is_production: Option<bool>,
+    yaml: String,
+}
+
 #[tauri::command]
 pub async fn import_clusters(
     state: State<'_, AppState>,
@@ -101,7 +128,7 @@ pub async fn import_clusters(
     if items.is_empty() {
         return Err("请至少选择一个集群".into());
     }
-    let normalized_items: Vec<(String, String, Option<String>, Option<String>, Option<String>)> = items
+    let normalized_items: Vec<NormalizedImportItem> = items
         .into_iter()
         .map(|item| {
             let ctx = item.context_name.trim().to_string();
@@ -111,7 +138,16 @@ pub async fn import_clusters(
             let name = profile_name(item.name)?;
             let group = normalize_optional(item.group, 40)?;
             let note = normalize_optional(item.note, 200)?;
-            Ok((ctx, name, group, item.group_color, note))
+            Ok(NormalizedImportItem {
+                context_name: ctx,
+                name,
+                group,
+                group_color: item.group_color,
+                note,
+                read_only: item.read_only,
+                allow_port_forward_in_read_only: item.allow_port_forward_in_read_only,
+                is_production: item.is_production,
+            })
         })
         .collect::<Result<Vec<_>, String>>()?;
 
@@ -142,15 +178,25 @@ pub async fn import_clusters(
         .map(|c| (c.context_name, c.server))
         .collect();
 
-    let mut exported: Vec<(String, String, Option<String>, Option<String>, Option<String>, Option<String>, String)> =
-        Vec::with_capacity(normalized_items.len());
-    for (context_name, name, group, group_color, note) in normalized_items {
+    let mut exported: Vec<ExportedImportItem> = Vec::with_capacity(normalized_items.len());
+    for item in normalized_items {
         let yaml = provider
-            .export_minified_kubeconfig(&context_name)
+            .export_minified_kubeconfig(&item.context_name)
             .await
             .map_err(|err| err.to_string())?;
-        let server = servers.get(&context_name).cloned().flatten();
-        exported.push((name, context_name, server, group, group_color, note, yaml));
+        let server = servers.get(&item.context_name).cloned().flatten();
+        exported.push(ExportedImportItem {
+            name: item.name,
+            context_name: item.context_name,
+            server,
+            group: item.group,
+            group_color: item.group_color,
+            note: item.note,
+            read_only: item.read_only,
+            allow_port_forward_in_read_only: item.allow_port_forward_in_read_only,
+            is_production: item.is_production,
+            yaml,
+        });
     }
 
     let _source = state.source_lock.write().await;
@@ -158,20 +204,26 @@ pub async fn import_clusters(
     let mut next = state.prefs.lock().await.clone();
 
     let mut first_id: Option<u64> = None;
-    for (name, context_name, server, group, group_color, note, yaml) in exported {
+    for item in exported {
         let id = next.allocate_kubeconfig_id()?;
-        let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &yaml)?;
-        if let Some(ref g) = group {
-            next.ensure_group(g, group_color.as_deref());
+        let saved_path = save_managed_kubeconfig_yaml(&prefs_path, id, &item.yaml)?;
+        if let Some(ref g) = item.group {
+            next.ensure_group(g, item.group_color.as_deref());
         }
         next.push_kubeconfig_with_id(
             id,
-            name,
+            item.name,
             saved_path.to_string_lossy().into_owned(),
-            Some(context_name),
-            server,
-            group,
-            note,
+            Some(item.context_name),
+            item.server,
+            item.group,
+            item.note,
+        );
+        next.set_profile_safety(
+            id,
+            item.read_only,
+            item.allow_port_forward_in_read_only,
+            item.is_production,
         );
         if first_id.is_none() {
             first_id = Some(id);
@@ -193,6 +245,9 @@ pub async fn add_cluster_from_yaml(
     group: Option<String>,
     group_color: Option<String>,
     note: Option<String>,
+    read_only: Option<bool>,
+    allow_port_forward_in_read_only: Option<bool>,
+    is_production: Option<bool>,
 ) -> Result<AppPreferences, String> {
     let name = profile_name(name)?;
     let group = normalize_optional(group, 40)?;
@@ -222,6 +277,7 @@ pub async fn add_cluster_from_yaml(
         group,
         note,
     );
+    next.set_profile_safety(id, read_only, allow_port_forward_in_read_only, is_production);
     next.activate_kubeconfig(Some(id))?;
     commit(&state, next, None).await
 }
@@ -234,6 +290,9 @@ pub async fn add_cluster_manual(
     group: Option<String>,
     group_color: Option<String>,
     note: Option<String>,
+    read_only: Option<bool>,
+    allow_port_forward_in_read_only: Option<bool>,
+    is_production: Option<bool>,
     config: ManualClusterConfig,
 ) -> Result<AppPreferences, String> {
     let name = profile_name(name)?;
@@ -261,6 +320,7 @@ pub async fn add_cluster_manual(
         group,
         note,
     );
+    next.set_profile_safety(id, read_only, allow_port_forward_in_read_only, is_production);
     next.activate_kubeconfig(Some(id))?;
     commit(&state, next, None).await
 }
@@ -352,6 +412,9 @@ pub async fn update_kubeconfig(
     group: Option<String>,
     group_color: Option<String>,
     note: Option<String>,
+    read_only: Option<bool>,
+    allow_port_forward_in_read_only: Option<bool>,
+    is_production: Option<bool>,
     yaml: Option<String>,
     manual_config: Option<ManualClusterConfig>,
 ) -> Result<AppPreferences, String> {
@@ -394,8 +457,25 @@ pub async fn update_kubeconfig(
     profile.name = name;
     profile.group = group;
     profile.note = note;
+    if let Some(ro) = read_only {
+        profile.read_only = ro;
+    }
+    if let Some(allow_pf) = allow_port_forward_in_read_only {
+        profile.allow_port_forward_in_read_only = allow_pf;
+    }
+    if let Some(prod) = is_production {
+        profile.is_production = prod;
+    }
+    let stop_ro = profile.read_only;
+    let stop_pf = profile.read_only && !profile.allow_port_forward_in_read_only;
 
     let Some((content, primary)) = validated_yaml else {
+        if stop_ro {
+            state.terminal_manager.stop_source(id).await;
+        }
+        if stop_pf {
+            state.port_forward_manager.stop_source(id).await;
+        }
         return commit(&state, next, None).await;
     };
 
@@ -408,6 +488,14 @@ pub async fn update_kubeconfig(
     profile.server = primary.server;
 
     let result = commit(&state, next, Some(id)).await;
+    if result.is_ok() {
+        if stop_ro {
+            state.terminal_manager.stop_source(id).await;
+        }
+        if stop_pf {
+            state.port_forward_manager.stop_source(id).await;
+        }
+    }
     let unused_path = if result.is_ok() {
         Path::new(&old_path)
     } else {
@@ -539,6 +627,7 @@ async fn commit(
     if let Some(id) = invalidated_source {
         state.stream_manager.discard_source(id).await;
         state.port_forward_manager.stop_source(id).await;
+        state.terminal_manager.stop_source(id).await;
     }
     let view = next.frontend_view();
     *prefs = next;

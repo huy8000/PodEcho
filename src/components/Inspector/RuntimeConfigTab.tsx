@@ -16,9 +16,21 @@ export function RuntimeConfigTab() {
   const { t } = useI18n();
   const {
     selectedTarget,
+    preferences,
     copyTextToClipboard,
     openPortForwardForTarget,
   } = useAppStore();
+
+  const activeProfile = useMemo(
+    () =>
+      preferences?.kubeconfigs.find(
+        (k) => k.id === preferences?.activeKubeconfigId,
+      ) ?? null,
+    [preferences],
+  );
+  const pfBlocked = Boolean(
+    activeProfile?.readOnly && !activeProfile?.allowPortForwardInReadOnly,
+  );
 
   const distinctImageIds = useMemo(() => {
     if (!selectedTarget) return [];
@@ -124,6 +136,7 @@ export function RuntimeConfigTab() {
                             <button
                               key={`${p.containerPort}-${idx}`}
                               type="button"
+                              disabled={pfBlocked}
                               onClick={() =>
                                 openPortForwardForTarget({
                                   targetKind:
@@ -137,8 +150,12 @@ export function RuntimeConfigTab() {
                                   remotePort: p.containerPort,
                                 })
                               }
-                              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-window)] px-1.5 py-0.5 font-mono-log text-[10px] text-[var(--text-primary)] hover:border-[var(--text-accent)] hover:text-[var(--text-accent)]"
-                              title={`点击一键转发容器端口 ${p.containerPort}`}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-window)] px-1.5 py-0.5 font-mono-log text-[10px] text-[var(--text-primary)] hover:border-[var(--text-accent)] hover:text-[var(--text-accent)] disabled:cursor-not-allowed disabled:opacity-45"
+                              title={
+                                pfBlocked
+                                  ? t("safety.readOnlyBanner")
+                                  : `点击一键转发容器端口 ${p.containerPort}`
+                              }
                             >
                               <span>
                                 {p.name ? `${p.name}:` : ""}

@@ -2,6 +2,8 @@ export type KubectlError =
   | { kind: "kubectl_not_found"; searched_paths: string[] }
   | { kind: "credential_plugin_missing"; plugin: string; detail: string }
   | { kind: "network_unreachable"; detail: string }
+  | { kind: "tls_error"; detail: string }
+  | { kind: "read_only_blocked"; action: string }
   | { kind: "auth_failed"; detail: string }
   | { kind: "permission_denied"; resource: string; verb: string; detail: string }
   | { kind: "not_found"; resource: string; detail: string }
@@ -25,6 +27,9 @@ export interface KubeconfigProfile {
   server?: string | null;
   group?: string | null;
   note?: string | null;
+  readOnly: boolean;
+  allowPortForwardInReadOnly: boolean;
+  isProduction: boolean;
 }
 
 export interface ImportableCluster {
@@ -56,6 +61,9 @@ export interface ImportClusterItem {
   group?: string | null;
   groupColor?: string | null;
   note?: string | null;
+  readOnly?: boolean;
+  allowPortForwardInReadOnly?: boolean;
+  isProduction?: boolean;
 }
 
 export interface ManualClusterConfig {
@@ -137,14 +145,26 @@ export interface ResourceRequirementsSummary {
   memoryLimit: string | null;
 }
 
+export interface PodConditionInfo {
+  conditionType: string;
+  status: string;
+  reason: string | null;
+  message: string | null;
+  lastTransitionTime: string | null;
+}
+
 export interface ContainerInfo {
   name: string;
   ready: boolean;
   restartCount: number;
   state: string;
   stateReason: string | null;
+  stateMessage: string | null;
+  startedAt: string | null;
   lastTerminationReason: string | null;
+  lastTerminationMessage: string | null;
   lastExitCode: number | null;
+  lastFinishedAt: string | null;
   image: string;
   imageId: string | null;
   ports: ContainerPortInfo[];
@@ -235,6 +255,12 @@ export interface PodItem {
   totalContainers: number;
   restartCount: number;
   containers: ContainerInfo[];
+  initContainers: ContainerInfo[];
+  conditions: PodConditionInfo[];
+  nodeName: string | null;
+  podIp: string | null;
+  qosClass: string | null;
+  startTime: string | null;
   ownerKind: WorkloadKind | null;
   ownerName: string | null;
 }
@@ -400,8 +426,149 @@ export interface SelectedTarget {
   previousMode: boolean;
 }
 
-export type NavSection = "services" | "port_forwards" | "session";
-export type WorkbenchTab = "overview" | "logs" | "events" | "config";
+export type NavSection = "services" | "network" | "port_forwards" | "session";
+export type WorkbenchTab =
+  | "overview"
+  | "logs"
+  | "events"
+  | "config"
+  | "inspect"
+  | "terminal";
+
+export type LogTimeRange =
+  | "default"
+  | "5m"
+  | "15m"
+  | "1h"
+  | "6h"
+  | "24h"
+  | "custom";
+
+export interface ResourceYamlResult {
+  kind: string;
+  name: string;
+  namespace: string;
+  yaml: string;
+  redacted: boolean;
+  secretKeys: string[];
+  decodedSecrets: Record<string, string>;
+}
+
+export interface ResourceDescribeResult {
+  kind: string;
+  name: string;
+  namespace: string;
+  output: string;
+}
+
+export type NetworkDiagnosticSeverity = "error" | "warn" | "info";
+
+export interface NetworkDiagnosticIssue {
+  severity: NetworkDiagnosticSeverity;
+  code: string;
+  message: string;
+}
+
+export type PortMappingStatus =
+  | "healthy"
+  | "no_ready_endpoints"
+  | "target_port_mismatch"
+  | "selectorless";
+
+export interface ServicePortMapping {
+  portName: string | null;
+  servicePort: number;
+  targetPort: string;
+  nodePort: number | null;
+  protocol: string;
+  endpointPort: number | null;
+  matchedContainerPorts: string[];
+  status: PortMappingStatus;
+  detail: string | null;
+}
+
+export interface EndpointTargetItem {
+  addresses: string[];
+  ready: boolean;
+  serving: boolean | null;
+  terminating: boolean | null;
+  podName: string | null;
+  podUid: string | null;
+  nodeName: string | null;
+}
+
+export interface EndpointSlicePortInfo {
+  name: string | null;
+  port: number | null;
+  protocol: string;
+}
+
+export interface EndpointSliceSummary {
+  name: string;
+  addressType: string;
+  readyCount: number;
+  notReadyCount: number;
+  terminatingCount: number;
+  ports: EndpointSlicePortInfo[];
+  endpoints: EndpointTargetItem[];
+}
+
+export interface TopologyPodSummary {
+  uid: string;
+  name: string;
+  phase: string;
+  readyContainers: number;
+  totalContainers: number;
+  podIp: string | null;
+  containerPorts: ContainerPortInfo[];
+  referencedByEndpoint: boolean;
+  matchedBySelector: boolean;
+}
+
+export interface ServiceTopologyItem {
+  uid: string;
+  name: string;
+  namespace: string;
+  serviceType: string;
+  clusterIp: string | null;
+  selector: Record<string, string>;
+  ports: ServicePortInfo[];
+  endpointSlices: EndpointSliceSummary[];
+  targetPods: TopologyPodSummary[];
+  portMappings: ServicePortMapping[];
+  issues: NetworkDiagnosticIssue[];
+  health: "healthy" | "warn" | "error" | "info";
+}
+
+export interface NamespaceNetworkTopology {
+  context: string;
+  namespace: string;
+  services: ResourceLoadState<ServiceTopologyItem[]>;
+  endpointslicesForbidden: boolean;
+  warnings: string[];
+}
+
+export interface TerminalStartRequest {
+  context: string;
+  namespace: string;
+  podName: string;
+  containerName: string;
+  shell: string | null;
+  cols: number;
+  rows: number;
+}
+
+export type TerminalEvent =
+  | { type: "started"; sessionId: number; shell: string }
+  | { type: "output"; sessionId: number; dataBase64: string }
+  | {
+      type: "exited";
+      sessionId: number;
+      exitCode: number | null;
+      message: string | null;
+      hint: string | null;
+    }
+  | { type: "error"; sessionId: number; error: KubectlError };
 
 export interface PortForwardPrefill {
   targetKind: PortForwardTargetKind;
@@ -430,6 +597,8 @@ export interface LogTab {
   selectionAnchorId: number | null;
   selectionFocusId: number | null;
   logBufferId: number | null;
+  logTimeRange: LogTimeRange;
+  logSinceCustom: string | null;
 }
 
 export function formatKubectlError(err: KubectlError): { title: string; detail: string } {
@@ -448,6 +617,16 @@ export function formatKubectlError(err: KubectlError): { title: string; detail: 
       return {
         title: "无法连接到远程集群",
         detail: `网络不可达、VPN 未连接或请求超时。${err.detail}`,
+      };
+    case "tls_error":
+      return {
+        title: "TLS 证书校验失败",
+        detail: `请检查集群 CA 证书配置或证书有效期。${err.detail}`,
+      };
+    case "read_only_blocked":
+      return {
+        title: "只读模式已拦截操作",
+        detail: `当前集群处于只读模式，已禁止「${err.action}」。`,
       };
     case "auth_failed":
       return {

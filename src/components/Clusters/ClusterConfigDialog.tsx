@@ -105,6 +105,12 @@ export function ClusterConfigDialog() {
   const [defaultNs, setDefaultNs] = useState("");
   const [manualTouched, setManualTouched] = useState(false);
 
+  // Safety & environment flags
+  const [readOnly, setReadOnly] = useState(false);
+  const [allowPortForwardInReadOnly, setAllowPortForwardInReadOnly] =
+    useState(true);
+  const [isProduction, setIsProduction] = useState(false);
+
   useEffect(() => {
     if (!groupMenuOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -263,6 +269,9 @@ export function ClusterConfigDialog() {
       setName("");
       setGroup("");
       setNote("");
+      setReadOnly(false);
+      setAllowPortForwardInReadOnly(true);
+      setIsProduction(false);
       setYaml("");
       setInitialYaml("");
       setConfigMode("manual");
@@ -278,6 +287,11 @@ export function ClusterConfigDialog() {
       setName(profile.name);
       setGroup(profile.group ?? "");
       setNote(profile.note ?? "");
+      setReadOnly(Boolean(profile.readOnly));
+      setAllowPortForwardInReadOnly(
+        profile.allowPortForwardInReadOnly ?? true,
+      );
+      setIsProduction(Boolean(profile.isProduction));
       setYaml("");
       setInitialYaml("");
       setWorking(true);
@@ -417,6 +431,9 @@ export function ClusterConfigDialog() {
             group: groupVal,
             groupColor: groupColorVal,
             note: noteVal,
+            readOnly,
+            allowPortForwardInReadOnly,
+            isProduction,
           })),
         );
         apply(updated, scrollTop);
@@ -425,6 +442,11 @@ export function ClusterConfigDialog() {
       }
 
       if (clusterDialog.kind === "add") {
+        const safety = {
+          readOnly,
+          allowPortForwardInReadOnly,
+          isProduction,
+        };
         const updated =
           useYaml
             ? await addClusterFromYaml(
@@ -433,6 +455,7 @@ export function ClusterConfigDialog() {
                 groupVal,
                 groupColorVal,
                 noteVal,
+                safety,
               )
             : await addClusterManual(
                 name,
@@ -440,6 +463,7 @@ export function ClusterConfigDialog() {
                 groupVal,
                 groupColorVal,
                 noteVal,
+                safety,
               );
         apply(updated, scrollTop);
         closeClusterDialog();
@@ -453,6 +477,9 @@ export function ClusterConfigDialog() {
         group: groupVal,
         groupColor: groupColorVal,
         note: noteVal,
+        readOnly,
+        allowPortForwardInReadOnly,
+        isProduction,
         yaml: yamlChanged ? yaml : undefined,
         manualConfig: manualChanged ? currentManualConfig() : undefined,
       });
@@ -1033,6 +1060,66 @@ export function ClusterConfigDialog() {
                 </div>
               </div>
             )}
+          </div>
+
+          {/* 安全与环境标识 */}
+          <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-3">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              {t("safety.sectionTitle")}
+            </div>
+
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={readOnly}
+                disabled={working}
+                onChange={(e) => setReadOnly(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--text-accent)]"
+              />
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  {t("safety.readOnly")}
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  {t("safety.readOnlyDesc")}
+                </div>
+              </div>
+            </label>
+
+            {readOnly && (
+              <label className="ml-6 flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={allowPortForwardInReadOnly}
+                  disabled={working}
+                  onChange={(e) =>
+                    setAllowPortForwardInReadOnly(e.target.checked)
+                  }
+                  className="h-3.5 w-3.5 shrink-0 accent-[var(--text-accent)]"
+                />
+                <span className="text-[11px] text-[var(--text-primary)]">
+                  {t("safety.allowPortForwardInRo")}
+                </span>
+              </label>
+            )}
+
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={isProduction}
+                disabled={working}
+                onChange={(e) => setIsProduction(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--status-danger)]"
+              />
+              <div>
+                <div className="font-medium text-[var(--status-danger)]">
+                  {t("safety.isProduction")}
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  {t("safety.isProductionDesc")}
+                </div>
+              </div>
+            </label>
           </div>
 
           {error && (

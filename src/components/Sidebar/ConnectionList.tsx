@@ -74,7 +74,7 @@ export function ConnectionList() {
         </button>
       ) : (
         <ul className="scroller max-h-32 space-y-0.5 overflow-y-auto p-0.5">
-          {connections.map(({ id, name, server, contextName }) => {
+          {connections.map(({ id, name, server, contextName, isProduction, readOnly }) => {
             const active = id === activeId;
             const pending = switching?.id === id;
             const tip =
@@ -107,6 +107,16 @@ export function ConnectionList() {
                 >
                   <Network aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                   <span className="min-w-0 flex-1 truncate">{name}</span>
+                  {isProduction && (
+                    <span className="shrink-0 rounded bg-[var(--bg-log-error)] px-1 py-0.2 text-[9px] font-semibold text-[var(--status-danger)]">
+                      {t("safety.badgeProd")}
+                    </span>
+                  )}
+                  {readOnly && (
+                    <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.2 text-[9px] font-semibold text-[var(--status-warn)]">
+                      {t("safety.badgeReadOnly")}
+                    </span>
+                  )}
                   {pending ? (
                     <LoaderCircle
                       aria-hidden="true"

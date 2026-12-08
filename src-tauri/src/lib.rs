@@ -60,6 +60,8 @@ pub fn run() {
             commands::list_namespaces,
             commands::list_resources,
             commands::list_target_events,
+            commands::get_resource_yaml,
+            commands::describe_resource,
             commands::start_log_stream,
             commands::stop_log_stream,
             commands::copy_log_selection,
@@ -73,10 +75,15 @@ pub fn run() {
             commands::restart_pod_direct,
             commands::toggle_pinned_target,
             commands::list_services,
+            commands::list_network_topology,
             commands::probe_local_port,
             commands::list_port_forwards,
             commands::start_port_forward,
             commands::stop_port_forward,
+            commands::start_terminal_session,
+            commands::write_terminal_input,
+            commands::resize_terminal_session,
+            commands::close_terminal_session,
             commands::open_local_forward_url,
             commands::open_external_url,
             commands::cleanup_before_relaunch,
@@ -90,7 +97,9 @@ pub fn run() {
             let manager = state.stream_manager.clone();
             let tracker = state.rollout_tracker.clone();
             let pf_manager = state.port_forward_manager.clone();
+            let term_manager = state.terminal_manager.clone();
             tauri::async_runtime::block_on(async move {
+                term_manager.stop_all().await;
                 pf_manager.stop_all().await;
                 tracker.stop().await;
                 manager.stop().await;

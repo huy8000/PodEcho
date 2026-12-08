@@ -675,6 +675,7 @@ mod tests {
                 namespace: "default".to_string(),
                 generation: Some(generation),
                 creation_timestamp: None,
+                labels: Default::default(),
                 annotations: Default::default(),
                 owner_references: vec![],
             },

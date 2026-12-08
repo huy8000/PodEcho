@@ -5,6 +5,7 @@ import { ClustersHomeView } from "./components/Clusters/ClustersHomeView";
 import { CommandPalette } from "./components/CommandPalette/CommandPalette";
 import { EnvBanner } from "./components/EnvBanner/EnvBanner";
 import { RestartConfirmDialog } from "./components/Inspector/RestartConfirmDialog";
+import { NetworkTopologyView } from "./components/Overview/NetworkTopologyView";
 import { PortForwardsView } from "./components/Overview/PortForwardsView";
 import { ServicesView } from "./components/Overview/ServicesView";
 import { SettingsDialog } from "./components/Settings/SettingsDialog";
@@ -84,6 +85,10 @@ export function App() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (e.ctrlKey && !e.metaKey && targetEl?.closest(".xterm")) {
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey) || useAppStore.getState().switchingKubeconfig) return;
       const key = e.key.toLowerCase();
 
@@ -210,6 +215,7 @@ export function App() {
           ) : (
             <>
               {activeNav === "services" && <ServicesView key={preferences?.activeKubeconfigId ?? "none"} />}
+              {activeNav === "network" && <NetworkTopologyView />}
               {activeNav === "port_forwards" && <PortForwardsView />}
               {activeNav === "session" && <ServiceWorkbench />}
               <CommandPalette />

@@ -3,6 +3,7 @@ import {
   ArrowRightLeft,
   CopyPlus,
   Layers,
+  Network,
   PanelLeftClose,
   Plus,
   RefreshCw,
@@ -32,6 +33,7 @@ export function Sidebar() {
     namespaceWarning,
     selectedNamespace,
     resources,
+    networkTopology,
     loadingContexts,
     loadingResources,
     activeNav,
@@ -98,6 +100,11 @@ export function Sidebar() {
       resources.jobs.status === "loaded" ? resources.jobs.data.length : 0;
     return deps + sts + jobs + resources.standalonePods.length;
   }, [resources]);
+
+  const networkServiceCount = useMemo(() => {
+    if (networkTopology?.services.status !== "loaded") return undefined;
+    return String(networkTopology.services.data.length);
+  }, [networkTopology]);
 
   const activeForwardsCount = useMemo(
     () =>
@@ -236,6 +243,13 @@ export function Sidebar() {
             label={t("sidebar.nav.services")}
             badge={resources ? String(workloadCount) : undefined}
             onClick={() => navigateTo("services", requestCurrentScrollTop())}
+          />
+          <NavRow
+            active={activeNav === "network"}
+            icon={<Network className="h-3.5 w-3.5" />}
+            label={t("sidebar.nav.network")}
+            badge={networkServiceCount}
+            onClick={() => navigateTo("network", requestCurrentScrollTop())}
           />
           <NavRow
             active={activeNav === "port_forwards"}
