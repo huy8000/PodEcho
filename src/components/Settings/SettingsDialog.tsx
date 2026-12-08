@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  FolderOpen,
   Import,
   Info,
   Palette,
@@ -15,11 +16,13 @@ import {
 } from "lucide-react";
 import {
   GITHUB_RELEASES_URL,
+  chooseKubectlBinary,
   deleteClusterGroup,
   openExternalUrl,
   removeKubeconfig,
   saveClusterGroup,
 } from "../../api/tauri";
+import { defaultKubectlPlaceholder } from "../../utils/platform";
 import {
   getUpdateErrorMessageKey,
   useUpdaterStore,
@@ -427,10 +430,25 @@ export function SettingsDialog() {
                       spellCheck={false}
                       onChange={(e) => setKubectlInput(e.target.value)}
                       placeholder={
-                        envStatus?.kubectlPath ?? "/opt/homebrew/bin/kubectl"
+                        envStatus?.kubectlPath ?? defaultKubectlPlaceholder()
                       }
                       className="font-mono-log h-8 min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
                     />
+                    <button
+                      type="button"
+                      disabled={savingEnv}
+                      onClick={() => {
+                        void chooseKubectlBinary()
+                          .then((picked) => {
+                            if (picked) setKubectlInput(picked);
+                          })
+                          .catch(() => {});
+                      }}
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {t("env.browse")}
+                    </button>
                     {customKubectlPath && (
                       <button
                         type="button"

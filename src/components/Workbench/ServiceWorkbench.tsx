@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { ArrowLeft, ChevronRight, FileArchive, PanelLeftOpen, RefreshCw, Star } from "lucide-react";
 import { useI18n } from "../../i18n";
+import { isMacOS } from "../../utils/platform";
 import { useAppStore } from "../../stores/appStore";
 import type { WorkloadItem } from "../../types/k8s";
 import { RolloutStatusBanner } from "../Inspector/RolloutStatusBanner";
@@ -121,7 +122,7 @@ export function ServiceWorkbench() {
       <header
         data-tauri-drag-region
         className={`flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 ${
-          sidebarCollapsed ? "pl-[76px]" : "pl-3"
+          sidebarCollapsed && isMacOS() ? "pl-[76px]" : "pl-3"
         }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">

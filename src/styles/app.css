@@ -46,13 +46,13 @@ body,
   overscroll-behavior: none;
   background-color: var(--bg-window);
   color: var(--text-primary);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
 .font-mono-log {
-  font-family: ui-monospace, "SF Mono", "Menlo", "Monaco", SFMono-Regular, monospace;
+  font-family: ui-monospace, "Cascadia Mono", "Consolas", "SF Mono", "Menlo", "Monaco", SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -134,7 +134,7 @@ body,
   border-radius: 5px;
   border: 1px solid var(--border-strong);
   background-color: var(--bg-surface);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "SF Pro Text", sans-serif;
   font-size: 10px;
   font-weight: 500;
   line-height: 1;

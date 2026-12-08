@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { removeKubeconfig } from "../../api/tauri";
 import { useI18n } from "../../i18n";
+import { isMacOS } from "../../utils/platform";
 import { useAppStore } from "../../stores/appStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import type { ClusterGroupColor, KubeconfigProfile } from "../../types/k8s";
@@ -145,7 +146,9 @@ export function ClustersHomeView() {
       {/* 顶部 macOS 红绿灯安全拖拽区：左上角保持留白，操作置于右侧 */}
       <header
         data-tauri-drag-region
-        className="flex h-12 shrink-0 items-center justify-end gap-2 pl-[84px] pr-7"
+        className={`flex h-12 shrink-0 items-center justify-end gap-2 pr-7 ${
+          isMacOS() ? "pl-[84px]" : "pl-7"
+        }`}
       >
         {profiles.length > 2 && (
           <div className="relative">

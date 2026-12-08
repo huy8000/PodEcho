@@ -70,6 +70,10 @@ export function chooseKubeconfigFile(): Promise<string | null> {
   return invoke("choose_kubeconfig_file");
 }
 
+export function chooseKubectlBinary(): Promise<string | null> {
+  return invoke("choose_kubectl_binary");
+}
+
 export function inspectSystemKubeconfig(): Promise<ImportableCluster[]> {
   return invoke("inspect_system_kubeconfig");
 }

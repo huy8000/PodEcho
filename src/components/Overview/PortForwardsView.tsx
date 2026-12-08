@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { probeLocalPort } from "../../api/tauri";
 import { useI18n } from "../../i18n";
+import { isMacOS } from "../../utils/platform";
 import { useAppStore } from "../../stores/appStore";
 import type { PortForwardTargetKind, PortProbeResult } from "../../types/k8s";
 import { SelectMenu } from "../ui/SelectMenu";
@@ -181,7 +182,7 @@ export function PortForwardsView() {
       <header
         data-tauri-drag-region
         className={`flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 ${
-          sidebarCollapsed ? "pl-[76px]" : "pl-5"
+          sidebarCollapsed && isMacOS() ? "pl-[76px]" : "pl-5"
         }`}
       >
         <div className="flex min-w-0 items-center gap-2.5">

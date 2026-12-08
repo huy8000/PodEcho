@@ -18,6 +18,7 @@ import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { SelectMenu } from "../ui/SelectMenu";
+import { isMacOS } from "../../utils/platform";
 
 import { requestCurrentScrollTop } from "../Workbench/logScroll";
 import { ConnectionList } from "./ConnectionList";
@@ -131,11 +132,20 @@ export function Sidebar() {
 
   return (
     <aside className="flex h-full w-[224px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none">
-      {/* 顶部 macOS 红绿灯安全拖拽区 */}
+      {/* 顶部拖拽区：macOS 保留红绿灯留白，Windows/Linux 紧凑显示应用标题 */}
       <div
         data-tauri-drag-region
-        className="flex h-10 shrink-0 items-center justify-end pl-[74px] pr-2.5"
+        className={`flex shrink-0 items-center pr-2.5 ${
+          isMacOS()
+            ? "h-10 justify-end pl-[74px]"
+            : "h-10 justify-between pl-3"
+        }`}
       >
+        {!isMacOS() && (
+          <span className="text-xs font-semibold tracking-tight text-[var(--text-primary)]">
+            PodEcho
+          </span>
+        )}
         <button
           type="button"
           onClick={toggleSidebar}
@@ -427,7 +437,7 @@ export function Sidebar() {
             <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <span className="truncate">{t("sidebar.quickFind")}</span>
           </span>
-          <span className="kbd-chip">⌘K</span>
+          <span className="kbd-chip">{isMacOS() ? "⌘K" : "Ctrl+K"}</span>
         </button>
         <button
           type="button"

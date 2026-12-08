@@ -88,34 +88,19 @@ jobs:
           releaseBody: |
             ## PodEcho ${{ github.ref_name }}
 
-            面向研发排障与本地联调的轻量级 Kubernetes 桌面客户端，本次 v1.3 版本升级为 **`kube-rs` 实时引擎**，新增**通用资源与 CRD 浏览器**、**实时资源指标**、**跨集群搜索**与**脱敏诊断包导出**。
+            本次 `v1.3.1` 为 **Windows（及 Linux）原生体验专项优化版本**，同时保留 macOS 既有交互体验。
 
             ### ✨ 本次更新内容
 
-            #### 1. 实时同步引擎与多集群会话池
-            - **接入 `kube-rs` 直连与 List-Watch 实时同步**：服务与资源列表支持毫秒级实时刷新，自动管理 `resourceVersion` 续传与 `410 Gone` 重列去重，断线后自动恢复重连且不产生幽灵条目。
-            - **多集群会话池**：保留已主动连接集群的轻量化索引缓存，支持多集群快速切换与检索，绝不静默连接未打开的集群。
+            #### 1. Windows 界面与菜单栏优化
+            - **移除 Windows/Linux 端冗余菜单栏**：不再显示包含 macOS 专属项（隐藏其他、全部显示）的传统 Win32 菜单条，快捷键全部由应用内统一响应。
+            - **消除无效红绿灯留白**：侧栏、集群首页、服务/网络/资源/端口转发及工作台顶栏仅在 macOS 保留红绿灯安全间距，Windows/Linux 恢复紧凑对齐并在侧栏顶部展示应用标题。
+            - **跨平台快捷键与字体适配**：Windows/Linux 自动将所有 `⌘` / `⇧⌘` 快捷键提示转换为 `Ctrl+` / `Ctrl+Shift+`；正文字体与日志等宽字体补充 `Segoe UI`、`Microsoft YaHei UI`、`Cascadia Mono` 与 `Consolas`。
 
-            #### 2. 通用资源与 CRD 浏览器
-            - **新增「资源」一级视图**：基于 Kubernetes API Discovery 动态发现集群内置资源与 CRD，新安装 CRD 后点击「重新发现」即可浏览实例，无需升级客户端。
-            - **常用排障视图与服务端表格列**：内置 `Node`、`HPA`、`PVC`、`Ingress`、`ConfigMap`、`Secret`、`DaemonSet`、`CronJob` 专精表格列；CRD 优先使用服务端 `Table`（展示 `additionalPrinterColumns`），支持全命名空间切换。
-            - **下钻查看只读 YAML 与 Describe**：支持 `Esc` 返回、默认隐藏 `managedFields`，`Secret` 默认脱敏并支持显式切换解码明文预览与单键复制。
-
-            #### 3. 实时 CPU / 内存指标（Metrics API）
-            - **多视图接入实时用量**：在服务列表、工作台 Pod 卡片与 Node 节点视图展示实时 CPU / 内存用量。
-            - **精准区分不可用原因**：明确区分「未安装 Metrics Server（404）」与「缺少 `metrics.k8s.io` 权限（403）」，缺少指标或权限时完全保留日志、事件与基础资源浏览。
-
-            #### 4. 跨命名空间与跨集群搜索（`Cmd+K`）
-            - **三级搜索范围切换**：支持在「当前命名空间 / 当前集群（全命名空间）/ 已连接集群」之间切换检索。
-            - **多资源检索与一键直达**：支持按名称、Kind、IP、Label 检索工作负载、Pod、Service、Node、HPA、PVC、Ingress 及 CRD，选中后自动切换集群与命名空间并直达对应页面。
-
-            #### 5. 一键导出脱敏诊断包（`.zip`）
-            - **工作台快捷导出**：一键打包目标资源与 Pod 的 YAML、Describe、Events、Metrics 快照及容器日志（可选重启前历史日志与日志行数）。
-            - **多层自动脱敏**：自动隐藏 Secret 明文、Bearer Token、JWT、PEM 私钥、URL 凭据与常见密码/密钥环境变量，导出结果清晰反馈脱敏统计，可安全分享协助排障。
-
-            #### 6. 体验优化与问题修复
-            - **修复软件更新弹窗排版**：支持完整渲染 Markdown 标题、列表、粗体、行内代码与外链，更新说明阅读更清晰。
-            - **界面细节打磨**：优化诊断包弹窗文案，精简状态徽标交互，移除多余的悬停提示气泡。
+            #### 2. Windows `kubectl.exe` 探测与引导体验升级
+            - **增强自动探测能力**：修复 Windows 环境变量名大小写差异导致的目录漏扫问题，新增 Docker Desktop、Rancher Desktop、WinGet、Chocolatey、Scoop、Minikube、`C:\kubectl` 等常见路径及 `where.exe kubectl` 兜底检测。
+            - **新增「浏览」选择可执行文件**：环境引导页与设置页均新增原生文件选择按钮（Windows 自动过滤 `.exe`），无需手输长路径。
+            - **重构环境引导页**：按当前系统展示对应的安装与配置指引（移除 Windows 上的 macOS「访达」与 Homebrew 路径硬编码），将冗长搜索路径收入折叠区，并提供「重新检测」「检查更新」与「设置」快捷入口。
 
             ### 📦 安装包说明
             - **macOS (Apple Silicon / Intel)**：`.dmg` / `.app.tar.gz`

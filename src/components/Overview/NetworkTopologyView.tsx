@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { describeResource, getResourceYaml } from "../../api/tauri";
 import { useI18n } from "../../i18n";
+import { isMacOS } from "../../utils/platform";
 import { useAppStore } from "../../stores/appStore";
 import {
   formatKubectlError,
@@ -292,7 +293,7 @@ export function NetworkTopologyView() {
         <header
           data-tauri-drag-region
           className={`flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 ${
-            sidebarCollapsed ? "pl-[76px]" : "pl-3"
+            sidebarCollapsed && isMacOS() ? "pl-[76px]" : "pl-3"
           }`}
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -409,7 +410,7 @@ export function NetworkTopologyView() {
         <header
           data-tauri-drag-region
           className={`flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-4 ${
-            sidebarCollapsed ? "pl-[76px]" : "pl-5"
+            sidebarCollapsed && isMacOS() ? "pl-[76px]" : "pl-5"
           }`}
         >
           <div className="flex min-w-0 items-center gap-2.5">

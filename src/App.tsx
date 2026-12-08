@@ -19,6 +19,7 @@ import { useI18n } from "./i18n";
 import { useAppStore } from "./stores/appStore";
 import { applyThemeMode, useSettingsStore } from "./stores/settingsStore";
 import { useUpdaterStore } from "./stores/updaterStore";
+import { isMacOS } from "./utils/platform";
 
 import { requestCurrentScrollTop } from "./components/Workbench/logScroll";
 
@@ -189,8 +190,11 @@ export function App() {
   if (envStatus && !envStatus.ok) {
     return (
       <main className="flex h-full flex-col bg-[var(--bg-window)] p-6">
-        <div data-tauri-drag-region className="h-8 shrink-0" />
+        {isMacOS() && <div data-tauri-drag-region className="h-8 shrink-0" />}
         <EnvBanner status={envStatus} onSavePath={updateKubectlPath} />
+        <SettingsDialog />
+        <UpdateDialog />
+        <UpdateToast />
       </main>
     );
   }

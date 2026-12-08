@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useSettingsStore, type LanguageMode } from "../stores/settingsStore";
+import { formatShortcutForPlatform } from "../utils/platform";
 
 export type ResolvedLocale = "zh-CN" | "en";
 
@@ -300,12 +301,17 @@ const zhCN = {
   "ov.restartSinglePodBtn": "重启",
 
   // EnvBanner
-  "env.checkFailed": "环境检查未通过，无法连接 Kubernetes",
-  "env.searchedPaths": "已检测路径：",
+  "env.checkFailed": "未检测到可用的 kubectl 命令",
+  "env.missingDesc": "PodEcho 需要依赖本机 kubectl 执行日志流、Describe 与容器终端等操作。",
+  "env.winHint": "Windows 可执行 winget install Kubernetes.kubectl，或在 Docker Desktop / Rancher Desktop 设置中启用 Kubernetes。",
+  "env.macHint": "macOS 可执行 brew install kubectl；若从访达启动未读取到自定义目录，可在下方手动指定绝对路径。",
+  "env.linuxHint": "Linux 请安装 kubectl 并确保位于 PATH 中，或在下方手动指定可执行文件路径。",
+  "env.searchedPaths": "查看已检测路径 ({count})",
   "env.none": "无",
-  "env.customPathPlaceholder": "输入 kubectl 可执行文件完整路径，如 /opt/homebrew/bin/kubectl",
+  "env.browse": "浏览",
+  "env.recheck": "重新检测",
   "env.saving": "保存中...",
-  "env.saveAndRetry": "保存路径并重新检测",
+  "env.saveAndRetry": "保存并重试",
 
   // SettingsDialog
   "settings.title": "设置",
@@ -911,10 +917,15 @@ const en: Record<MessageKey, string> = {
   "ov.restartSinglePodBtn": "Restart",
 
   // EnvBanner
-  "env.checkFailed": "Environment check failed; cannot connect to Kubernetes",
-  "env.searchedPaths": "Searched paths: ",
+  "env.checkFailed": "kubectl command not found",
+  "env.missingDesc": "PodEcho requires a local kubectl binary for log streaming, describe, and container terminal features.",
+  "env.winHint": "On Windows, run winget install Kubernetes.kubectl or enable Kubernetes in Docker Desktop / Rancher Desktop.",
+  "env.macHint": "On macOS, run brew install kubectl, or select the binary path below if installed in a custom directory.",
+  "env.linuxHint": "On Linux, install kubectl into your PATH or select the executable path below.",
+  "env.searchedPaths": "View searched paths ({count})",
   "env.none": "None",
-  "env.customPathPlaceholder": "Full path to kubectl binary, e.g. /opt/homebrew/bin/kubectl",
+  "env.browse": "Browse",
+  "env.recheck": "Re-check",
   "env.saving": "Saving...",
   "env.saveAndRetry": "Save & Retry",
 
@@ -1249,7 +1260,7 @@ export function formatMessage(
       msg = msg.replaceAll(`{${k}}`, String(v));
     }
   }
-  return msg;
+  return formatShortcutForPlatform(msg);
 }
 
 export function useI18n() {

@@ -25,6 +25,7 @@ import {
   stopDynamicWatch,
 } from "../../api/tauri";
 import { useI18n } from "../../i18n";
+import { isMacOS } from "../../utils/platform";
 import { useAppStore } from "../../stores/appStore";
 import {
   formatCpuMillicores,
@@ -396,7 +397,7 @@ export function ResourcesView() {
       <header
         data-tauri-drag-region
         className={`flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
-          sidebarCollapsed ? "pl-[76px] pr-4" : "px-4"
+          sidebarCollapsed && isMacOS() ? "pl-[76px] pr-4" : "px-4"
         }`}
       >
         <div className="flex min-w-0 items-center gap-2">

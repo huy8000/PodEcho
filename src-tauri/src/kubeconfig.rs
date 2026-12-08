@@ -52,6 +52,29 @@ pub async fn choose_kubeconfig_file(window: WebviewWindow) -> Result<Option<Stri
 }
 
 #[tauri::command]
+pub async fn choose_kubectl_binary(window: WebviewWindow) -> Result<Option<String>, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    #[allow(unused_mut)]
+    let mut builder = window.dialog().file().set_parent(&window);
+    #[cfg(windows)]
+    {
+        builder = builder.add_filter("Executable", &["exe"]);
+    }
+    builder.pick_file(move |file| {
+        let _ = send.send(file);
+    });
+    let file = receive.await.map_err(|_| "无法打开文件选择器")?;
+    file.map(|file| {
+        file.into_path()
+            .map_err(|error| error.to_string())?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "无法读取此文件路径".to_string())
+    })
+    .transpose()
+}
+
+#[tauri::command]
 pub async fn inspect_system_kubeconfig(
     state: State<'_, AppState>,
 ) -> Result<Vec<ImportableCluster>, String> {

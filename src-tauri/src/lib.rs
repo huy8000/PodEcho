@@ -1,5 +1,6 @@
 mod commands;
 mod kubeconfig;
+#[cfg(target_os = "macos")]
 mod menu;
 
 use commands::AppState;
@@ -12,28 +13,32 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(AppState::new())
         .setup(|app| {
-            let app_menu = menu::build_app_menu(app.handle())?;
-            app.set_menu(app_menu)?;
-            app.on_menu_event(|app_handle, event| {
-                match event.id().as_ref() {
-                    "quick_find" => {
-                        let _ = app_handle.emit("podecho://quick-find", ());
+            #[cfg(target_os = "macos")]
+            {
+                let app_menu = menu::build_app_menu(app.handle())?;
+                app.set_menu(app_menu)?;
+                app.on_menu_event(|app_handle, event| {
+                    match event.id().as_ref() {
+                        "quick_find" => {
+                            let _ = app_handle.emit("podecho://quick-find", ());
+                        }
+                        "new_tab" => {
+                            let _ = app_handle.emit("podecho://new-tab", ());
+                        }
+                        "close_tab" => {
+                            let _ = app_handle.emit("podecho://close-tab", ());
+                        }
+                        "toggle_sidebar" => {
+                            let _ = app_handle.emit("podecho://toggle-sidebar", ());
+                        }
+                        "check_updates" => {
+                            let _ = app_handle.emit("podecho://check-update", ());
+                        }
+                        _ => {}
                     }
-                    "new_tab" => {
-                        let _ = app_handle.emit("podecho://new-tab", ());
-                    }
-                    "close_tab" => {
-                        let _ = app_handle.emit("podecho://close-tab", ());
-                    }
-                    "toggle_sidebar" => {
-                        let _ = app_handle.emit("podecho://toggle-sidebar", ());
-                    }
-                    "check_updates" => {
-                        let _ = app_handle.emit("podecho://check-update", ());
-                    }
-                    _ => {}
-                }
-            });
+                });
+            }
+            let _ = app;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -41,6 +46,7 @@ pub fn run() {
             commands::set_kubectl_path,
             commands::get_preferences,
             kubeconfig::choose_kubeconfig_file,
+            kubeconfig::choose_kubectl_binary,
             kubeconfig::inspect_system_kubeconfig,
             kubeconfig::inspect_kubeconfig_file,
             kubeconfig::import_clusters,
