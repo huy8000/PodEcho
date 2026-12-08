@@ -623,11 +623,14 @@ async fn commit(
     {
         state.rollout_tracker.stop().await;
         state.stream_manager.stop().await;
+        state.watch_manager.stop_all().await;
     }
     if let Some(id) = invalidated_source {
         state.stream_manager.discard_source(id).await;
         state.port_forward_manager.stop_source(id).await;
         state.terminal_manager.stop_source(id).await;
+        state.watch_manager.stop_source(id).await;
+        state.session_pool.evict_source(id).await;
     }
     let view = next.frontend_view();
     *prefs = next;

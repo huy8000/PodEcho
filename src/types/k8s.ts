@@ -426,7 +426,12 @@ export interface SelectedTarget {
   previousMode: boolean;
 }
 
-export type NavSection = "services" | "network" | "port_forwards" | "session";
+export type NavSection =
+  | "services"
+  | "network"
+  | "resources"
+  | "port_forwards"
+  | "session";
 export type WorkbenchTab =
   | "overview"
   | "logs"
@@ -599,6 +604,188 @@ export interface LogTab {
   logBufferId: number | null;
   logTimeRange: LogTimeRange;
   logSinceCustom: string | null;
+}
+
+export type WatchState =
+  | "connecting"
+  | "synced"
+  | "reconnecting"
+  | "degraded"
+  | "error";
+
+export interface ResourceWatchEvent {
+  state: WatchState;
+  message: string | null;
+  snapshot: NamespaceResourcesSnapshot | null;
+}
+
+export interface DynamicWatchEvent {
+  resourceId: string;
+  state: WatchState;
+  message: string | null;
+  result: DynamicResourceListResult | null;
+}
+
+export type ResourceCategory =
+  | "workloads"
+  | "network"
+  | "config_storage"
+  | "cluster"
+  | "custom";
+
+export interface ApiResourceDescriptor {
+  id: string;
+  group: string;
+  version: string;
+  kind: string;
+  plural: string;
+  namespaced: boolean;
+  verbs: string[];
+  shortNames: string[];
+  category: ResourceCategory;
+  isCrd: boolean;
+  isFeatured: boolean;
+}
+
+export interface DiscoverySnapshot {
+  resources: ApiResourceDescriptor[];
+  crdCount: number;
+  discoveredAt: string;
+  warnings: string[];
+}
+
+export interface DynamicTableColumn {
+  key: string;
+  label: string;
+}
+
+export interface DynamicResourceRow {
+  uid: string;
+  name: string;
+  namespace: string;
+  kind: string;
+  group: string;
+  version: string;
+  plural: string;
+  age: string;
+  status: string;
+  statusLevel: string;
+  cells: Record<string, string>;
+  labels: Record<string, string>;
+}
+
+export interface DynamicResourceListResult {
+  descriptor: ApiResourceDescriptor;
+  columns: DynamicTableColumn[];
+  rows: DynamicResourceRow[];
+  warnings: string[];
+  usedServerTable: boolean;
+}
+
+export type MetricsAvailability =
+  | "available"
+  | "not_installed"
+  | "forbidden"
+  | "error";
+
+export interface ContainerMetricItem {
+  name: string;
+  cpuMillicores: number;
+  memoryBytes: number;
+}
+
+export interface PodMetricItem {
+  podName: string;
+  namespace: string;
+  cpuMillicores: number;
+  memoryBytes: number;
+  containers: ContainerMetricItem[];
+}
+
+export interface NodeMetricItem {
+  nodeName: string;
+  cpuMillicores: number;
+  memoryBytes: number;
+}
+
+export interface MetricsResult<T> {
+  availability: MetricsAvailability;
+  message: string | null;
+  items: T[];
+  fetchedAt: string;
+}
+
+export type SearchScope =
+  | "current_namespace"
+  | "current_cluster"
+  | "connected_clusters";
+
+export interface ClusterSearchItem {
+  id: string;
+  sourceId: number;
+  clusterName: string;
+  context: string;
+  namespace: string;
+  kind: string;
+  group: string;
+  version: string;
+  plural: string;
+  namespaced: boolean;
+  name: string;
+  subtitle: string;
+  statusLevel: string;
+  ip: string | null;
+  labels: Record<string, string>;
+}
+
+export interface ConnectedClusterInfo {
+  sourceId: number;
+  clusterName: string;
+  context: string;
+  indexedCount: number;
+  isActive: boolean;
+}
+
+export interface GlobalSearchResult {
+  items: ClusterSearchItem[];
+  connectedClusters: ConnectedClusterInfo[];
+  warnings: string[];
+}
+
+export interface DiagnosticBundleRequest {
+  context: string;
+  namespace: string;
+  targetKind: string;
+  targetName: string;
+  podNames: string[];
+  includePreviousLogs: boolean;
+  logTailLines: number;
+  includeDescribe: boolean;
+  includeEvents: boolean;
+  includeMetrics: boolean;
+}
+
+export interface DiagnosticBundleResult {
+  savedPath: string;
+  fileCount: number;
+  totalBytes: number;
+  redactedCount: number;
+  warnings: string[];
+}
+
+export function formatCpuMillicores(m: number): string {
+  if (m >= 1000) return `${(m / 1000).toFixed(2)}c`;
+  return `${m}m`;
+}
+
+export function formatMemoryBytes(bytes: number): string {
+  const kib = 1024;
+  const mib = kib * 1024;
+  const gib = mib * 1024;
+  if (bytes >= gib) return `${(bytes / gib).toFixed(1)} GiB`;
+  if (bytes >= mib) return `${Math.round(bytes / mib)} MiB`;
+  if (bytes >= kib) return `${Math.round(bytes / kib)} KiB`;
+  return `${bytes} B`;
 }
 
 export function formatKubectlError(err: KubectlError): { title: string; detail: string } {

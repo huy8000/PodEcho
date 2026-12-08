@@ -1,10 +1,18 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  ApiResourceDescriptor,
   AppPreferences,
   ClusterTestResult,
+  ConnectedClusterInfo,
   ContextWindowResult,
   CopySelectionResult,
+  DiagnosticBundleRequest,
+  DiagnosticBundleResult,
+  DiscoverySnapshot,
+  DynamicResourceListResult,
+  DynamicWatchEvent,
   EnvironmentStatus,
+  GlobalSearchResult,
   ImportClusterItem,
   ImportableCluster,
   K8sEventItem,
@@ -14,19 +22,24 @@ import type {
   LogSourceTarget,
   LogStreamEvent,
   ManualClusterConfig,
+  MetricsResult,
   NamespaceListResult,
   NamespaceNetworkTopology,
   NamespaceResourcesSnapshot,
+  NodeMetricItem,
   ParsedClusterConfig,
   PinnedTarget,
+  PodMetricItem,
   PortForwardEntry,
   PortForwardRequest,
   PortProbeResult,
   ResourceDescribeResult,
   ResourceLoadState,
+  ResourceWatchEvent,
   ResourceYamlResult,
   RestartPermissionStatus,
   RolloutProgressEvent,
+  SearchScope,
   TerminalEvent,
   TerminalStartRequest,
 } from "../types/k8s";
@@ -487,4 +500,151 @@ export async function openExternalUrl(url: string): Promise<void> {
 
 export async function cleanupBeforeRelaunch(): Promise<void> {
   return invoke("cleanup_before_relaunch");
+}
+
+export async function startNamespaceWatch(
+  context: string,
+  namespace: string,
+  onEvent: (event: ResourceWatchEvent) => void,
+): Promise<void> {
+  const channel = new Channel<ResourceWatchEvent>();
+  channel.onmessage = onEvent;
+  return invokeScoped("start_namespace_watch", {
+    context,
+    namespace,
+    onEvent: channel,
+  });
+}
+
+export async function stopNamespaceWatch(): Promise<void> {
+  return invoke("stop_namespace_watch");
+}
+
+export async function startDynamicWatch(
+  context: string,
+  descriptor: ApiResourceDescriptor,
+  namespace: string | null,
+  onEvent: (event: DynamicWatchEvent) => void,
+): Promise<void> {
+  const channel = new Channel<DynamicWatchEvent>();
+  channel.onmessage = onEvent;
+  return invokeScoped("start_dynamic_watch", {
+    context,
+    descriptor,
+    namespace,
+    onEvent: channel,
+  });
+}
+
+export async function stopDynamicWatch(): Promise<void> {
+  return invoke("stop_dynamic_watch");
+}
+
+export async function discoverApiResources(
+  context: string,
+  forceRefresh = false,
+): Promise<DiscoverySnapshot> {
+  return invokeScoped<DiscoverySnapshot>("discover_api_resources", {
+    context,
+    forceRefresh,
+  });
+}
+
+export async function listDynamicResources(
+  context: string,
+  descriptor: ApiResourceDescriptor,
+  namespace: string | null,
+): Promise<DynamicResourceListResult> {
+  return invokeScoped<DynamicResourceListResult>("list_dynamic_resources", {
+    context,
+    descriptor,
+    namespace,
+  });
+}
+
+export async function getDynamicResourceYaml(params: {
+  context: string;
+  descriptor: ApiResourceDescriptor;
+  namespace: string | null;
+  name: string;
+  revealSecrets?: boolean;
+  hideManagedFields?: boolean;
+}): Promise<ResourceYamlResult> {
+  return invokeScoped<ResourceYamlResult>("get_dynamic_resource_yaml", {
+    context: params.context,
+    descriptor: params.descriptor,
+    namespace: params.namespace,
+    name: params.name,
+    revealSecrets: params.revealSecrets ?? false,
+    hideManagedFields: params.hideManagedFields ?? true,
+  });
+}
+
+export async function describeDynamicResource(params: {
+  context: string;
+  namespace: string | null;
+  plural: string;
+  group: string;
+  name: string;
+}): Promise<ResourceDescribeResult> {
+  return invokeScoped<ResourceDescribeResult>("describe_dynamic_resource", {
+    context: params.context,
+    namespace: params.namespace,
+    plural: params.plural,
+    group: params.group,
+    name: params.name,
+  });
+}
+
+export async function getPodMetrics(
+  context: string,
+  namespace: string | null,
+): Promise<MetricsResult<PodMetricItem>> {
+  return invokeScoped<MetricsResult<PodMetricItem>>("get_pod_metrics", {
+    context,
+    namespace,
+  });
+}
+
+export async function getNodeMetrics(
+  context: string,
+): Promise<MetricsResult<NodeMetricItem>> {
+  return invokeScoped<MetricsResult<NodeMetricItem>>("get_node_metrics", {
+    context,
+  });
+}
+
+export async function searchGlobalResources(params: {
+  context: string;
+  namespace: string | null;
+  scope: SearchScope;
+  query: string;
+  limit?: number;
+}): Promise<GlobalSearchResult> {
+  return invokeScoped<GlobalSearchResult>("search_global_resources", {
+    context: params.context,
+    namespace: params.namespace,
+    scope: params.scope,
+    query: params.query,
+    limit: params.limit ?? 60,
+  });
+}
+
+export async function listConnectedSessions(): Promise<ConnectedClusterInfo[]> {
+  return invokeScoped<ConnectedClusterInfo[]>("list_connected_sessions");
+}
+
+export async function disconnectClusterSession(
+  targetSourceId: number,
+): Promise<void> {
+  return invoke("disconnect_cluster_session", { targetSourceId });
+}
+
+export async function exportDiagnosticBundle(
+  request: DiagnosticBundleRequest,
+): Promise<DiagnosticBundleResult | null> {
+  return invokeScoped<DiagnosticBundleResult | null>(
+    "export_diagnostic_bundle",
+    { request },
+  );
 }

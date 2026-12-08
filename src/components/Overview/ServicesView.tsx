@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
   Copy,
   FileText,
   PanelLeftOpen,
+  Radio,
   RefreshCw,
   RotateCw,
   ScrollText,
@@ -16,8 +17,11 @@ import {
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import {
+  formatCpuMillicores,
   formatKubectlError,
+  formatMemoryBytes,
   type PodItem,
+  type PodMetricItem,
   type WorkloadItem,
   type WorkloadKind,
 } from "../../types/k8s";
@@ -116,8 +120,11 @@ export function ServicesView() {
     pinnedTargets,
     preferences,
     copyToast,
+    namespaceWatchState,
+    podMetrics,
     toggleSidebar,
     refreshResources,
+    loadPodMetrics,
     openTargetLogs,
     openPortForwardForTarget,
     togglePinTarget,
@@ -136,6 +143,25 @@ export function ServicesView() {
   const pfBlocked = Boolean(
     activeProfile?.readOnly && !activeProfile?.allowPortForwardInReadOnly,
   );
+
+  useEffect(() => {
+    if (!selectedContext || !selectedNamespace) return;
+    if (podMetrics?.availability !== "available") return;
+    const timer = window.setInterval(() => {
+      void loadPodMetrics(selectedContext, selectedNamespace);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [selectedContext, selectedNamespace, podMetrics?.availability, loadPodMetrics]);
+
+  const podMetricMap = useMemo(() => {
+    const map = new Map<string, PodMetricItem>();
+    if (podMetrics?.availability === "available") {
+      for (const item of podMetrics.items) {
+        map.set(item.podName, item);
+      }
+    }
+    return map;
+  }, [podMetrics]);
 
   const [query, setQuery] = useState("");
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
@@ -262,6 +288,33 @@ export function ServicesView() {
               {t("safety.badgeReadOnly")}
             </span>
           )}
+          {namespaceWatchState === "synced" && (
+            <span
+              className="hidden items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400 xl:inline-flex"
+            >
+              <Radio className="h-2.5 w-2.5" />
+              {t("watch.synced")}
+            </span>
+          )}
+          {namespaceWatchState === "reconnecting" && (
+            <span
+              className="hidden items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400 xl:inline-flex"
+            >
+              <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+              {t("watch.reconnecting")}
+            </span>
+          )}
+          {podMetrics &&
+            (podMetrics.availability === "not_installed" ||
+              podMetrics.availability === "forbidden") && (
+              <span
+                className="hidden rounded-full bg-[var(--bg-window)] px-2 py-0.5 text-[10px] text-[var(--text-muted)] 2xl:inline-block"
+              >
+                {podMetrics.availability === "not_installed"
+                  ? t("metrics.badgeNotInstalled")
+                  : t("metrics.badgeForbidden")}
+              </span>
+            )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -391,6 +444,9 @@ export function ServicesView() {
                         </th>
                         <th className="w-16 px-3 py-2.5 font-medium">
                           {t("services.col.restarts")}
+                        </th>
+                        <th className="w-36 px-3 py-2.5 font-medium">
+                          {t("services.col.metrics")}
                         </th>
                         <th className="px-3 py-2.5 font-medium">
                           {t("services.col.image")}
@@ -600,6 +656,41 @@ export function ServicesView() {
                               >
                                 {row.totalRestarts}
                               </span>
+                            </td>
+
+                            <td className="px-3 py-2.5">
+                              {(() => {
+                                if (podMetrics?.availability !== "available") {
+                                  return (
+                                    <span className="text-[11px] text-[var(--text-muted)]">
+                                      —
+                                    </span>
+                                  );
+                                }
+                                let cpu = 0;
+                                let mem = 0;
+                                let matched = 0;
+                                for (const p of row.pods) {
+                                  const m = podMetricMap.get(p.name);
+                                  if (m) {
+                                    cpu += m.cpuMillicores;
+                                    mem += m.memoryBytes;
+                                    matched += 1;
+                                  }
+                                }
+                                if (matched === 0) {
+                                  return (
+                                    <span className="text-[11px] text-[var(--text-muted)]">
+                                      —
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <span className="font-mono-log whitespace-nowrap text-[11px] text-[var(--text-secondary)]">
+                                    {formatCpuMillicores(cpu)} · {formatMemoryBytes(mem)}
+                                  </span>
+                                );
+                              })()}
                             </td>
 
                             <td className="max-w-[260px] px-3 py-2.5">

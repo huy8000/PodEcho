@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRightLeft,
+  Blocks,
   CopyPlus,
   Layers,
   Network,
@@ -34,6 +35,7 @@ export function Sidebar() {
     selectedNamespace,
     resources,
     networkTopology,
+    discovery,
     loadingContexts,
     loadingResources,
     activeNav,
@@ -250,6 +252,19 @@ export function Sidebar() {
             label={t("sidebar.nav.network")}
             badge={networkServiceCount}
             onClick={() => navigateTo("network", requestCurrentScrollTop())}
+          />
+          <NavRow
+            active={activeNav === "resources"}
+            icon={<Blocks className="h-3.5 w-3.5" />}
+            label={t("sidebar.nav.resources")}
+            badge={
+              discovery
+                ? discovery.crdCount > 0
+                  ? `${discovery.resources.length}`
+                  : String(discovery.resources.length)
+                : undefined
+            }
+            onClick={() => navigateTo("resources", requestCurrentScrollTop())}
           />
           <NavRow
             active={activeNav === "port_forwards"}

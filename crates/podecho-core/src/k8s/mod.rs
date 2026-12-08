@@ -1,7 +1,15 @@
+pub mod client;
+pub mod diagnostics;
+pub mod discovery;
+pub mod dynamic;
 pub mod inspect;
+pub mod metrics;
 pub mod models;
 pub mod network;
 pub mod ownership;
 pub mod port_forward;
 pub mod rollout;
+pub mod search;
+pub mod session;
 pub mod terminal;
+pub mod watcher;

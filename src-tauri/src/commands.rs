@@ -3,9 +3,23 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use podecho_core::env::{EnvironmentStatus, KubectlOptions};
+use podecho_core::k8s::diagnostics::{
+    DiagnosticBundleRequest, DiagnosticBundleResult, build_diagnostic_bundle_zip,
+};
+use podecho_core::k8s::discovery::{
+    ApiResourceDescriptor, DiscoverySnapshot, discover_api_resources as core_discover_api_resources,
+};
+use podecho_core::k8s::dynamic::{
+    DynamicResourceListResult, describe_dynamic_resource as core_describe_dynamic_resource,
+    get_dynamic_resource_yaml as core_get_dynamic_resource_yaml,
+    list_dynamic_resources as core_list_dynamic_resources,
+};
 use podecho_core::k8s::inspect::{
     InspectResourceKind, ResourceDescribeResult, ResourceYamlResult,
     describe_resource as core_describe_resource, get_resource_yaml as core_get_resource_yaml,
+};
+use podecho_core::k8s::metrics::{
+    MetricsResult, NodeMetricItem, PodMetricItem, fetch_node_metrics, fetch_pod_metrics,
 };
 use podecho_core::k8s::network::{
     NamespaceNetworkTopology, fetch_namespace_network_topology,
@@ -25,15 +39,24 @@ use podecho_core::k8s::rollout::{
     check_pod_delete_permission as core_check_pod_delete_permission,
     delete_pod_for_restart as core_delete_pod_for_restart,
 };
+use podecho_core::k8s::search::{
+    ClusterSearchItem, ConnectedClusterInfo, GlobalSearchResult, SearchScope,
+    filter_and_rank_search_items, warm_cluster_search_index,
+};
+use podecho_core::k8s::session::{ClusterSession, ClusterSessionPool};
 use podecho_core::k8s::terminal::{TerminalEvent, TerminalManager, TerminalStartRequest};
+use podecho_core::k8s::watcher::{
+    DynamicWatchEvent, ResourceWatchEvent, ResourceWatchManager,
+};
 use podecho_core::kubectl::error::KubectlError;
 use podecho_core::logging::coordinator::LogStreamManager;
 use podecho_core::provider::{ClusterProvider, KubectlProvider};
 use podecho_core::state::{
     AppPreferences, default_preferences_path, load_preferences, save_preferences,
 };
-use tauri::State;
+use tauri::{State, WebviewWindow};
 use tauri::ipc::Channel;
+use tauri_plugin_dialog::DialogExt;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
@@ -46,6 +69,8 @@ pub struct AppState {
     pub rollout_tracker: Arc<RolloutTracker>,
     pub port_forward_manager: Arc<PortForwardManager>,
     pub terminal_manager: Arc<TerminalManager>,
+    pub session_pool: Arc<ClusterSessionPool>,
+    pub watch_manager: Arc<ResourceWatchManager>,
 }
 
 impl AppState {
@@ -63,7 +88,34 @@ impl AppState {
             rollout_tracker: Arc::new(RolloutTracker::new()),
             port_forward_manager: Arc::new(PortForwardManager::new()),
             terminal_manager: Arc::new(TerminalManager::new()),
+            session_pool: Arc::new(ClusterSessionPool::new()),
+            watch_manager: Arc::new(ResourceWatchManager::new()),
         }
+    }
+
+    pub(crate) async fn session_for_source(
+        &self,
+        source_id: Option<u64>,
+        context: &str,
+    ) -> Result<Arc<ClusterSession>, KubectlError> {
+        let _guard = self.source_guard(source_id).await?;
+        let (sid, cluster_name, path) = {
+            let prefs = self.prefs.lock().await;
+            let sid = source_id.ok_or_else(|| KubectlError::CommandFailed {
+                exit_code: None,
+                detail: "尚未选择集群配置".into(),
+            })?;
+            let profile = prefs
+                .active_profile()
+                .ok_or_else(|| KubectlError::CommandFailed {
+                    exit_code: None,
+                    detail: "找不到当前激活的集群配置".into(),
+                })?;
+            (sid, profile.name.clone(), PathBuf::from(&profile.path))
+        };
+        self.session_pool
+            .get_or_connect(sid, &cluster_name, &path, context)
+            .await
     }
 
     async fn provider(&self) -> KubectlProvider {
@@ -901,6 +953,328 @@ async fn run_clipboard_cmd(program: &str, args: &[&str], text: &str) -> Result<(
         return Err(format!("{program} 执行失败: {err}"));
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn start_namespace_watch(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    namespace: String,
+    on_event: Channel<ResourceWatchEvent>,
+) -> Result<(), KubectlError> {
+    let session = state.session_for_source(source_id, &context).await?;
+    state
+        .watch_manager
+        .start_namespace_watch(session, namespace, move |ev| {
+            let _ = on_event.send(ev);
+        })
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop_namespace_watch(state: State<'_, AppState>) -> Result<(), String> {
+    state.watch_manager.stop_namespace_watch().await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_dynamic_watch(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    descriptor: ApiResourceDescriptor,
+    namespace: Option<String>,
+    on_event: Channel<DynamicWatchEvent>,
+) -> Result<(), KubectlError> {
+    let session = state.session_for_source(source_id, &context).await?;
+    state
+        .watch_manager
+        .start_dynamic_watch(session, descriptor, namespace, move |ev| {
+            let _ = on_event.send(ev);
+        })
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop_dynamic_watch(state: State<'_, AppState>) -> Result<(), String> {
+    state.watch_manager.stop_dynamic_watch().await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn discover_api_resources(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    force_refresh: Option<bool>,
+) -> Result<DiscoverySnapshot, KubectlError> {
+    let session = state.session_for_source(source_id, &context).await?;
+    if !force_refresh.unwrap_or(false)
+        && let Some(cached) = session.discovery.read().await.as_ref()
+    {
+        return Ok(cached.clone());
+    }
+    let snapshot = core_discover_api_resources(&session.client).await?;
+    *session.discovery.write().await = Some(snapshot.clone());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn list_dynamic_resources(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    descriptor: ApiResourceDescriptor,
+    namespace: Option<String>,
+) -> Result<DynamicResourceListResult, KubectlError> {
+    let session = state.session_for_source(source_id, &context).await?;
+    let result = core_list_dynamic_resources(&session.client, &descriptor, namespace.as_deref()).await?;
+    {
+        let mut idx = session.search_index.write().await;
+        idx.upsert_dynamic_rows(
+            session.source_id,
+            &session.cluster_name,
+            &session.context,
+            descriptor.namespaced,
+            &result.rows,
+        );
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn get_dynamic_resource_yaml(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    descriptor: ApiResourceDescriptor,
+    namespace: Option<String>,
+    name: String,
+    reveal_secrets: Option<bool>,
+    hide_managed_fields: Option<bool>,
+) -> Result<ResourceYamlResult, KubectlError> {
+    let session = state.session_for_source(source_id, &context).await?;
+    core_get_dynamic_resource_yaml(
+        &session.client,
+        &descriptor,
+        namespace.as_deref(),
+        &name,
+        reveal_secrets.unwrap_or(false),
+        hide_managed_fields.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn describe_dynamic_resource(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    namespace: Option<String>,
+    plural: String,
+    group: String,
+    name: String,
+) -> Result<ResourceDescribeResult, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
+    let options = state.kubectl_options().await;
+    core_describe_dynamic_resource(
+        &options,
+        &context,
+        namespace.as_deref(),
+        &plural,
+        &group,
+        &name,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_pod_metrics(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    namespace: Option<String>,
+) -> Result<MetricsResult<PodMetricItem>, KubectlError> {
+    let session = state.session_for_source(source_id, &context).await?;
+    Ok(fetch_pod_metrics(&session.client, namespace.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn get_node_metrics(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+) -> Result<MetricsResult<NodeMetricItem>, KubectlError> {
+    let session = state.session_for_source(source_id, &context).await?;
+    Ok(fetch_node_metrics(&session.client).await)
+}
+
+#[tauri::command]
+pub async fn search_global_resources(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    context: String,
+    namespace: Option<String>,
+    scope: SearchScope,
+    query: String,
+    limit: Option<usize>,
+) -> Result<GlobalSearchResult, KubectlError> {
+    let active_session = state.session_for_source(source_id, &context).await?;
+    let max_items = limit.unwrap_or(60).clamp(10, 200);
+    let mut warnings = Vec::new();
+
+    // 当切换到全集群搜索时，若超过 30 秒未预热则拉取全命名空间索引
+    if matches!(scope, SearchScope::CurrentCluster) {
+        let needs_warm = active_session
+            .search_index
+            .read()
+            .await
+            .needs_cluster_warm(std::time::Duration::from_secs(30));
+        if needs_warm {
+            let items = warm_cluster_search_index(
+                &active_session.client,
+                active_session.source_id,
+                &active_session.cluster_name,
+                &active_session.context,
+            )
+            .await;
+            let mut idx = active_session.search_index.write().await;
+            for item in items {
+                idx.upsert(item);
+            }
+            idx.mark_cluster_warmed();
+        }
+    }
+
+    let sessions = state.session_pool.connected_sessions().await;
+    let mut connected_clusters = Vec::with_capacity(sessions.len());
+    let mut candidates: Vec<ClusterSearchItem> = Vec::new();
+
+    for sess in &sessions {
+        let idx = sess.search_index.read().await;
+        let is_active = Some(sess.source_id) == source_id;
+        connected_clusters.push(ConnectedClusterInfo {
+            source_id: sess.source_id,
+            cluster_name: sess.cluster_name.clone(),
+            context: sess.context.clone(),
+            indexed_count: idx.len(),
+            is_active,
+        });
+
+        match scope {
+            SearchScope::CurrentNamespace => {
+                if is_active {
+                    let ns_filter = namespace.as_deref().unwrap_or("");
+                    for item in idx.snapshot_items() {
+                        if !item.namespaced || item.namespace == ns_filter {
+                            candidates.push(item);
+                        }
+                    }
+                }
+            }
+            SearchScope::CurrentCluster => {
+                if is_active {
+                    candidates.extend(idx.snapshot_items());
+                }
+            }
+            SearchScope::ConnectedClusters => {
+                candidates.extend(idx.snapshot_items());
+            }
+        }
+    }
+
+    if matches!(scope, SearchScope::ConnectedClusters) && connected_clusters.len() <= 1 {
+        warnings.push("当前仅有 1 个已连接集群，切换到其他集群浏览后将自动加入跨集群搜索缓存".into());
+    }
+
+    let items = filter_and_rank_search_items(candidates, &query, max_items);
+    Ok(GlobalSearchResult {
+        items,
+        connected_clusters,
+        warnings,
+    })
+}
+
+#[tauri::command]
+pub async fn list_connected_sessions(
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+) -> Result<Vec<ConnectedClusterInfo>, String> {
+    let sessions = state.session_pool.connected_sessions().await;
+    let mut out = Vec::with_capacity(sessions.len());
+    for sess in sessions {
+        let idx = sess.search_index.read().await;
+        out.push(ConnectedClusterInfo {
+            source_id: sess.source_id,
+            cluster_name: sess.cluster_name.clone(),
+            context: sess.context.clone(),
+            indexed_count: idx.len(),
+            is_active: Some(sess.source_id) == source_id,
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn disconnect_cluster_session(
+    state: State<'_, AppState>,
+    target_source_id: u64,
+) -> Result<(), String> {
+    state.watch_manager.stop_source(target_source_id).await;
+    state.session_pool.evict_source(target_source_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn export_diagnostic_bundle(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    source_id: Option<u64>,
+    request: DiagnosticBundleRequest,
+) -> Result<Option<DiagnosticBundleResult>, KubectlError> {
+    let _source = state.source_guard(source_id).await?;
+    let options = state.kubectl_options().await;
+    let session = match source_id {
+        Some(sid) => state.session_pool.get_existing(sid).await,
+        None => None,
+    };
+
+    let default_name = format!(
+        "podecho-diag-{}-{}.zip",
+        request.namespace,
+        request.target_name.replace('/', "-")
+    );
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_file_name(&default_name)
+        .add_filter("ZIP 压缩包", &["zip"])
+        .save_file(move |file| {
+            let _ = send.send(file);
+        });
+
+    let Some(file_path) = receive.await.map_err(|_| KubectlError::CommandFailed {
+        exit_code: None,
+        detail: "无法打开诊断包保存对话框".into(),
+    })?
+    else {
+        return Ok(None);
+    };
+
+    let path = file_path.into_path().map_err(|e| KubectlError::CommandFailed {
+        exit_code: None,
+        detail: format!("无效的保存路径：{e}"),
+    })?;
+
+    let result =
+        build_diagnostic_bundle_zip(&path, &options, session.as_deref(), &request).await?;
+    Ok(Some(result))
 }
 
 pub(crate) fn check_writable_policy(prefs: &AppPreferences, action: &str) -> Result<(), KubectlError> {

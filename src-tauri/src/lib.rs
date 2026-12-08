@@ -76,6 +76,20 @@ pub fn run() {
             commands::toggle_pinned_target,
             commands::list_services,
             commands::list_network_topology,
+            commands::start_namespace_watch,
+            commands::stop_namespace_watch,
+            commands::start_dynamic_watch,
+            commands::stop_dynamic_watch,
+            commands::discover_api_resources,
+            commands::list_dynamic_resources,
+            commands::get_dynamic_resource_yaml,
+            commands::describe_dynamic_resource,
+            commands::get_pod_metrics,
+            commands::get_node_metrics,
+            commands::search_global_resources,
+            commands::list_connected_sessions,
+            commands::disconnect_cluster_session,
+            commands::export_diagnostic_bundle,
             commands::probe_local_port,
             commands::list_port_forwards,
             commands::start_port_forward,
@@ -98,7 +112,9 @@ pub fn run() {
             let tracker = state.rollout_tracker.clone();
             let pf_manager = state.port_forward_manager.clone();
             let term_manager = state.terminal_manager.clone();
+            let watch_manager = state.watch_manager.clone();
             tauri::async_runtime::block_on(async move {
+                watch_manager.stop_all().await;
                 term_manager.stop_all().await;
                 pf_manager.stop_all().await;
                 tracker.stop().await;

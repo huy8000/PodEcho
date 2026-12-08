@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { ArrowLeft, ChevronRight, PanelLeftOpen, RefreshCw, Star } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ArrowLeft, ChevronRight, FileArchive, PanelLeftOpen, RefreshCw, Star } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import type { WorkloadItem } from "../../types/k8s";
@@ -8,6 +8,7 @@ import { RuntimeConfigTab } from "../Inspector/RuntimeConfigTab";
 import { ContextWindowDialog } from "../LogViewer/ContextWindowDialog";
 import { ServicesView } from "../Overview/ServicesView";
 import { ContainerTerminalTab } from "./ContainerTerminalTab";
+import { DiagnosticExportDialog } from "./DiagnosticExportDialog";
 import { LogStreamView } from "./LogStreamView";
 import { WorkbenchEventsTab } from "./WorkbenchEventsTab";
 import { WorkbenchInspectTab } from "./WorkbenchInspectTab";
@@ -90,6 +91,7 @@ export function ServiceWorkbench() {
       ) ?? null,
     [preferences],
   );
+  const [diagOpen, setDiagOpen] = useState(false);
 
   const isPinned = pinnedTargets.some(
     (p) =>
@@ -232,28 +234,48 @@ export function ServiceWorkbench() {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            void refreshResources().then(() => {
-              if (useAppStore.getState().workbenchTab !== "logs") {
-                void loadTargetEvents();
-              }
-            });
-          }}
-          disabled={isRefreshing}
-          className="flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-          title={t("services.refreshTooltip")}
-        >
-          <RefreshCw
-            className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`}
-          />
-          <span>{t("common.refresh")}</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDiagOpen(true)}
+            className="flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <FileArchive className="h-3 w-3" />
+            <span>{t("diag.button")}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void refreshResources().then(() => {
+                if (useAppStore.getState().workbenchTab !== "logs") {
+                  void loadTargetEvents();
+                }
+              });
+            }}
+            disabled={isRefreshing}
+            className="flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)] px-2.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            title={t("services.refreshTooltip")}
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`}
+            />
+            <span>{t("common.refresh")}</span>
+          </button>
+        </div>
       </header>
 
       <RolloutStatusBanner />
       <ContextWindowDialog />
+      <DiagnosticExportDialog
+        open={diagOpen}
+        onClose={() => setDiagOpen(false)}
+        context={selectedContext}
+        namespace={selectedNamespace}
+        targetKind={selectedTarget.kind}
+        targetName={selectedTarget.name}
+        podNames={selectedTarget.pods.map((p) => p.name)}
+      />
 
       {/* 详情与子视图画布 */}
       {workbenchTab === "overview" ? (

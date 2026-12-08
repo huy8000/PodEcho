@@ -9,7 +9,10 @@ import {
   checkPodDeletePermission,
   copyLogSelection,
   copyPlainText,
+  discoverApiResources,
   getLogContextWindow,
+  getNodeMetrics,
+  getPodMetrics,
   getPreferences,
   listContexts,
   listNamespaces,
@@ -25,8 +28,11 @@ import {
   setActiveKubeconfigSource,
   setKubectlPath,
   startLogStream,
+  startNamespaceWatch,
   startPortForward,
+  stopDynamicWatch,
   stopLogStream as stopBackendLogStream,
+  stopNamespaceWatch,
   stopPortForward,
   togglePinnedTarget,
   triggerDeploymentRolloutRestart,
@@ -35,7 +41,9 @@ import {
   ALL_CONTAINERS_SCOPE,
   ALL_PODS_SCOPE,
   type AppPreferences,
+  type ClusterSearchItem,
   type ContextWindowResult,
+  type DiscoverySnapshot,
   type EnvironmentStatus,
   type K8sEventItem,
   type K8sServiceItem,
@@ -49,11 +57,14 @@ import {
   type LogStreamEvent,
   type LogTab,
   type LogTimeRange,
+  type MetricsResult,
   type NamespaceNetworkTopology,
   type NamespaceResourcesSnapshot,
   type NavSection,
+  type NodeMetricItem,
   type PinnedTarget,
   type PodItem,
+  type PodMetricItem,
   type PortForwardEntry,
   type PortForwardPrefill,
   type PortForwardRequest,
@@ -62,12 +73,14 @@ import {
   type RolloutProgressEvent,
   type SelectedTarget,
   type StreamStatus,
+  type WatchState,
   type WorkbenchTab,
   type WorkloadKind,
 } from "../types/k8s";
 
 const MAX_CLIENT_LINES = 50_000;
 let resourceRequest = 0;
+let watchRequest = 0;
 let scopeSelection = 0;
 let sourceRevision = 0;
 let initializationRequest = 0;
@@ -312,6 +325,22 @@ interface AppStoreState {
   inspectTarget: { kind: string; name: string } | null;
   terminalTarget: { podName: string; containerName: string } | null;
 
+  // v1.3: Watch 实时同步、API Discovery、通用资源与 Metrics
+  namespaceWatchState: WatchState | "idle";
+  namespaceWatchMessage: string | null;
+  podMetrics: MetricsResult<PodMetricItem> | null;
+  nodeMetrics: MetricsResult<NodeMetricItem> | null;
+  discovery: DiscoverySnapshot | null;
+  loadingDiscovery: boolean;
+  discoveryError: KubectlError | null;
+  selectedResourceId: string | null;
+  pendingResourceDetail: {
+    descriptorId: string;
+    namespace: string;
+    name: string;
+  } | null;
+  pendingNetworkServiceName: string | null;
+
   // 统一重启弹窗状态（支持滚动重启与直接重启 Pod）
   restartPermission: RestartPermissionStatus | null;
   checkingRestartPermission: boolean;
@@ -346,7 +375,7 @@ interface AppStoreState {
     preferences: AppPreferences,
     currentScrollTop?: number,
     options?: { openWorkspace?: boolean; changedSourceId?: number },
-  ) => void;
+  ) => Promise<void>;
   switchKubeconfig: (id: number, currentScrollTop?: number) => Promise<void>;
   updateKubectlPath: (path: string | null) => Promise<void>;
   selectContext: (contextName: string, preferredNamespace?: string) => Promise<void>;
@@ -388,6 +417,14 @@ interface AppStoreState {
     containerName?: string,
   ) => Promise<void>;
   setLogTimeRange: (range: LogTimeRange, customIso?: string | null) => Promise<void>;
+  startNamespaceWatchSession: (context: string, namespace: string) => Promise<void>;
+  loadPodMetrics: (context?: string, namespace?: string) => Promise<void>;
+  loadNodeMetrics: (context?: string) => Promise<void>;
+  loadDiscovery: (forceRefresh?: boolean) => Promise<void>;
+  setSelectedResourceId: (id: string | null) => void;
+  clearPendingResourceDetail: () => void;
+  clearPendingNetworkServiceName: () => void;
+  openGlobalSearchItem: (item: ClusterSearchItem) => Promise<void>;
   openInspectFor: (kind: string, name: string) => void;
   openTerminalFor: (podName: string, containerName: string) => void;
   loadNetworkTopology: () => Promise<void>;
@@ -560,6 +597,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   inspectTarget: null,
   terminalTarget: null,
 
+  namespaceWatchState: "idle",
+  namespaceWatchMessage: null,
+  podMetrics: null,
+  nodeMetrics: null,
+  discovery: null,
+  loadingDiscovery: false,
+  discoveryError: null,
+  selectedResourceId: null,
+  pendingResourceDetail: null,
+  pendingNetworkServiceName: null,
+
   restartPermission: null,
   checkingRestartPermission: false,
   pendingRestart: null,
@@ -696,12 +744,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     sourceRevision++;
     scopeSelection++;
     resourceRequest++;
+    watchRequest++;
     logRequest++;
     void cancelRolloutTracking().catch(() => {});
+    void stopNamespaceWatch().catch(() => {});
+    void stopDynamicWatch().catch(() => {});
     void stopLogStream().catch(() => {});
     set({
       appScreen: "home",
       connectionWorkspaces: workspaces,
+      namespaceWatchState: "idle",
+      namespaceWatchMessage: null,
       streamStatus: "stopped",
       rolloutProgress: null,
       rolloutTriggerError: null,
@@ -719,7 +772,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ switchingKubeconfig: { id } });
     try {
       const preferences = await activateKubeconfig(id);
-      get().applyKubeconfigPreferences(preferences, currentScrollTop);
+      await get().applyKubeconfigPreferences(preferences, currentScrollTop);
     } finally {
       set({ switchingKubeconfig: null });
     }
@@ -744,8 +797,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       sourceRevision++;
       scopeSelection++;
       resourceRequest++;
+      watchRequest++;
       logRequest++;
       void cancelRolloutTracking().catch(() => {});
+      void stopNamespaceWatch().catch(() => {});
+      void stopDynamicWatch().catch(() => {});
       void stopLogStream().catch(() => {});
       setActiveKubeconfigSource(null);
       set({
@@ -757,6 +813,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         contexts: [],
         namespaces: [],
         resources: null,
+        discovery: null,
+        loadingDiscovery: false,
+        discoveryError: null,
+        nodeMetrics: null,
+        podMetrics: null,
+        namespaceWatchState: "idle",
+        namespaceWatchMessage: null,
+        selectedResourceId: null,
+        pendingResourceDetail: null,
+        pendingNetworkServiceName: null,
         tabs: [],
         activeTabId: null,
         activeStreamKey: null,
@@ -770,7 +836,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         loadingResources: false,
         connectionError: null,
       });
-      return;
+      return Promise.resolve();
     }
     if (state.appScreen === "home" && !openWorkspace) {
       setActiveKubeconfigSource(activeId);
@@ -779,11 +845,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         pinnedTargets: preferences.pinnedTargets,
         connectionWorkspaces: workspaces,
       });
-      return;
+      return Promise.resolve();
     }
     if (currentId === activeId && !openWorkspace && activeId !== changedSourceId) {
       set({ preferences, connectionWorkspaces: workspaces });
-      return;
+      return Promise.resolve();
     }
     if (
       currentId !== null &&
@@ -804,7 +870,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     sourceRevision++;
     scopeSelection++;
     resourceRequest++;
+    watchRequest++;
     logRequest++;
+    void stopNamespaceWatch().catch(() => {});
+    void stopDynamicWatch().catch(() => {});
     setActiveKubeconfigSource(activeId);
     set({
       appScreen: "workspace",
@@ -848,6 +917,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       logSinceCustom: null,
       inspectTarget: null,
       terminalTarget: null,
+      discovery: null,
+      loadingDiscovery: false,
+      discoveryError: null,
+      nodeMetrics: null,
+      podMetrics: null,
+      namespaceWatchState: "idle",
+      namespaceWatchMessage: null,
+      selectedResourceId: null,
+      pendingResourceDetail: null,
+      pendingNetworkServiceName: null,
       restartPermission: null,
       checkingRestartPermission: false,
       pendingRestart: null,
@@ -856,7 +935,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       forceShowLogSource: false,
       copyToast: null,
     });
-    void get().initialize(preferences);
+    return get().initialize(preferences);
   },
 
   updateKubectlPath: async (path) => {
@@ -875,7 +954,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   selectContext: async (contextName, preferredNamespace) => {
     const selection = ++scopeSelection;
     resourceRequest++;
-    const stopping = Promise.all([cancelRolloutTracking().catch(() => {}), stopLogStream()]);
+    watchRequest++;
+    const stopping = Promise.all([
+      cancelRolloutTracking().catch(() => {}),
+      stopNamespaceWatch().catch(() => {}),
+      stopDynamicWatch().catch(() => {}),
+      stopLogStream(),
+    ]);
     const curNav = get().activeNav;
     const nextNav = curNav === "session" ? "services" : curNav;
     set({
@@ -888,6 +973,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       networkError: null,
       inspectTarget: null,
       terminalTarget: null,
+      discovery: null,
+      loadingDiscovery: false,
+      discoveryError: null,
+      nodeMetrics: null,
+      podMetrics: null,
+      namespaceWatchState: "idle",
+      namespaceWatchMessage: null,
+      selectedResourceId: null,
+      pendingResourceDetail: null,
+      pendingNetworkServiceName: null,
       selectedTarget: null,
       activeTabId: null,
       tabs: saveCurrentTabIntoList(get()),
@@ -948,12 +1043,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const selection = ++scopeSelection;
     resourceRequest++;
-    const stopping = Promise.all([cancelRolloutTracking().catch(() => {}), stopLogStream()]);
+    watchRequest++;
+    const stopping = Promise.all([
+      cancelRolloutTracking().catch(() => {}),
+      stopNamespaceWatch().catch(() => {}),
+      stopLogStream(),
+    ]);
     const curNav = get().activeNav;
     const nextNav = curNav === "session" ? "services" : curNav;
     set({
       selectedNamespace: namespace,
       resources: null,
+      podMetrics: null,
+      namespaceWatchState: "connecting",
+      namespaceWatchMessage: null,
       selectedTarget: null,
       servicesState: null,
       networkTopology: null,
@@ -999,6 +1102,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     await get().refreshResources();
+    if (selection === scopeSelection) {
+      void get().startNamespaceWatchSession(context, namespace);
+      void get().loadPodMetrics(context, namespace);
+    }
     if (get().activeNav === "port_forwards") {
       void get().loadServices();
     }
@@ -1044,6 +1151,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : tab)
           : tabs,
       });
+      if (get().podMetrics?.availability === "available") {
+        void get().loadPodMetrics(selectedContext, selectedNamespace);
+      }
     } catch (err) {
       if (current()) {
         set({ loadingResources: false, connectionError: asKubectlError(err) });
@@ -2052,6 +2162,207 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   openForwardInBrowser: async (port) => {
     await openLocalForwardUrl(port);
+  },
+
+  startNamespaceWatchSession: async (context, namespace) => {
+    if (!context || !namespace) return;
+    const req = ++watchRequest;
+    set({ namespaceWatchState: "connecting", namespaceWatchMessage: null });
+    try {
+      await startNamespaceWatch(context, namespace, (event) => {
+        if (
+          req !== watchRequest ||
+          !matchesScope(get(), context, namespace)
+        ) {
+          return;
+        }
+        const nextState: Partial<AppStoreState> = {
+          namespaceWatchState: event.state,
+          namespaceWatchMessage: event.message,
+        };
+        if (event.snapshot) {
+          const { selectedTarget, activeTabId, tabs } = get();
+          const nextTarget = selectedTarget
+            ? updateTargetFromResources(selectedTarget, event.snapshot)
+            : null;
+          nextState.resources = event.snapshot;
+          nextState.loadingResources = false;
+          nextState.connectionError = null;
+          nextState.selectedTarget = nextTarget;
+          if (nextTarget && nextTarget !== selectedTarget) {
+            nextState.tabs = tabs.map((tab) =>
+              tab.id === activeTabId ? { ...tab, selectedTarget: nextTarget } : tab,
+            );
+          }
+        }
+        set(nextState);
+      });
+    } catch (err) {
+      if (req === watchRequest && matchesScope(get(), context, namespace)) {
+        const kerr = asKubectlError(err);
+        set({
+          namespaceWatchState: "error",
+          namespaceWatchMessage:
+            kerr.kind === "command_failed" ? kerr.detail : kerr.kind,
+        });
+      }
+    }
+  },
+
+  loadPodMetrics: async (ctxArg, nsArg) => {
+    const context = ctxArg ?? get().selectedContext;
+    const namespace = nsArg ?? get().selectedNamespace;
+    if (!context || !namespace) return;
+    try {
+      const res = await getPodMetrics(context, namespace);
+      if (matchesScope(get(), context, namespace)) {
+        set({ podMetrics: res });
+      }
+    } catch {
+      // Metrics 失败绝不阻塞业务视图
+    }
+  },
+
+  loadNodeMetrics: async (ctxArg) => {
+    const context = ctxArg ?? get().selectedContext;
+    if (!context) return;
+    try {
+      const res = await getNodeMetrics(context);
+      if (get().selectedContext === context) {
+        set({ nodeMetrics: res });
+      }
+    } catch {
+      // Metrics 失败绝不阻塞业务视图
+    }
+  },
+
+  loadDiscovery: async (forceRefresh = false) => {
+    const context = get().selectedContext;
+    if (!context) return;
+    set({ loadingDiscovery: true, discoveryError: null });
+    try {
+      const snapshot = await discoverApiResources(context, forceRefresh);
+      if (get().selectedContext === context) {
+        set({ discovery: snapshot, loadingDiscovery: false });
+      }
+    } catch (err) {
+      if (get().selectedContext === context) {
+        set({
+          loadingDiscovery: false,
+          discoveryError: asKubectlError(err),
+        });
+      }
+    }
+  },
+
+  setSelectedResourceId: (id) => set({ selectedResourceId: id }),
+  clearPendingResourceDetail: () => set({ pendingResourceDetail: null }),
+  clearPendingNetworkServiceName: () => set({ pendingNetworkServiceName: null }),
+
+  openGlobalSearchItem: async (item) => {
+    set({ commandPaletteOpen: false });
+    const currentSourceId = get().preferences?.activeKubeconfigId;
+    if (item.sourceId && item.sourceId !== currentSourceId) {
+      await get().switchKubeconfig(item.sourceId);
+    }
+    if (item.context && item.context !== get().selectedContext) {
+      await get().selectContext(
+        item.context,
+        item.namespaced && item.namespace ? item.namespace : undefined,
+      );
+    } else if (
+      item.namespaced &&
+      item.namespace &&
+      item.namespace !== get().selectedNamespace
+    ) {
+      await get().selectNamespace(item.namespace);
+    }
+
+    if (
+      item.kind === "Deployment" ||
+      item.kind === "StatefulSet" ||
+      item.kind === "Job" ||
+      item.kind === "Pod"
+    ) {
+      const res = get().resources;
+      if (res) {
+        if (item.kind === "Deployment" && res.deployments.status === "loaded") {
+          const found = res.deployments.data.find((d) => d.name === item.name);
+          if (found) {
+            await get().openTargetLogs({ ...found, initialTab: "overview" });
+            return;
+          }
+        } else if (
+          item.kind === "StatefulSet" &&
+          res.statefulsets.status === "loaded"
+        ) {
+          const found = res.statefulsets.data.find((d) => d.name === item.name);
+          if (found) {
+            await get().openTargetLogs({ ...found, initialTab: "overview" });
+            return;
+          }
+        } else if (item.kind === "Job" && res.jobs.status === "loaded") {
+          const found = res.jobs.data.find((d) => d.name === item.name);
+          if (found) {
+            await get().openTargetLogs({ ...found, initialTab: "overview" });
+            return;
+          }
+        } else if (item.kind === "Pod") {
+          const allWorkloads = [
+            ...(res.deployments.status === "loaded" ? res.deployments.data : []),
+            ...(res.statefulsets.status === "loaded" ? res.statefulsets.data : []),
+            ...(res.jobs.status === "loaded" ? res.jobs.data : []),
+          ];
+          const owner = allWorkloads.find((w) =>
+            w.pods.some((p) => p.name === item.name),
+          );
+          if (owner) {
+            await get().openTargetLogs({
+              ...owner,
+              podName: item.name,
+              initialTab: "overview",
+            });
+            return;
+          }
+          const standalone = res.standalonePods.find((p) => p.name === item.name);
+          if (standalone) {
+            await get().openTargetLogs({
+              uid: standalone.uid,
+              kind: "Pod",
+              name: standalone.name,
+              pods: [standalone],
+              relatedUids: [standalone.uid],
+              desiredReplicas: 1,
+              readyReplicas:
+                standalone.readyContainers >= standalone.totalContainers ? 1 : 0,
+              podName: standalone.name,
+              initialTab: "overview",
+            });
+            return;
+          }
+        }
+      }
+      get().navigateTo("services");
+      return;
+    }
+
+    if (item.kind === "Service" && item.group === "") {
+      set({ pendingNetworkServiceName: item.name });
+      get().navigateTo("network");
+      return;
+    }
+
+    const groupPart = item.group ? item.group : "core";
+    const descriptorId = `${groupPart}/${item.version || "v1"}/${item.plural}`;
+    set({
+      selectedResourceId: descriptorId,
+      pendingResourceDetail: {
+        descriptorId,
+        namespace: item.namespace,
+        name: item.name,
+      },
+    });
+    get().navigateTo("resources");
   },
 
   openRestartDialog: (params) => {

@@ -76,8 +76,10 @@ export function NetworkTopologyView() {
     networkError,
     sidebarCollapsed,
     preferences,
+    pendingNetworkServiceName,
     toggleSidebar,
     loadNetworkTopology,
+    clearPendingNetworkServiceName,
     openTargetLogs,
     openPortForwardForTarget,
     copyTextToClipboard,
@@ -112,6 +114,13 @@ export function NetworkTopologyView() {
   useEffect(() => {
     setSelectedServiceName(null);
   }, [selectedContext, selectedNamespace]);
+
+  useEffect(() => {
+    if (pendingNetworkServiceName) {
+      setSelectedServiceName(pendingNetworkServiceName);
+      clearPendingNetworkServiceName();
+    }
+  }, [pendingNetworkServiceName, clearPendingNetworkServiceName]);
 
   useEffect(() => {
     if (!inspectModal && !selectedServiceName) return;

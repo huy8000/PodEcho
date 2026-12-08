@@ -7,6 +7,7 @@ import { EnvBanner } from "./components/EnvBanner/EnvBanner";
 import { RestartConfirmDialog } from "./components/Inspector/RestartConfirmDialog";
 import { NetworkTopologyView } from "./components/Overview/NetworkTopologyView";
 import { PortForwardsView } from "./components/Overview/PortForwardsView";
+import { ResourcesView } from "./components/Overview/ResourcesView";
 import { ServicesView } from "./components/Overview/ServicesView";
 import { SettingsDialog } from "./components/Settings/SettingsDialog";
 import { Sidebar } from "./components/Sidebar/Sidebar";
@@ -216,6 +217,7 @@ export function App() {
             <>
               {activeNav === "services" && <ServicesView key={preferences?.activeKubeconfigId ?? "none"} />}
               {activeNav === "network" && <NetworkTopologyView />}
+              {activeNav === "resources" && <ResourcesView />}
               {activeNav === "port_forwards" && <PortForwardsView />}
               {activeNav === "session" && <ServiceWorkbench />}
               <CommandPalette />

@@ -10,6 +10,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { ReleaseNotesMarkdown } from "./ReleaseNotesMarkdown";
 import { useI18n } from "../../i18n";
 import {
   getUpdateErrorMessageKey,
@@ -92,7 +93,7 @@ export function UpdateDialog() {
       }}
       onClose={closeDialog}
       onPointerDown={handlePointerDown}
-      className="w-[480px] max-w-[92vw] overflow-hidden outline-none"
+      className="w-[520px] max-w-[92vw] overflow-hidden outline-none"
     >
       <div className="bg-[var(--bg-surface)] p-5 text-[var(--text-primary)]">
         {/* Header */}
@@ -176,8 +177,12 @@ export function UpdateDialog() {
                     {t("update.btn.manualDownload")}
                   </button>
                 </div>
-                <div className="scroller max-h-48 overflow-y-auto whitespace-pre-wrap rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-3 font-mono-log text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                  {updateInfo.body?.trim() || t("update.noReleaseNotes")}
+                <div className="scroller max-h-64 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-3.5 py-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {updateInfo.body?.trim() ? (
+                    <ReleaseNotesMarkdown content={updateInfo.body} />
+                  ) : (
+                    <span>{t("update.noReleaseNotes")}</span>
+                  )}
                 </div>
               </div>
             </>

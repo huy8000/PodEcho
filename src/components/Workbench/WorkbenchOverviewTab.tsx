@@ -6,6 +6,7 @@ import {
   Bell,
   CheckCircle2,
   Copy,
+  Cpu,
   FileCode2,
   History,
   Network,
@@ -17,7 +18,12 @@ import {
 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
-import type { WorkloadItem } from "../../types/k8s";
+import {
+  formatCpuMillicores,
+  formatMemoryBytes,
+  type PodMetricItem,
+  type WorkloadItem,
+} from "../../types/k8s";
 
 function shortDigest(imageId: string | null): string | null {
   if (!imageId) return null;
@@ -37,6 +43,7 @@ export function WorkbenchOverviewTab() {
     eventsState,
     networkTopology,
     loadingNetwork,
+    podMetrics,
     setWorkbenchTab,
     navigateTo,
     openTargetLogs,
@@ -99,6 +106,16 @@ export function WorkbenchOverviewTab() {
     }
     return null;
   }, [selectedTarget, resources]);
+
+  const podMetricMap = useMemo(() => {
+    const map = new Map<string, PodMetricItem>();
+    if (podMetrics?.availability === "available") {
+      for (const item of podMetrics.items) {
+        map.set(item.podName, item);
+      }
+    }
+    return map;
+  }, [podMetrics]);
 
   const firstRunningTerminalTarget = useMemo(() => {
     if (!selectedTarget) return null;
@@ -440,11 +457,21 @@ export function WorkbenchOverviewTab() {
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               {t("ov.podsAndContainers", { count: selectedTarget.pods.length })}
             </span>
+            {podMetrics && podMetrics.availability !== "available" && (
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {podMetrics.availability === "not_installed"
+                  ? t("metrics.notInstalled")
+                  : podMetrics.availability === "forbidden"
+                    ? t("metrics.forbidden")
+                    : t("metrics.error")}
+              </span>
+            )}
           </div>
 
           <div className="space-y-3">
             {selectedTarget.pods.map((pod) => {
               const podBad = pod.readyContainers < pod.totalContainers;
+              const podMetric = podMetricMap.get(pod.name);
               return (
                 <div
                   key={pod.uid}
@@ -465,6 +492,13 @@ export function WorkbenchOverviewTab() {
                       >
                         {pod.name}
                       </span>
+                      {podMetric && (
+                        <span className="inline-flex items-center gap-1 rounded bg-[var(--bg-window)] px-1.5 py-0.5 font-mono-log text-[10px] text-[var(--text-secondary)]">
+                          <Cpu className="h-2.5 w-2.5 text-[var(--text-accent)]" />
+                          {formatCpuMillicores(podMetric.cpuMillicores)} ·{" "}
+                          {formatMemoryBytes(podMetric.memoryBytes)}
+                        </span>
+                      )}
                       {pod.nodeName && (
                         <span className="hidden rounded bg-[var(--bg-window)] px-1.5 py-0.5 font-mono-log text-[10px] text-[var(--text-muted)] sm:inline-block">
                           {pod.nodeName}
