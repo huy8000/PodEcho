@@ -49,16 +49,22 @@ PodEcho 专注于日常开发与测试环境排障中最核心的工作流：
 
 ## 安装与使用
 
-### 使用前准备
-- 本机已安装 [`kubectl`](https://kubernetes.io/docs/tasks/tools/) 并可在命令行正常调用（也可以在应用内「设置 → 通用」中手动指定 `kubectl` 路径）。
-
 ### 下载安装
-前往 [GitHub Releases](https://github.com/huy8000/PodEcho/releases) 下载对应平台（macOS / Windows / Linux）的安装包。
+在 [GitHub Releases](https://github.com/huy8000/PodEcho/releases/latest) 的 Assets 中选择安装包。
+
+| 平台 | 下载 | 安装 |
+| --- | --- | --- |
+| macOS · Apple 芯片 | `*_aarch64.dmg` | 打开磁盘映像，将 PodEcho 拖入「应用程序」 |
+| macOS · Intel | `*_x64.dmg` | 打开磁盘映像，将 PodEcho 拖入「应用程序」 |
+| Windows · x64 | `*-setup.exe` | 双击并按向导安装。需要 Windows Installer 时选 `.msi` |
+| Linux · x64 | `.AppImage`、`.deb` 或 `.rpm` | AppImage 赋予执行权限后直接运行。Debian / Ubuntu 选 `.deb`，Fedora 等 RPM 系发行版选 `.rpm` |
 
 > **macOS 首次打开提示**：由于当前安装包尚未进行 Apple 开发者公证，首次打开若提示「已损坏」或「无法验证开发者」，可在终端运行以下命令后重新打开：
 > ```bash
 > xattr -cr /Applications/PodEcho.app
 > ```
+
+打开 PodEcho 后导入 kubeconfig 即可连接集群，无需安装 `kubectl`。如果 kubeconfig 使用 `exec` 获取凭据，请按集群要求安装相应的认证工具。
 
 ## 隐私与安全
 - **纯本地运行**：所有请求直接由本机发起，不上传任何配置或日志数据。

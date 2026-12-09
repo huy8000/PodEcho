@@ -88,32 +88,29 @@ jobs:
           releaseBody: |
             ## PodEcho ${{ github.ref_name }}
 
-            本次 `v1.3.2` **彻底移除对本地 `kubectl` 的强依赖**，全部核心能力切换为纯 Rust `kube-rs` 原生直连引擎，Windows / macOS / Linux 均支持零依赖开箱即用。
-
             ### ✨ 本次更新内容
 
-            #### 1. 彻底告别 `kubectl` 强依赖，全量切换纯 Rust `kube-rs` 原生直连
-            - **零前置依赖开箱即用**：移除启动时的 `kubectl` 缺失阻断页，安装打开即可直接导入并管理集群；设置页展示内置 `kube-rs` 原生直连引擎状态。
-            - **Kubeconfig 与连接管理原生化**：纯 Rust 实现 kubeconfig 解析、多文件合并、`~/` 与相对路径证书/密钥内联裁剪，以及 API Server 连接测试与版本探测。
-            - **核心能力全原生实现**：
-              - 实时日志流：支持 `--previous`、时间范围过滤、断线续传去重，并兼容非 UTF-8 字节输出。
-              - 交互式容器终端：基于 exec WebSocket，不再依赖本地 `kubectl` 与 ConPTY/PTY，自动设置 `TERM=xterm-256color`，支持窗口缩放与退出码解析。
-              - 端口转发：内置本地 TCP 代理，支持 Pod / Deployment / Service（含命名端口解析），Pod 消失精确提示，连接收尾防泄漏。
-              - 滚动重启、Pod 删除与权限探测：基于 `SelfSubjectAccessReview`、Strategic Patch 与原生轮询实现。
-              - 原生 Describe、网络拓扑与诊断包：Secret 严格脱敏（仅显示字节长度），动态资源 Describe 复用会话连接与 Discovery 缓存。
+            #### 1. 全新跨平台安装包视觉与元数据
+            - **macOS (`.dmg`)**：新增支持 Retina 双分辨率的自定义安装窗口背景图，并优化窗口尺寸与拖拽图标布局。
+            - **Windows (`.exe` / `.msi`)**：新增 NSIS 与 WiX 安装向导定制横幅、侧边栏及应用图标，支持英文与简体中文安装界面。
+            - 补全应用打包分类（`DeveloperTool`）及简介元数据。
 
-            #### 2. 稳定性与边界修复
-            - 修复长中文 Annotation / ConfigMap 在 Describe 截断时的 UTF-8 边界问题。
-            - 修复端口转发临时网络抖动误报 Pod 消失的问题。
-            - 清理用户可见错误文案中残留的 `kubectl` 提示，统一为 Kubernetes 原生语义。
+            #### 2. 安装指引与文档优化
+            - 更新中英文 README 下载安装说明，移除已废弃的本地 `kubectl` 前置依赖提示，并补充 `exec` 凭据插件使用说明。
+            - 优化 Release 页面的跨平台安装包对照表与中英文安装文档直达链接。
 
-            > 提示：若 kubeconfig 使用 AWS / GCP / Azure 等云厂商 `exec` 凭据插件，仅需确保对应云厂商 CLI 位于系统 `PATH`，仍无需安装 `kubectl`。
+            ### 📦 下载安装
 
-            ### 📦 安装包说明
-            - **macOS (Apple Silicon / Intel)**：`.dmg` / `.app.tar.gz`
-              - 首次打开若提示未公证，请在终端执行：`xattr -cr /Applications/PodEcho.app`
-            - **Windows (x64)**：`.msi` / `-setup.exe`
-            - **Linux (x64)**：`.AppImage` / `.deb` / `.rpm`
+            从下方 Assets 选择适合系统的安装包。
+
+            | 平台 | 下载 |
+            | --- | --- |
+            | macOS · Apple 芯片 | `*_aarch64.dmg` |
+            | macOS · Intel | `*_x64.dmg` |
+            | Windows · x64 | `*-setup.exe`，另提供 `.msi` |
+            | Linux · x64 | `.AppImage`，Debian / Ubuntu 选 `.deb`，Fedora 等选 `.rpm` |
+
+            [安装及首次打开说明](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/README.md#安装与使用) · [English](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/README_EN.md#installation--usage)
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

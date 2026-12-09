@@ -49,16 +49,22 @@ No cluster-side components required, and no local Docker or container runtime de
 
 ## Installation & Usage
 
-### Prerequisites
-- [`kubectl`](https://kubernetes.io/docs/tasks/tools/) installed locally and accessible in your `PATH` (or configured via **Settings → General**).
-
 ### Download
-Grab the latest installer for macOS, Windows, or Linux from [GitHub Releases](https://github.com/huy8000/PodEcho/releases).
+Choose a package under Assets in the [latest GitHub release](https://github.com/huy8000/PodEcho/releases/latest).
+
+| Platform | Download | Install |
+| --- | --- | --- |
+| macOS · Apple silicon | `*_aarch64.dmg` | Open the disk image and drag PodEcho to Applications |
+| macOS · Intel | `*_x64.dmg` | Open the disk image and drag PodEcho to Applications |
+| Windows · x64 | `*-setup.exe` | Open the installer and follow the prompts. A `.msi` is available for Windows Installer |
+| Linux · x64 | `.AppImage`, `.deb`, or `.rpm` | Make the AppImage executable and run it, use `.deb` on Debian or Ubuntu, or use `.rpm` on RPM-based distributions such as Fedora |
 
 > **macOS First-Launch Note**: Releases are not notarized with an Apple Developer certificate yet. If macOS reports the app as damaged or from an unidentified developer, run:
 > ```bash
 > xattr -cr /Applications/PodEcho.app
 > ```
+
+Open PodEcho and import a kubeconfig to connect. PodEcho connects directly without `kubectl`. If your kubeconfig uses an `exec` credential plugin, install the authentication tool required by your cluster.
 
 ## Privacy & Security
 - **Runs Locally**: All cluster connections are made directly from your machine; no configs or logs are ever uploaded.
