@@ -29,6 +29,7 @@ import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores/appStore";
 import {
   resolveLogFontStack,
+  resolveUiFontStack,
   useSettingsStore,
   type LanguageMode,
   type SettingsTab,
@@ -187,12 +188,30 @@ export function SettingsDialog() {
     }
   };
 
-  const fontOptions = useMemo(
+  const fontNames = useMemo(
     () =>
-      [...new Set(systemFonts?.map((name) => name.trim()).filter(Boolean))]
-        .sort((a, b) => a.localeCompare(b, locale))
-        .map((name) => ({ value: name, label: name })),
+      [...new Set(systemFonts?.map((name) => name.trim()).filter(Boolean))].sort(
+        (a, b) => a.localeCompare(b, locale),
+      ),
     [systemFonts, locale],
+  );
+  const uiFontOptions = useMemo(
+    () =>
+      fontNames.map((name) => ({
+        value: name,
+        label: name,
+        fontFamily: resolveUiFontStack(name),
+      })),
+    [fontNames],
+  );
+  const logFontOptions = useMemo(
+    () =>
+      fontNames.map((name) => ({
+        value: name,
+        label: name,
+        fontFamily: resolveLogFontStack("custom", name),
+      })),
+    [fontNames],
   );
   const fontStatus =
     systemFonts === undefined ? "loading" : systemFonts === null ? "error" : "ready";
@@ -358,10 +377,14 @@ export function SettingsDialog() {
 
                   <FontSetting
                     label={t("settings.uiFont")}
-                    defaultLabel={t("settings.font.interfaceDefault")}
+                    defaultOption={{
+                      value: "",
+                      label: t("settings.font.interfaceDefault"),
+                      fontFamily: resolveUiFontStack(""),
+                    }}
                     value={uiFontFamily}
                     onChange={setUiFontFamily}
-                    fontOptions={fontOptions}
+                    fontOptions={uiFontOptions}
                     fontStatus={fontStatus}
                     menuBoundary={settingsContentRef}
                   />
@@ -485,10 +508,14 @@ export function SettingsDialog() {
                 <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
                   <FontSetting
                     label={t("settings.logFont")}
-                    defaultLabel={t("settings.font.system")}
+                    defaultOption={{
+                      value: "",
+                      label: t("settings.font.system"),
+                      fontFamily: resolveLogFontStack("system", ""),
+                    }}
                     value={selectedLogFont}
                     onChange={setLogFontFamily}
-                    fontOptions={fontOptions}
+                    fontOptions={logFontOptions}
                     fontStatus={fontStatus}
                     menuBoundary={settingsContentRef}
                   />
@@ -1162,7 +1189,7 @@ export function SettingsDialog() {
 
 function FontSetting({
   label,
-  defaultLabel,
+  defaultOption,
   value,
   onChange,
   fontOptions,
@@ -1170,7 +1197,7 @@ function FontSetting({
   menuBoundary,
 }: {
   label: string;
-  defaultLabel: string;
+  defaultOption: SelectOption;
   value: string;
   onChange: (value: string) => void;
   fontOptions: SelectOption[];
@@ -1180,7 +1207,7 @@ function FontSetting({
   const { t } = useI18n();
   const missing =
     value !== "" && !fontOptions.some((option) => option.value === value);
-  const options: SelectOption[] = [{ value: "", label: defaultLabel }];
+  const options: SelectOption[] = [defaultOption];
   if (missing) options.push({ value, label: value, disabled: true });
   options.push(...fontOptions);
 

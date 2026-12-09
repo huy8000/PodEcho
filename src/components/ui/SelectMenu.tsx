@@ -12,6 +12,7 @@ import { Check, ChevronDown } from "lucide-react";
 export interface SelectOption {
   value: string;
   label: string;
+  fontFamily?: string;
   hint?: string;
   disabled?: boolean;
 }
@@ -273,7 +274,12 @@ export function SelectMenu({
                     : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
-                <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                <span
+                  className="min-w-0 flex-1 truncate"
+                  style={opt.fontFamily ? { fontFamily: opt.fontFamily } : undefined}
+                >
+                  {opt.label}
+                </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   {opt.hint && (
                     <span className="text-[10px] text-[var(--text-muted)]">

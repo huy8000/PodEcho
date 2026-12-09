@@ -155,10 +155,14 @@ function resolveFontStack(family: string, fallback: string): string {
   return name ? `"${name}", ${fallback}` : fallback;
 }
 
+export function resolveUiFontStack(family: string): string {
+  return resolveFontStack(family, "var(--system-interface-font-family)");
+}
+
 export function applyUiFontFamily(family: string) {
   document.documentElement.style.setProperty(
     "--interface-font-family",
-    resolveFontStack(family, "var(--system-interface-font-family)"),
+    resolveUiFontStack(family),
   );
 }
 
