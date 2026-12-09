@@ -12,9 +12,19 @@ permissions:
 jobs:
   preflight:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release-metadata.outputs.version }}
+      download-base: ${{ steps.release-metadata.outputs.download-base }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Read release download metadata
+        id: release-metadata
+        run: |
+          version=$(jq -er '.version | strings | select(length > 0)' src-tauri/tauri.conf.json)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'download-base=%s/%s/releases/download/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Verify updater signing key & pubkey config
         env:
@@ -101,14 +111,12 @@ jobs:
 
             ### 📦 下载安装
 
-            从下方 Assets 选择适合系统的安装包。
-
             | 平台 | 下载 |
             | --- | --- |
-            | macOS · Apple 芯片 | `*_aarch64.dmg` |
-            | macOS · Intel | `*_x64.dmg` |
-            | Windows · x64 | `*-setup.exe`，另提供 `.msi` |
-            | Linux · x64 | `.AppImage`，Debian / Ubuntu 选 `.deb`，Fedora 等选 `.rpm` |
+            | macOS · Apple 芯片 | [下载 DMG](${{ needs.preflight.outputs.download-base }}/PodEcho_${{ needs.preflight.outputs.version }}_aarch64.dmg) |
+            | macOS · Intel | [下载 DMG](${{ needs.preflight.outputs.download-base }}/PodEcho_${{ needs.preflight.outputs.version }}_x64.dmg) |
+            | Windows · x64 | [下载安装程序（EXE）](${{ needs.preflight.outputs.download-base }}/PodEcho_${{ needs.preflight.outputs.version }}_x64-setup.exe) · [MSI](${{ needs.preflight.outputs.download-base }}/PodEcho_${{ needs.preflight.outputs.version }}_x64_en-US.msi) |
+            | Linux · x64 | [AppImage](${{ needs.preflight.outputs.download-base }}/PodEcho_${{ needs.preflight.outputs.version }}_amd64.AppImage) · [DEB（Debian / Ubuntu）](${{ needs.preflight.outputs.download-base }}/PodEcho_${{ needs.preflight.outputs.version }}_amd64.deb) · [RPM（Fedora 等）](${{ needs.preflight.outputs.download-base }}/PodEcho-${{ needs.preflight.outputs.version }}-1.x86_64.rpm) |
 
             [安装及首次打开说明](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/README.md#安装与使用) · [English](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/README_EN.md#installation--usage)
           releaseDraft: true
