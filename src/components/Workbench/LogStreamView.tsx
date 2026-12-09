@@ -39,6 +39,7 @@ import {
   type LogLevelFilter,
   type LogTimeRange,
 } from "../../types/k8s";
+import { resolveLogCanvasTheme } from "../../utils/logCanvasTheme";
 import { ContextWindowDialog } from "../LogViewer/ContextWindowDialog";
 import { JsonInspectorDrawer } from "../LogViewer/JsonInspectorDrawer";
 import { SelectMenu } from "../ui/SelectMenu";
@@ -173,6 +174,7 @@ export function LogStreamView() {
     logFontSize,
     logLineHeight,
     logTheme,
+    logBackground,
     logShowLineNumbers,
     logShowTimestamp,
     openSettings,
@@ -183,12 +185,10 @@ export function LogStreamView() {
     [logFontPreset, logCustomFont],
   );
   const rowHeightPx = Math.max(16, Math.round(logFontSize * logLineHeight));
-  const logCanvasThemeClass =
-    logTheme === "dark"
-      ? "log-theme-dark dark"
-      : logTheme === "light"
-        ? "log-theme-light"
-        : "";
+  const canvasTheme = useMemo(
+    () => resolveLogCanvasTheme(logTheme, logBackground),
+    [logTheme, logBackground],
+  );
 
   const {
     selectedTarget,
@@ -1099,7 +1099,8 @@ export function LogStreamView() {
 
       {/* 虚拟日志画布 + 悬浮 HUD + 右侧 JSON 抽屉 */}
       <div
-        className={`relative flex min-h-0 flex-1 overflow-hidden ${logCanvasThemeClass}`}
+        className={`relative flex min-h-0 flex-1 overflow-hidden ${canvasTheme.className}`}
+        style={canvasTheme.style}
       >
         {copyToast && (
           <div className="glass-pill absolute right-4 top-3 z-30 rounded-full border border-[var(--border-strong)] px-3 py-1 text-[11px] font-medium text-[var(--status-ok)]">
@@ -1259,7 +1260,7 @@ export function LogStreamView() {
                             selectLine(entry.id, false);
                           }
                         }}
-                        className="w-10 shrink-0 select-none text-right text-[10px] text-[var(--text-muted)] opacity-45 transition hover:text-[var(--text-accent)] hover:opacity-100"
+                        className="log-line-meta w-10 shrink-0 select-none text-right text-[10px] text-[var(--text-muted)] opacity-45 transition hover:text-[var(--text-accent)] hover:opacity-100"
                         title={t("log.lineSelectTitle")}
                       >
                         {entry.id}
@@ -1278,7 +1279,7 @@ export function LogStreamView() {
                             selectLine(entry.id, false);
                           }
                         }}
-                        className="w-[96px] shrink-0 select-none text-[11px] text-[var(--text-muted)] opacity-55"
+                        className="log-line-meta w-[96px] shrink-0 select-none text-[11px] text-[var(--text-muted)] opacity-55"
                       >
                         {formatShortTime(entry.timestamp)}
                       </span>
@@ -1287,12 +1288,12 @@ export function LogStreamView() {
                     {isMergedView && !isSystem && (
                       <span className="inline-flex max-w-[210px] shrink-0 items-center gap-1 select-none">
                         {isNewRolloutPod && (
-                          <span className="rounded bg-[var(--status-ok)]/15 px-1 py-px font-sans text-[9px] font-semibold leading-tight text-[var(--status-ok)]">
+                          <span className="log-rollout-badge rounded bg-[var(--status-ok)]/15 px-1 py-px font-sans text-[9px] font-semibold leading-tight text-[var(--status-ok)]">
                             {t("log.newPodBadge")}
                           </span>
                         )}
                         <span
-                          className={`truncate text-[11px] font-medium ${podBadgeColor(entry.podName)}`}
+                          className={`log-pod-label truncate text-[11px] font-medium ${podBadgeColor(entry.podName)}`}
                           title={`${entry.podName}/${entry.containerName}`}
                         >
                           [{formatPodShort(entry.podName)}/{entry.containerName}]
@@ -1491,7 +1492,7 @@ function renderHighlighted(
     parts.push(
       <mark
         key={key++}
-        className="rounded-xs bg-amber-300/70 px-0.5 text-inherit dark:bg-amber-500/45"
+        className="log-search-match rounded-xs bg-amber-300/70 px-0.5 text-inherit dark:bg-amber-500/45"
       >
         {text.slice(idx, idx + query.length)}
       </mark>,

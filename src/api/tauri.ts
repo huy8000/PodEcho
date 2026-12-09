@@ -58,6 +58,10 @@ export async function checkEnvironment(): Promise<EnvironmentStatus> {
   return invoke<EnvironmentStatus>("check_environment");
 }
 
+export function listSystemFontFamilies(): Promise<string[]> {
+  return invoke("list_system_font_families");
+}
+
 export async function setKubectlPath(path: string | null): Promise<EnvironmentStatus> {
   return invoke<EnvironmentStatus>("set_kubectl_path", { path });
 }

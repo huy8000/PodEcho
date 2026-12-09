@@ -16,7 +16,7 @@ import { HoverTooltip } from "./components/ui/HoverTooltip";
 import { ServiceWorkbench } from "./components/Workbench/ServiceWorkbench";
 import { useI18n } from "./i18n";
 import { useAppStore } from "./stores/appStore";
-import { applyThemeMode, useSettingsStore } from "./stores/settingsStore";
+import { applyThemeMode, applyUiFontFamily, useSettingsStore } from "./stores/settingsStore";
 import { useUpdaterStore } from "./stores/updaterStore";
 
 import { requestCurrentScrollTop } from "./components/Workbench/logScroll";
@@ -24,6 +24,7 @@ import { requestCurrentScrollTop } from "./components/Workbench/logScroll";
 export function App() {
   const { t, locale } = useI18n();
   const themeMode = useSettingsStore((s) => s.themeMode);
+  const uiFontFamily = useSettingsStore((s) => s.uiFontFamily);
   const openSettings = useSettingsStore((s) => s.openSettings);
   const {
     loadingContexts,
@@ -80,6 +81,10 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
+
+  useEffect(() => {
+    applyUiFontFamily(uiFontFamily);
+  }, [uiFontFamily]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

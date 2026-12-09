@@ -1,16 +1,15 @@
 import { create } from "zustand";
 import type { KubeconfigProfile } from "../types/k8s";
+import {
+  DEFAULT_LOG_BACKGROUND,
+  LOG_THEME_OPTIONS,
+  normalizeLogBackground,
+  type LogThemeMode,
+} from "../utils/logCanvasTheme";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type LanguageMode = "system" | "zh-CN" | "en";
-export type LogThemeMode = "follow" | "dark" | "light";
-export type LogFontPreset =
-  | "system"
-  | "sf-mono"
-  | "jetbrains"
-  | "fira"
-  | "menlo"
-  | "custom";
+type LogFontPreset = "system" | "custom";
 export type SettingsTab = "general" | "log_style" | "clusters" | "about";
 export type ClusterDialogMode =
   | { kind: "add"; initialImport?: "system" | "file" }
@@ -23,16 +22,25 @@ export interface PersistedSettings {
   autoOpenLastCluster: boolean;
   autoCheckUpdates: boolean;
   ignoredUpdateVersion: string | null;
+  uiFontFamily: string;
   logFontPreset: LogFontPreset;
   logCustomFont: string;
   logFontSize: number;
   logLineHeight: number;
   logTheme: LogThemeMode;
+  logBackground: string;
   logShowLineNumbers: boolean;
   logShowTimestamp: boolean;
 }
 
 const STORAGE_KEY = "podecho.settings.v1";
+const LEGACY_LOG_FONTS = new Map([
+  ["fira", "Fira Code"],
+  ["jetbrains", "JetBrains Mono"],
+  ["menlo", "Menlo"],
+]);
+const SYSTEM_LOG_FONT_STACK =
+  'ui-monospace, "SF Mono", Menlo, Monaco, SFMono-Regular, monospace';
 
 const DEFAULT_SETTINGS: PersistedSettings = {
   themeMode: "system",
@@ -40,11 +48,13 @@ const DEFAULT_SETTINGS: PersistedSettings = {
   autoOpenLastCluster: false,
   autoCheckUpdates: true,
   ignoredUpdateVersion: null,
+  uiFontFamily: "",
   logFontPreset: "system",
   logCustomFont: "",
   logFontSize: 12,
   logLineHeight: 1.75,
   logTheme: "follow",
+  logBackground: DEFAULT_LOG_BACKGROUND,
   logShowLineNumbers: true,
   logShowTimestamp: true,
 };
@@ -61,7 +71,10 @@ function loadSettings(): PersistedSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
+    const parsed = JSON.parse(raw) as Partial<
+      Omit<PersistedSettings, "logFontPreset">
+    > & { logFontPreset?: string };
+    const legacyFont = LEGACY_LOG_FONTS.get(parsed.logFontPreset ?? "");
     return {
       themeMode:
         parsed.themeMode === "light" ||
@@ -87,17 +100,15 @@ function loadSettings(): PersistedSettings {
         typeof parsed.ignoredUpdateVersion === "string"
           ? parsed.ignoredUpdateVersion
           : DEFAULT_SETTINGS.ignoredUpdateVersion,
+      uiFontFamily:
+        typeof parsed.uiFontFamily === "string"
+          ? parsed.uiFontFamily.trim()
+          : DEFAULT_SETTINGS.uiFontFamily,
       logFontPreset:
-        parsed.logFontPreset === "system" ||
-        parsed.logFontPreset === "sf-mono" ||
-        parsed.logFontPreset === "jetbrains" ||
-        parsed.logFontPreset === "fira" ||
-        parsed.logFontPreset === "menlo" ||
-        parsed.logFontPreset === "custom"
-          ? parsed.logFontPreset
-          : DEFAULT_SETTINGS.logFontPreset,
+        legacyFont || parsed.logFontPreset === "custom" ? "custom" : "system",
       logCustomFont:
-        typeof parsed.logCustomFont === "string" ? parsed.logCustomFont : "",
+        legacyFont ??
+        (typeof parsed.logCustomFont === "string" ? parsed.logCustomFont : ""),
       logFontSize:
         typeof parsed.logFontSize === "number"
           ? clampFontSize(parsed.logFontSize)
@@ -107,11 +118,9 @@ function loadSettings(): PersistedSettings {
           ? clampLineHeight(parsed.logLineHeight)
           : DEFAULT_SETTINGS.logLineHeight,
       logTheme:
-        parsed.logTheme === "follow" ||
-        parsed.logTheme === "dark" ||
-        parsed.logTheme === "light"
-          ? parsed.logTheme
-          : DEFAULT_SETTINGS.logTheme,
+        LOG_THEME_OPTIONS.find((option) => option === parsed.logTheme) ??
+        DEFAULT_SETTINGS.logTheme,
+      logBackground: normalizeLogBackground(parsed.logBackground) ?? DEFAULT_LOG_BACKGROUND,
       logShowLineNumbers:
         typeof parsed.logShowLineNumbers === "boolean"
           ? parsed.logShowLineNumbers
@@ -138,25 +147,19 @@ export function resolveLogFontStack(
   preset: LogFontPreset,
   customFont: string,
 ): string {
-  switch (preset) {
-    case "sf-mono":
-      return '"SF Mono", ui-monospace, Menlo, monospace';
-    case "jetbrains":
-      return '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace';
-    case "fira":
-      return '"Fira Code", ui-monospace, "SF Mono", Menlo, monospace';
-    case "menlo":
-      return 'Menlo, Monaco, ui-monospace, monospace';
-    case "custom": {
-      const cleaned = customFont.trim();
-      return cleaned
-        ? `"${cleaned.replace(/"/g, "")}", ui-monospace, "SF Mono", Menlo, monospace`
-        : 'ui-monospace, "SF Mono", Menlo, Monaco, monospace';
-    }
-    case "system":
-    default:
-      return 'ui-monospace, "SF Mono", Menlo, Monaco, SFMono-Regular, monospace';
-  }
+  return resolveFontStack(preset === "custom" ? customFont : "", SYSTEM_LOG_FONT_STACK);
+}
+
+function resolveFontStack(family: string, fallback: string): string {
+  const name = family.trim().replace(/["\\]/g, "\\$&");
+  return name ? `"${name}", ${fallback}` : fallback;
+}
+
+export function applyUiFontFamily(family: string) {
+  document.documentElement.style.setProperty(
+    "--interface-font-family",
+    resolveFontStack(family, "var(--system-interface-font-family)"),
+  );
 }
 
 export function applyThemeMode(mode: ThemeMode) {
@@ -181,11 +184,12 @@ interface SettingsStoreState extends PersistedSettings {
   setAutoOpenLastCluster: (autoOpen: boolean) => void;
   setAutoCheckUpdates: (enabled: boolean) => void;
   setIgnoredUpdateVersion: (version: string | null) => void;
-  setLogFontPreset: (preset: LogFontPreset) => void;
-  setLogCustomFont: (font: string) => void;
+  setUiFontFamily: (family: string) => void;
+  setLogFontFamily: (family: string) => void;
   setLogFontSize: (size: number) => void;
   setLogLineHeight: (lh: number) => void;
   setLogTheme: (theme: LogThemeMode) => void;
+  setLogBackground: (color: string) => void;
   setLogShowLineNumbers: (show: boolean) => void;
   setLogShowTimestamp: (show: boolean) => void;
   resetLogStyle: () => void;
@@ -204,11 +208,13 @@ function persistSnapshot(state: PersistedSettings) {
     autoOpenLastCluster: state.autoOpenLastCluster,
     autoCheckUpdates: state.autoCheckUpdates,
     ignoredUpdateVersion: state.ignoredUpdateVersion,
+    uiFontFamily: state.uiFontFamily,
     logFontPreset: state.logFontPreset,
     logCustomFont: state.logCustomFont,
     logFontSize: state.logFontSize,
     logLineHeight: state.logLineHeight,
     logTheme: state.logTheme,
+    logBackground: state.logBackground,
     logShowLineNumbers: state.logShowLineNumbers,
     logShowTimestamp: state.logShowTimestamp,
   });
@@ -240,12 +246,12 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     set({ ignoredUpdateVersion });
     persistSnapshot(get());
   },
-  setLogFontPreset: (logFontPreset) => {
-    set({ logFontPreset });
+  setUiFontFamily: (uiFontFamily) => {
+    set({ uiFontFamily });
     persistSnapshot(get());
   },
-  setLogCustomFont: (logCustomFont) => {
-    set({ logCustomFont });
+  setLogFontFamily: (logCustomFont) => {
+    set({ logFontPreset: logCustomFont ? "custom" : "system", logCustomFont });
     persistSnapshot(get());
   },
   setLogFontSize: (size) => {
@@ -258,6 +264,12 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   },
   setLogTheme: (logTheme) => {
     set({ logTheme });
+    persistSnapshot(get());
+  },
+  setLogBackground: (color) => {
+    const logBackground = normalizeLogBackground(color);
+    if (logBackground === null || logBackground === get().logBackground) return;
+    set({ logBackground });
     persistSnapshot(get());
   },
   setLogShowLineNumbers: (logShowLineNumbers) => {
@@ -275,6 +287,7 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
       logFontSize: DEFAULT_SETTINGS.logFontSize,
       logLineHeight: DEFAULT_SETTINGS.logLineHeight,
       logTheme: DEFAULT_SETTINGS.logTheme,
+      logBackground: DEFAULT_SETTINGS.logBackground,
       logShowLineNumbers: DEFAULT_SETTINGS.logShowLineNumbers,
       logShowTimestamp: DEFAULT_SETTINGS.logShowTimestamp,
     });

@@ -41,6 +41,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::check_environment,
+            commands::list_system_font_families,
             commands::set_kubectl_path,
             commands::get_preferences,
             kubeconfig::choose_kubeconfig_file,

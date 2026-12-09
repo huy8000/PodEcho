@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 
+use font_kit::source::SystemSource;
 use podecho_core::env::{EnvironmentStatus, KubectlOptions};
 use podecho_core::k8s::diagnostics::{
     DiagnosticBundleRequest, DiagnosticBundleResult, build_diagnostic_bundle_zip,
@@ -57,6 +58,17 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
+
+#[tauri::command]
+pub async fn list_system_font_families() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        SystemSource::new()
+            .all_families()
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
 
 pub struct AppState {
     pub prefs: Mutex<AppPreferences>,

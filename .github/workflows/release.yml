@@ -80,7 +80,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libfontconfig1-dev libfreetype6-dev patchelf
 
       - name: Install frontend dependencies
         run: npm install --no-audit --no-fund
@@ -98,16 +98,11 @@ jobs:
           releaseBody: |
             ## PodEcho ${{ github.ref_name }}
 
-            ### ✨ 本次更新内容
+            ### 本次更新
 
-            #### 1. 全新跨平台安装包视觉与元数据
-            - **macOS (`.dmg`)**：新增支持 Retina 双分辨率的自定义安装窗口背景图，并优化窗口尺寸与拖拽图标布局。
-            - **Windows (`.exe` / `.msi`)**：新增 NSIS 与 WiX 安装向导定制横幅、侧边栏及应用图标，支持英文与简体中文安装界面。
-            - 补全应用打包分类（`DeveloperTool`）及简介元数据。
-
-            #### 2. 安装指引与文档优化
-            - 更新中英文 README 下载安装说明，移除已废弃的本地 `kubectl` 前置依赖提示，并补充 `exec` 凭据插件使用说明。
-            - 优化 Release 页面的跨平台安装包对照表与中英文安装文档直达链接。
+            - 界面字体和日志字体可分别设置，直接从本机已安装的字体中选择。
+            - 字体下拉框限制最大高度，长列表可在菜单内滚动，并根据空间调整展开方向。
+            - 日志画布新增午夜蓝和暖色纸张。自定义配色可在设置内调整色相、饱和度、明度或输入十六进制色值，并实时预览。
 
             ### 📦 下载安装
 

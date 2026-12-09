@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   CheckCircle2,
   Download,
@@ -16,6 +16,7 @@ import {
 import {
   GITHUB_RELEASES_URL,
   deleteClusterGroup,
+  listSystemFontFamilies,
   openExternalUrl,
   removeKubeconfig,
   saveClusterGroup,
@@ -30,8 +31,6 @@ import {
   resolveLogFontStack,
   useSettingsStore,
   type LanguageMode,
-  type LogFontPreset,
-  type LogThemeMode,
   type SettingsTab,
   type ThemeMode,
 } from "../../stores/settingsStore";
@@ -42,11 +41,25 @@ import {
   getGroupStyle,
   resolveClusterGroups,
 } from "../../utils/groupColors";
-import { SelectMenu } from "../ui/SelectMenu";
 import { requestCurrentScrollTop } from "../Workbench/logScroll";
+import { SelectMenu, type SelectOption } from "../ui/SelectMenu";
+import { resolveLogCanvasTheme } from "../../utils/logCanvasTheme";
+import { LogCanvasColorSetting } from "./LogCanvasColorSetting";
+
+let systemFontsPromise: Promise<string[]> | null = null;
+
+function loadSystemFontFamilies(): Promise<string[]> {
+  if (!systemFontsPromise) {
+    systemFontsPromise = listSystemFontFamilies().catch((error) => {
+      systemFontsPromise = null;
+      throw error;
+    });
+  }
+  return systemFontsPromise;
+}
 
 export function SettingsDialog() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const {
     settingsOpen,
     settingsTab,
@@ -55,11 +68,13 @@ export function SettingsDialog() {
     autoOpenLastCluster,
     autoCheckUpdates,
     ignoredUpdateVersion,
+    uiFontFamily,
     logFontPreset,
     logCustomFont,
     logFontSize,
     logLineHeight,
     logTheme,
+    logBackground,
     logShowLineNumbers,
     logShowTimestamp,
     openSettings,
@@ -70,11 +85,10 @@ export function SettingsDialog() {
     setAutoOpenLastCluster,
     setAutoCheckUpdates,
     setIgnoredUpdateVersion,
-    setLogFontPreset,
-    setLogCustomFont,
+    setUiFontFamily,
+    setLogFontFamily,
     setLogFontSize,
     setLogLineHeight,
-    setLogTheme,
     setLogShowLineNumbers,
     setLogShowTimestamp,
     resetLogStyle,
@@ -108,9 +122,11 @@ export function SettingsDialog() {
   const groups = useMemo(() => resolveClusterGroups(preferences), [preferences]);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const settingsContentRef = useRef<HTMLDivElement>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [clusterWorking, setClusterWorking] = useState(false);
   const [clusterError, setClusterError] = useState<string | null>(null);
+  const [systemFonts, setSystemFonts] = useState<string[] | null>();
 
   // Group management state
   const [groupDraft, setGroupDraft] = useState<{
@@ -139,6 +155,24 @@ export function SettingsDialog() {
     }
   }, [settingsOpen]);
 
+  const showFontSettings = settingsTab === "general" || settingsTab === "log_style";
+  useEffect(() => {
+    if (!settingsOpen || !showFontSettings) return;
+
+    let cancelled = false;
+    setSystemFonts((prev) => (Array.isArray(prev) ? prev : undefined));
+    void loadSystemFontFamilies()
+      .then((families) => {
+        if (!cancelled) setSystemFonts(families);
+      })
+      .catch(() => {
+        if (!cancelled) setSystemFonts(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOpen, showFontSettings]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDialogElement>) => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -154,28 +188,25 @@ export function SettingsDialog() {
   };
 
   const fontOptions = useMemo(
-    () => [
-      { value: "system", label: t("settings.font.system") },
-      { value: "sf-mono", label: "SF Mono" },
-      { value: "jetbrains", label: "JetBrains Mono" },
-      { value: "fira", label: "Fira Code" },
-      { value: "menlo", label: "Menlo" },
-      { value: "custom", label: t("settings.font.custom") },
-    ],
-    [t],
+    () =>
+      [...new Set(systemFonts?.map((name) => name.trim()).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b, locale))
+        .map((name) => ({ value: name, label: name })),
+    [systemFonts, locale],
   );
+  const fontStatus =
+    systemFonts === undefined ? "loading" : systemFonts === null ? "error" : "ready";
+  const selectedLogFont = logFontPreset === "custom" ? logCustomFont.trim() : "";
 
   const resolvedFontFamily = useMemo(
     () => resolveLogFontStack(logFontPreset, logCustomFont),
     [logFontPreset, logCustomFont],
   );
 
-  const previewThemeClass =
-    logTheme === "dark"
-      ? "log-theme-dark dark"
-      : logTheme === "light"
-        ? "log-theme-light"
-        : "";
+  const previewTheme = useMemo(
+    () => resolveLogCanvasTheme(logTheme, logBackground),
+    [logTheme, logBackground],
+  );
 
   const navItems: Array<{
     id: SettingsTab;
@@ -304,7 +335,10 @@ export function SettingsDialog() {
             </button>
           </div>
 
-          <div className="scroller flex-1 overflow-y-auto p-5 text-xs">
+          <div
+            ref={settingsContentRef}
+            className="scroller flex-1 overflow-y-auto p-5 text-xs"
+          >
             {settingsTab === "general" && (
               <div className="space-y-4">
                 <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
@@ -321,6 +355,16 @@ export function SettingsDialog() {
                       />
                     </SettingRow>
                   </div>
+
+                  <FontSetting
+                    label={t("settings.uiFont")}
+                    defaultLabel={t("settings.font.interfaceDefault")}
+                    value={uiFontFamily}
+                    onChange={setUiFontFamily}
+                    fontOptions={fontOptions}
+                    fontStatus={fontStatus}
+                    menuBoundary={settingsContentRef}
+                  />
 
                   <div className="py-3.5">
                     <SettingRow title={t("settings.language")}>
@@ -367,51 +411,87 @@ export function SettingsDialog() {
 
             {settingsTab === "log_style" && (
               <div className="space-y-4">
-                <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
-                  <div className="py-3.5">
-                    <SettingRow title={t("settings.logTheme")}>
-                      <SegmentedChoices<LogThemeMode>
-                        value={logTheme}
-                        onChange={setLogTheme}
-                        options={[
-                          {
-                            value: "follow",
-                            label: t("settings.logTheme.follow"),
-                          },
-                          { value: "dark", label: t("settings.logTheme.dark") },
-                          {
-                            value: "light",
-                            label: t("settings.logTheme.light"),
-                          },
-                        ]}
-                      />
-                    </SettingRow>
+                <LogCanvasColorSetting />
+                {/* 实时日志样式预览 */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                    {t("settings.preview")}
                   </div>
+                  <div
+                    className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-3 ${previewTheme.className}`}
+                    style={{
+                      ...previewTheme.style,
+                      fontFamily: resolvedFontFamily,
+                      fontSize: `${logFontSize}px`,
+                      lineHeight: logLineHeight,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {[
+                      {
+                        id: 101,
+                        ts: "13:16:40.102",
+                        lvl: "INF",
+                        lvlCls: "text-[var(--text-accent)]",
+                        rowCls: "",
+                        msg: 'GET /api/v1/orders 200 12ms request_id="req_8f2a"',
+                      },
+                      {
+                        id: 102,
+                        ts: "13:16:41.488",
+                        lvl: "WRN",
+                        lvlCls: "text-[var(--status-warn)]",
+                        rowCls:
+                          "border-l-2 border-[var(--status-warn)] bg-[var(--bg-log-warn)]",
+                        msg: "Redis connection pool latency high (84ms)",
+                      },
+                      {
+                        id: 103,
+                        ts: "13:16:42.019",
+                        lvl: "ERR",
+                        lvlCls: "text-[var(--status-danger)]",
+                        rowCls:
+                          "border-l-2 border-[var(--status-danger)] bg-[var(--bg-log-error)]",
+                        msg: "Upstream payment-svc timeout after 3000ms",
+                      },
+                    ].map((item) => (
+                      <div
+                        key={item.id}
+                        className={`flex items-baseline gap-2.5 rounded px-2 py-0.5 text-[var(--text-primary)] ${item.rowCls}`}
+                      >
+                        {logShowLineNumbers && (
+                          <span className="log-line-meta w-7 shrink-0 text-right text-[10px] text-[var(--text-muted)] opacity-55">
+                            {item.id}
+                          </span>
+                        )}
+                        {logShowTimestamp && (
+                          <span className="log-line-meta shrink-0 text-[11px] text-[var(--text-muted)] opacity-60">
+                            {item.ts}
+                          </span>
+                        )}
+                        <span
+                          className={`w-7 shrink-0 text-[10px] font-semibold ${item.lvlCls}`}
+                        >
+                          {item.lvl}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate" title={item.msg}>
+                          {item.msg}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
 
-                  <div className="space-y-2 py-3.5">
-                    <div className="flex items-center justify-between gap-4">
-                      <span className="font-medium text-[var(--text-primary)]">
-                        {t("settings.logFont")}
-                      </span>
-                      <SelectMenu
-                        variant="compact"
-                        align="right"
-                        value={logFontPreset}
-                        options={fontOptions}
-                        onChange={(v) => setLogFontPreset(v as LogFontPreset)}
-                        className="w-44"
-                      />
-                    </div>
-                    {logFontPreset === "custom" && (
-                      <input
-                        type="text"
-                        value={logCustomFont}
-                        onChange={(e) => setLogCustomFont(e.target.value)}
-                        placeholder={t("settings.customFontPlaceholder")}
-                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--text-accent)]"
-                      />
-                    )}
-                  </div>
+                <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] px-4">
+                  <FontSetting
+                    label={t("settings.logFont")}
+                    defaultLabel={t("settings.font.system")}
+                    value={selectedLogFont}
+                    onChange={setLogFontFamily}
+                    fontOptions={fontOptions}
+                    fontStatus={fontStatus}
+                    menuBoundary={settingsContentRef}
+                  />
 
                   <div className="grid grid-cols-2 gap-4 py-3.5">
                     <label className="space-y-1.5">
@@ -484,75 +564,6 @@ export function SettingsDialog() {
                         </label>
                       </div>
                     </SettingRow>
-                  </div>
-                </div>
-
-                {/* 实时日志样式预览 */}
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                    {t("settings.preview")}
-                  </div>
-                  <div
-                    className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-window)] p-3 ${previewThemeClass}`}
-                    style={{
-                      fontFamily: resolvedFontFamily,
-                      fontSize: `${logFontSize}px`,
-                      lineHeight: logLineHeight,
-                      fontVariantNumeric: "tabular-nums",
-                    }}
-                  >
-                    {[
-                      {
-                        id: 101,
-                        ts: "13:16:40.102",
-                        lvl: "INF",
-                        lvlCls: "text-[var(--text-accent)]",
-                        rowCls: "",
-                        msg: 'GET /api/v1/orders 200 12ms request_id="req_8f2a"',
-                      },
-                      {
-                        id: 102,
-                        ts: "13:16:41.488",
-                        lvl: "WRN",
-                        lvlCls: "text-[var(--status-warn)]",
-                        rowCls:
-                          "border-l-2 border-[var(--status-warn)] bg-[var(--bg-log-warn)]",
-                        msg: "Redis connection pool latency high (84ms)",
-                      },
-                      {
-                        id: 103,
-                        ts: "13:16:42.019",
-                        lvl: "ERR",
-                        lvlCls: "text-[var(--status-danger)]",
-                        rowCls:
-                          "border-l-2 border-[var(--status-danger)] bg-[var(--bg-log-error)]",
-                        msg: "Upstream payment-svc timeout after 3000ms",
-                      },
-                    ].map((item) => (
-                      <div
-                        key={item.id}
-                        className={`flex items-baseline gap-2.5 rounded px-2 py-0.5 text-[var(--text-primary)] ${item.rowCls}`}
-                      >
-                        {logShowLineNumbers && (
-                          <span className="w-7 shrink-0 text-right text-[10px] text-[var(--text-muted)] opacity-55">
-                            {item.id}
-                          </span>
-                        )}
-                        {logShowTimestamp && (
-                          <span className="shrink-0 text-[11px] text-[var(--text-muted)] opacity-60">
-                            {item.ts}
-                          </span>
-                        )}
-                        <span
-                          className={`w-7 shrink-0 text-[10px] font-semibold ${item.lvlCls}`}
-                        >
-                          {item.lvl}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate" title={item.msg}>
-                          {item.msg}
-                        </span>
-                      </div>
-                    ))}
                   </div>
                 </div>
 
@@ -1146,6 +1157,58 @@ export function SettingsDialog() {
         </div>
       </div>
     </dialog>
+  );
+}
+
+function FontSetting({
+  label,
+  defaultLabel,
+  value,
+  onChange,
+  fontOptions,
+  fontStatus,
+  menuBoundary,
+}: {
+  label: string;
+  defaultLabel: string;
+  value: string;
+  onChange: (value: string) => void;
+  fontOptions: SelectOption[];
+  fontStatus: "loading" | "error" | "ready";
+  menuBoundary: RefObject<HTMLElement | null>;
+}) {
+  const { t } = useI18n();
+  const missing =
+    value !== "" && !fontOptions.some((option) => option.value === value);
+  const options: SelectOption[] = [{ value: "", label: defaultLabel }];
+  if (missing) options.push({ value, label: value, disabled: true });
+  options.push(...fontOptions);
+
+  return (
+    <div className="space-y-2 py-3.5">
+      <SettingRow title={label}>
+        <SelectMenu
+          value={value}
+          options={options}
+          onChange={onChange}
+          ariaLabel={label}
+          menuBoundary={menuBoundary}
+          variant="compact"
+          align="right"
+          className="w-44"
+        />
+      </SettingRow>
+      {fontStatus === "error" && (
+        <p role="status" className="text-[11px] text-[var(--text-secondary)]">
+          {t("settings.font.listError")}
+        </p>
+      )}
+      {fontStatus === "ready" && missing && (
+        <p className="text-[11px] text-[var(--text-secondary)]">
+          {t("settings.font.unavailable")}
+        </p>
+      )}
+    </div>
   );
 }
 

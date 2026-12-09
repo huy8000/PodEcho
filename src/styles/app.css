@@ -1,8 +1,13 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
+@theme inline {
+  --font-sans: var(--interface-font-family, var(--system-interface-font-family));
+}
+
 :root {
   color-scheme: light dark;
+  --system-interface-font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
 
   /* 静谧双色主题（Warm Alabaster 浅色 / Obsidian Carbon 深色） */
   --bg-window: light-dark(oklch(0.985 0.002 260), oklch(0.165 0.008 265));
@@ -46,7 +51,7 @@ body,
   overscroll-behavior: none;
   background-color: var(--bg-window);
   color: var(--text-primary);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-family: var(--interface-font-family, var(--system-interface-font-family));
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -103,6 +108,76 @@ body,
   --scrollbar-thumb: rgba(15, 23, 42, 0.18);
 }
 
+.log-theme-colored {
+  background-color: var(--bg-window);
+  color: var(--text-primary);
+}
+
+@supports (color: contrast-color(white)) {
+  .log-theme-colored {
+    color: contrast-color(var(--bg-window));
+  }
+}
+
+.log-theme-colored .log-line-meta {
+  opacity: 1;
+}
+
+.log-theme-colored .log-pod-label {
+  color: var(--text-secondary);
+}
+
+.log-theme-colored .log-rollout-badge {
+  background-color: var(--bg-selected);
+}
+
+.log-theme-colored .log-search-match {
+  background-color: #fde68a;
+  color: #332309;
+}
+
+.log-color-range {
+  appearance: none;
+  width: 100%;
+  min-height: 26px;
+  margin: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.log-color-range::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-track);
+  outline: 1px solid var(--text-muted);
+}
+
+.log-color-range::-moz-range-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-track);
+  outline: 1px solid var(--text-muted);
+}
+
+.log-color-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -3px;
+  border: 1px solid #323944;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.log-color-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 1px solid #323944;
+  border-radius: 50%;
+  background: #fff;
+}
+
 /* 毛玻璃材质与精致微阴影 */
 .glass-panel {
   background-color: var(--bg-elevated);
@@ -134,7 +209,7 @@ body,
   border-radius: 5px;
   border: 1px solid var(--border-strong);
   background-color: var(--bg-surface);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "SF Pro Text", sans-serif;
+  font-family: var(--interface-font-family, var(--system-interface-font-family));
   font-size: 10px;
   font-weight: 500;
   line-height: 1;
